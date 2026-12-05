@@ -1,0 +1,154 @@
+"""Cleanup by age, the way the settings describe it: a posted clip is deleted when its keep time since the last
+successful publication is over, with no second waiting period and whatever an outside sender has left open, and,
+when that rule is switched on, a clip that was never posted is deleted a day after it was made unless something
+still needs it. The rows that show what was sent always stay.
+
+Real clip store, real publisher with the local sandbox as provider, real files; everything is synthetic."""
+import time
+
+from publish_util import no_keyring, sb  # noqa: F401
+from test_publish_storage_reject import Rig, outside_claim, qualify, with_outside_sender
+
+from live_clipper.maintenance import UNPOSTED_KEEP_H
+
+DAY = 86400.0
+KEEP_DAYS = 7
+MAY_STILL_POST = "an outside sender may still post this clip to Instagram or TikTok"
+
+
+def rig(sb, tmp_path, *rules) -> Rig:
+    r = Rig(sb, tmp_path)
+    r.w.ctx.settings.set("storage.retention_days", KEEP_DAYS)
+    if rules:
+        r.w.ctx.settings.set("storage.cleanup_rules", list(rules))
+    return r
+
+
+def posted(r) -> int:
+    cid = r.clip()
+    r.deliver(cid)
+    r.w.drain(horizon=0)
+    assert r.m.posted_at(str(cid)) is not None
+    return cid
+
+
+def at(r, seconds: float) -> None:
+    """The cleanup looks again this long after now."""
+    t = time.time() + seconds
+    r.m.clock = lambda: t
+
+
+def test_a_posted_clip_is_deleted_when_its_keep_time_ends_with_no_trash_wait(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    cid = posted(r)
+    at(r, KEEP_DAYS * DAY - 60)
+    assert r.m.cycle()["done"] == 0 and r.folder(cid).exists()
+    at(r, KEEP_DAYS * DAY + 60)
+    out = r.m.cycle()
+    assert out["done"] == 1 and out["freed_bytes"] > 0 and not r.folder(cid).exists()
+    assert not (r.root / "trash").exists()                     # deleted, not parked for another week
+    assert r.audit(cid) == {"clip": True, "deliveries": 1, "tracked": [("deleted",)]}
+
+
+def test_the_keep_time_counts_from_the_publication_not_from_a_later_change_of_the_row(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    cid = posted(r)
+    now = time.time()
+    r.db.execute("UPDATE publish_deliveries SET public_at=?, updated_at=? WHERE clip_id=?", (now, now + 3 * DAY, cid))
+    assert abs(r.m.posted_at(str(cid)) - now) < 1              # a re-check three days later does not restart it
+    at(r, KEEP_DAYS * DAY + 60)
+    assert r.m.cycle()["done"] == 1 and not r.folder(cid).exists()
+
+
+def test_an_outside_post_counts_as_the_last_publication(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    with_outside_sender(r)
+    cid = posted(r)
+    qualify(r, cid)
+    outside_claim(r, cid, "instagram", pending=0, at=time.time() + 2 * DAY)   # cross-posted two days later
+    outside_claim(r, cid, "tiktok", pending=0, at=time.time() + DAY)
+    at(r, KEEP_DAYS * DAY + 60)                                # a week after YouTube, five days after Instagram
+    assert r.m.cycle()["done"] == 0 and r.folder(cid).exists()
+    at(r, (KEEP_DAYS + 2) * DAY + 60)
+    assert r.m.cycle()["done"] == 1 and not r.folder(cid).exists()
+
+
+def test_an_outside_sender_keeps_a_posted_clip_only_until_its_keep_time_ends(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    with_outside_sender(r)
+    cid = posted(r)
+    qualify(r, cid)                                            # Instagram and TikTok never claimed it
+    assert r.confirm()["done"] == 0 and r.folder(cid).exists()     # inside its week the sender may still need it
+    at(r, KEEP_DAYS * DAY + 60)
+    assert r.m.cycle()["done"] == 1 and not r.folder(cid).exists()
+
+
+def test_a_claim_the_outside_sender_never_settled_holds_the_clip_for_the_keep_time_only(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    with_outside_sender(r)
+    cid = posted(r)
+    claimed = time.time() + 2 * DAY
+    outside_claim(r, cid, "tiktok", pending=1, at=claimed)     # submitted two days later, never confirmed
+    at(r, KEEP_DAYS * DAY + 60)
+    preview = r.m.cleanup(dry_run=True)
+    assert preview["actions"] == [] and preview["would_free_bytes"] == 0   # the preview lists only what would go
+    assert preview["held"] == [{"clip_id": str(cid), "why": "an outside sender has claimed this clip and has not "
+                                                            "confirmed the post"}]
+    assert r.m.cycle()["done"] == 0 and r.folder(cid).exists()
+    at(r, 2 * DAY + KEEP_DAYS * DAY + 60)
+    assert r.m.cycle()["done"] == 1 and not r.folder(cid).exists()
+    assert r.db.execute("SELECT COUNT(*) FROM local_english_claims WHERE clip_id=?", (cid,)).fetchone()[0] == 2
+
+
+def test_a_clip_that_was_never_posted_goes_a_day_after_it_was_made_only_when_that_rule_is_on(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    cid = r.clip()                                             # finished, never handed to a destination
+    at(r, 30 * DAY)
+    assert r.m.cycle()["done"] == 0 and r.folder(cid).exists()     # the rule is off unless the user ticks it
+    r.w.ctx.settings.set("storage.cleanup_rules", ["expire_posted", "clean_when_full", "expire_unposted"])
+    at(r, UNPOSTED_KEEP_H * 3600 - 60)
+    assert r.m.cycle()["done"] == 0 and r.folder(cid).exists()
+    at(r, UNPOSTED_KEEP_H * 3600 + 60)
+    out = r.m.cycle()
+    assert out["done"] == 1 and not r.folder(cid).exists() and r.audit(cid)["clip"] is True
+    assert out["summary"]["unposted"]["items"] == 1 and out["summary"]["unposted"]["bytes"] == out["freed_bytes"]
+
+
+def test_a_never_posted_clip_that_is_still_needed_stays_past_the_day(sb, tmp_path):
+    r = rig(sb, tmp_path, "expire_unposted")
+    with_outside_sender(r)
+    r.w.pub.set_mode("manual")
+    waiting = r.clip()
+    r.deliver(waiting)                                         # held for the user's Post click
+    wanted = r.clip()
+    qualify(r, wanted)                                         # the outside sender may still pick it up today
+    at(r, UNPOSTED_KEEP_H * 3600 - 60)
+    preview = r.m.cleanup(dry_run=True)
+    assert preview["actions"] == [] and r.m.cycle()["done"] == 0
+    at(r, UNPOSTED_KEEP_H * 3600 + 60)
+    out = r.m.cycle()                                          # a day on, only the delivery still waiting counts
+    assert out["done"] == 1 and r.folder(waiting).exists() and not r.folder(wanted).exists()
+
+
+def test_a_folder_the_app_never_tracked_is_aged_from_the_clip_not_from_when_it_was_found(sb, tmp_path):
+    """Clips held or rejected by selection never reach posting, so nothing tracked their folder."""
+    r = rig(sb, tmp_path, "expire_unposted")
+    cid = r.clip(review="rejected")
+    r.db.execute("DELETE FROM maintenance_clip")
+    at(r, UNPOSTED_KEEP_H * 3600 + 60)
+    assert r.m.cycle()["done"] == 1 and not r.folder(cid).exists()     # found and removed in the same pass
+
+
+def test_the_preview_and_the_next_cleanup_list_only_what_would_really_go(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    going, kept = posted(r), posted(r)
+    with_outside_sender(r)
+    outside_claim(r, kept, "tiktok", pending=1, at=time.time() + KEEP_DAYS * DAY)    # claimed a moment ago
+    at(r, KEEP_DAYS * DAY + 60)
+    preview = r.m.cleanup(dry_run=True, manual=True)
+    assert [a["clip_id"] for a in preview["actions"]] == [str(going)]
+    assert [h["clip_id"] for h in preview["held"]] == [str(kept)]
+    assert preview["would_free_bytes"] == preview["actions"][0]["bytes"] > 0
+    assert [a["clip_id"] for a in r.m.report()["next_cleanup"]] == [str(going)]
+    done = r.m.cleanup(dry_run=False, manual=True, plan_id=preview["plan_id"])
+    assert done["done"] == 1 and not r.folder(going).exists() and r.folder(kept).exists()

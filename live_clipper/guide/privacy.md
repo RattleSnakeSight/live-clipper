@@ -18,8 +18,9 @@ variable picks another.
 
 - Settings, channels, clip records and the activity log: one database file in the data folder.
 - Clips and recordings: the storage folder (by default the `media` folder inside the data folder). Posted
-  clips are deleted after the keep time you chose (14 days by default); clips that are not posted are never
-  deleted automatically. See [Troubleshooting](troubleshooting.md) for the cleanup order.
+  clips are deleted after the keep time you chose (14 days by default); clips that are not posted are deleted
+  automatically only if you tick that cleanup in Settings. See [Troubleshooting](troubleshooting.md) for the
+  cleanup order.
 - Saved logins and keys for the platforms you connected, and the webhook address: the vault, an encrypted
   file in the data folder. Its key is kept in your system's credential manager when the optional `keyring`
   Python package is installed next to Live Clipper, and otherwise in a protected file in the data folder.

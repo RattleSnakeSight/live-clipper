@@ -6,6 +6,7 @@ Real clip store, real publisher with the local sandbox as provider, real files o
 channel and byte is synthetic."""
 import os
 import shutil
+import time
 import types
 from pathlib import Path
 
@@ -240,10 +241,10 @@ def qualify(r, cid):
     r.clips.merge_json("clips", cid, "trigger", {"selection": {"en": {"decision": "qualified", "reasons": []}}})
 
 
-def outside_claim(r, cid, network, pending, owner=None):
+def outside_claim(r, cid, network, pending, owner=None, at=None):
     r.db.execute("INSERT INTO local_english_claims VALUES(?,?,?,?,?,?,?,1,?)",
                  (owner or f"metricool:{cid}:{network}", network, f"channel:{r.channel}", f"m{cid}", cid, "ab" * 32,
-                  1000.0, pending))
+                  time.time() if at is None else at, pending))
 
 
 def test_a_clip_the_outside_sender_may_still_post_is_not_cleaned_because_youtube_succeeded(sb, tmp_path):

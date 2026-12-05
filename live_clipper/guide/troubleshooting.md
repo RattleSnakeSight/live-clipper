@@ -69,21 +69,25 @@ Live Clipper stops starting new clips when free space is low or when it has used
 space gets critically low, recordings pause and resume once there is room. It cleans up in this order:
 
 1. Temporary render files older than an hour.
-2. Trash past its keep time.
-3. Posted clips older than your retention period move to trash.
-4. If space is still short, trash is emptied early, then original recordings of posted clips (or whole
-   posted clips first, depending on your answer), oldest first.
+2. Posted clips older than your retention period are deleted. The period counts from a clip's last successful
+   post, on any platform. The post itself stays.
+3. If you ticked that cleanup: clips that were never posted, 24 hours after they were made.
+4. If space is still short, original recordings of posted clips (or whole posted clips first, depending on
+   your answer), oldest first.
 
-Clips that are not posted yet are never deleted by this automatic cleanup. A clip sent only to the test
-destination counts as not posted, because nothing was posted anywhere. If the cap is full of unposted
-clips, post or discard some, or raise the cap. The Status page lists what would be cleaned next.
+Unless you tick the cleanup in step 3, clips that are not posted yet are never deleted automatically. A clip
+that is waiting to be posted, held for your Post click or still being uploaded is always kept. A clip sent
+only to the test destination counts as not posted, because nothing was posted anywhere. If the cap is full of
+unposted clips, post or reject some, tick that cleanup, or raise the cap. The Status page lists what would be
+cleaned next.
 
 You can also free space yourself. **Reject** on a clip deletes its video files at once. **Clean up now** in
 Settings deletes, at once and without the keep time, every fully posted clip and every rejected clip, and old
 trash and temporary files. **Preview cleanup** shows the same list with the bytes first: posted clips,
-rejected clips, other items, and what is kept. Kept: clips that are waiting, approved, being posted, shared by
-another clip, or not decided yet, and any clip that a separate sender program (such as the Metricool sender)
-has not finished with. Nothing is posted or re-posted by cleaning up, and the record of what was sent stays.
+rejected clips, clips that were never posted, other items, and what is kept. Kept: clips that are waiting,
+approved, being posted, shared by another clip, or not decided yet. A clip that a separate sender program (such
+as the Metricool sender) may still post is kept until its retention period ends, and the preview names it with
+the reason. Nothing is posted or re-posted by cleaning up, and the record of what was sent stays.
 
 Clean up now deletes only what its confirmation listed. Anything that changed after that list was made, or
 that started being posted or became shared meanwhile, is left in place. Anything that became removable

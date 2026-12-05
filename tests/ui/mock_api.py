@@ -450,9 +450,10 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
         return {k: i.get(k) for k in ("action", "path", "clip_id", "bytes", "reason")}
 
     def cl_summary(done: list[dict]) -> dict:
-        cats = {k: {"items": 0, "bytes": 0} for k in ("posted", "rejected", "other")}
+        cats = {k: {"items": 0, "bytes": 0} for k in ("posted", "rejected", "unposted", "other")}
         for i in done:
-            k = "rejected" if i["reason"].endswith("rejected") else "posted" if i["reason"].endswith("posted") else "other"
+            k = ("rejected" if i["reason"].endswith("rejected") else "posted" if i["reason"].endswith("posted")
+                 else "unposted" if i["reason"].startswith("never posted") else "other")
             cats[k]["items"] += 1
             cats[k]["bytes"] += i["bytes"]
         return {**cats, "kept_bytes": 500 * 3 * mb}
@@ -482,6 +483,8 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
             pid = f"plan-{time.time_ns()}"
             plans[pid] = {"at": time.time(), "items": [(cl_key(i), i.get("rev", 0), cl_public(i)) for i in current]}
             return {"dry_run": True, "plan_id": pid, "expires_at": time.time() + 600,
+                    "held": [{"clip_id": i["clip_id"], "why": "an upload of this clip may still need its files"}
+                             for i in store["cleanup_items"] if i.get("held")],
                     "actions": [cl_public(i) for i in current], "summary": cl_summary(current),
                     "would_free_bytes": sum(i["bytes"] for i in current)}
         pid = body.get("plan_id")

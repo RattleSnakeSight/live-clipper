@@ -78,6 +78,23 @@ def test_only_the_confirmed_items_are_deleted_and_the_figures_refresh(server, ma
     assert not page.js_errors
 
 
+def test_the_preview_says_what_would_go_what_is_kept_for_now_and_why(server, make_page):
+    page = make_page()
+    page.goto(f"{server.url}/#/settings")
+    card = page.locator("#settings-storage")
+    expect(card.get_by_role("button", name="Preview cleanup")).to_be_visible()
+    expect(card).not_to_contain_text("null")                      # healthy storage: no leftover placeholder
+    mock(page, server, hold=["clips/102"],
+         add=[{"action": "delete_clip", "path": "clips/104", "clip_id": "104", "bytes": 10 * MB,
+               "reason": "never posted, made more than 24 hours"}])
+    card.get_by_role("button", name="Preview cleanup").click()
+    said = card.locator("[role=status]").filter(has_text="Would free")
+    expect(said).to_contain_text("1 fully posted clip (90 MB)")
+    expect(said).to_contain_text("1 clip that was never posted (10 MB)")
+    expect(said).to_contain_text("1 clip is kept for now: an upload of this clip may still need its files.")
+    assert not page.js_errors
+
+
 def test_an_item_held_after_the_preview_is_kept_and_named(server, make_page):
     page, dialog, _ = open_dialog(make_page, server)
     mock(page, server, hold=["clips/103"])

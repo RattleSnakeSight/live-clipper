@@ -2,8 +2,15 @@
 
 Ported from the original maintenance logic (values and order kept), minus the Drive cold tier.
 
-Rules that never bend: clips that are queued, held, uploading or simply not posted yet are never deleted.
-Files this module does not know about are never deleted either, except temporary render files.
+Rules that never bend: a clip with a delivery that is queued, held or uploading is never deleted, and a clip
+that was simply not posted is only deleted where the user ticked that cleanup (expire_unposted: UNPOSTED_KEEP_H
+after it was made, and only when nothing waits for it). Files this module does not know about are never deleted
+either, except temporary render files.
+
+A posted clip's keep time counts from its last successful publication on any platform (the provider's public
+time, or an outside sender's confirmed post). When it ends the clip is deleted: there is no trash wait unless a
+trash time was set (storage.trash_keep_hours), and a sender that failed or skipped a network holds a clip for
+that keep time at most.
 
 What the user's own presses do (immediately, not on a schedule): Reject removes that clip's files, and Clean up
 now also removes every fully posted clip and every clip the user rejected, found by its folder even when the
@@ -33,8 +40,9 @@ eligible again once that work finishes; a Reject deferred for it is completed by
 Cleanup order when a pass runs (each step only while space is still needed, except steps 1 and 2, which
 always run):
   1. temporary render files older than an hour
-  2. trash entries past their keep time
-  3. posted clips older than the retention period go to trash (restorable until step 2 purges them)
+  2. trash entries past their keep time (all of them when no trash time is set)
+  3. posted clips older than the retention period are deleted (with a trash time: moved to trash until step 2)
+  3a. with expire_unposted: never-posted clips older than UNPOSTED_KEEP_H that nothing waits for are deleted
   4. needed space = max(usage - cap, critical free - free); trash purged early, oldest first
   5. originals (source.ts) of posted clips, oldest first (when `clean_first` is "originals")
   6. whole posted clips, oldest first
@@ -74,7 +82,9 @@ TEMP_MIN_AGE_S = 3600
 APP_MARKER = ".live-clipper-data"  # ownership marker written into the app's storage folder
 APP_SUBDIRS = ("clips", "tmp", "trash")
 TEMP_DIRS = ("clips", "tmp")  # the only places temp files are swept: the app's own subfolders of the storage dir
-TRASH_KEEP_DEFAULT_H = 168
+TRASH_KEEP_DEFAULT_H = 0  # a clip past its keep time is deleted; a trash time is only kept where one was set
+UNPOSTED_KEEP_H = 24      # rule expire_unposted: how long a clip that was never posted stays after it was made
+UNPOSTED_REASON = "never posted, made more than"
 CYCLE_S = 60
 ORIGINAL_NAME = "source.ts"
 TERMINAL = {"published", "failed", "cancelled", "canceled", "skipped"}
@@ -219,7 +229,7 @@ class Maintenance:
             "retention_days": float(s.get("storage.retention_days", 14)),
             "clean_first": s.get("storage.clean_first", "originals"),
             "rules": set(rules),
-            "trash_keep_h": min(720, max(24, float(s.get("storage.trash_keep_hours", TRASH_KEEP_DEFAULT_H)))),
+            "trash_keep_h": min(720, max(0, float(s.get("storage.trash_keep_hours", TRASH_KEEP_DEFAULT_H)))),
             "lo": MIN_FREE_MB * MB,
             "crit": min(MIN_FREE_MB, CRITICAL_FREE_MB) * MB,
             "max_active": int(s.get("storage.max_active_clips", MAX_ACTIVE_CLIPS)),
@@ -262,7 +272,7 @@ class Maintenance:
             real = [r for r in rows if r["provider"] not in (TEST_DEST, "")]
             if not (real and all(r["status"] in SETTLED for r in rows) and any(r["status"] in SENT for r in real)):
                 return None
-            return max(float(r["ts"] or 0) for r in real if r["status"] in SENT)
+            return max([float(r["ts"] or 0) for r in real if r["status"] in SENT] + self._outside_posts(clip_id))
         rows = self.ctx.db.execute("SELECT state, ts, destination FROM maintenance_delivery WHERE clip_id=?",
                                    (str(clip_id),)).fetchall()
         if not rows or any(r[0] not in TERMINAL for r in rows):
@@ -289,8 +299,9 @@ class Maintenance:
     # --- what a clip's deliveries say (publishing's own table, so it holds across restarts) ---
     def _deliveries(self, clip_id) -> list[dict]:
         try:
-            rows = self.ctx.db.execute(
-                "SELECT d.id, d.status, d.reconcile, COALESCE(t.provider, ''), d.updated_at FROM publish_deliveries d "
+            rows = self.ctx.db.execute(   # ts: when the post went public where the provider said so, else the last change
+                "SELECT d.id, d.status, d.reconcile, COALESCE(t.provider, ''), COALESCE(NULLIF(d.public_at, 0), "
+                "d.updated_at) FROM publish_deliveries d "
                 "LEFT JOIN publish_destinations t ON t.id=d.destination_id WHERE d.clip_id=?",
                 (int(clip_id) if str(clip_id).isdigit() else clip_id,)).fetchall()
         except sqlite3.OperationalError:               # no publishing tables in this database
@@ -322,24 +333,48 @@ class Maintenance:
         return self._rejected(clip_id) and not self._in_flight(clip_id) and not any(
             r["status"] in UNSENT for r in self._deliveries(clip_id))
 
-    def _external_hold(self, clip_id) -> str:
-        """Why an outside sender may still need this clip ("" = no reason). Reads the shared claims table that a
-        hand-patched installation's separate sender writes before it submits: a claim it has not confirmed, or a
-        clip it may still pick up (selection still qualifies it and a social network has no settled claim)."""
+    def _outside_claims(self, clip_id) -> list | None:
+        """(network, pending, occupies, time, owner) of the clip in the claims table a hand-patched installation
+        shares with its separate sender. None without that table: nothing outside sends from this database."""
         if not str(clip_id).isdigit():
-            return ""
+            return None
         try:
-            rows = self.ctx.db.execute("SELECT network, pending FROM local_english_claims WHERE clip_id=?",
-                                       (int(clip_id),)).fetchall()
-        except sqlite3.OperationalError:               # no such table: nothing outside sends from this database
+            return self.ctx.db.execute("SELECT network, pending, occupies, post_time, owner FROM local_english_claims "
+                                       "WHERE clip_id=?", (int(clip_id),)).fetchall()
+        except sqlite3.OperationalError:
+            return None
+
+    def _outside_posts(self, clip_id) -> list[float]:
+        """When the outside sender's confirmed posts of this clip went out."""
+        return [float(r[3] or 0) for r in self._outside_claims(clip_id) or []
+                if not r[1] and r[2] and not str(r[4]).startswith("native:")]
+
+    def _external_hold(self, clip_id) -> str:
+        """Why an outside sender may still need this clip ("" = no reason): a claim it has not confirmed, or a clip
+        it may still pick up (selection still qualifies it and a social network has no settled claim). Neither holds
+        for ever: an open claim counts for the keep time after it was made, and a clip the sender has not picked up
+        counts for the keep time after its last publication, or for UNPOSTED_KEEP_H after it was made if it was
+        never posted. A sender that fails or skips a network must not keep the files on the disk without end."""
+        rows = self._outside_claims(clip_id)
+        if rows is None:
             return ""
-        if any(r[1] for r in rows):
+        now, keep = self.clock(), self.config()["retention_days"] * 86400
+        if any(r[1] and float(r[3] or 0) > now - keep for r in rows):
             return "an outside sender has claimed this clip and has not confirmed the post"
         from .store import Store
-        sel = ((Store(self.ctx.db).clip(int(clip_id)) or {}).get("trigger") or {}).get("selection") or {}
+        clip = Store(self.ctx.db).clip(int(clip_id)) or {}
+        sel = (clip.get("trigger") or {}).get("selection") or {}
         if (sel.get("en") or {}).get("decision") == "qualified" and not {"instagram", "tiktok"} <= {r[0] for r in rows}:
-            return "an outside sender may still post this clip to Instagram or TikTok"
+            posted = self.posted_at(str(clip_id))
+            since, span = (posted, keep) if posted is not None else (float(clip.get("created_at") or 0),
+                                                                    UNPOSTED_KEEP_H * 3600)
+            if since > now - span:
+                return "an outside sender may still post this clip to Instagram or TikTok"
         return ""
+
+    def _unposted_done(self, clip_id) -> bool:
+        """A clip that was never posted and that nothing waits for: no delivery open or waiting, no hold."""
+        return self.posted_at(str(clip_id)) is None and not self._in_flight(clip_id)
 
     # --- folders shared by several clips ---
     def _claims(self) -> tuple[dict, dict]:
@@ -505,6 +540,10 @@ class Maintenance:
                                    "FROM maintenance_clip WHERE state IN ('kept','trash')").fetchall()
         claims = self._claims()
         busy = self._rendering()
+        try:
+            made = {str(r[0]): r[1] for r in self.ctx.db.execute("SELECT id, created_at FROM monitor_clips")}
+        except sqlite3.OperationalError:               # no clip table in this database
+            made = {}
         for cid, unit, created, state, tpath, purge_after in rows:
             p = Path(tpath if state == "trash" else unit)
             if not self._inside(p, root):
@@ -519,6 +558,7 @@ class Maintenance:
                 trash.append({**entry, "purge_after": purge_after or now})
             else:
                 entry["posted_at"] = self.posted_at(cid)
+                entry["made"] = float(made.get(str(cid)) or created)
                 entry["shared"] = bool(self._shared_with(p, cid, claims))   # never a candidate, by any pass
                 entry["busy"] = self._in_use(p, cid, busy)                   # nor while it is being rendered
                 orig = p / ORIGINAL_NAME
@@ -565,7 +605,11 @@ class Maintenance:
                 "protected_bytes": sum(protected.values())}
 
     def plan(self, scan: dict | None = None, manual: bool = False) -> list[Action]:
-        """manual: the user pressed Clean up, so what is posted or rejected goes now, not after the retention time.
+        return self._plan(scan, manual)[0]
+
+    def _plan(self, scan: dict | None = None, manual: bool = False) -> tuple[list[Action], list[dict]]:
+        """(what a pass would do, the clips it leaves because an upload or an outside sender still needs them).
+        manual: the user pressed Clean up, so what is posted or rejected goes now, not after the retention time.
         A clip whose folder another kept clip shares, or that is being rendered now, is never listed (neither the
         folder nor its original)."""
         sc = scan or self.scan()
@@ -577,17 +621,31 @@ class Maintenance:
             freed += t["bytes"]
         planned_trash = set()
         for t in sorted(sc["trash"], key=lambda t: t["purge_after"]):
-            if t["purge_after"] <= now:
+            if t["purge_after"] <= now or not cfg["trash_keep_h"]:   # no trash time (any more): it goes at once
                 acts.append(Action("purge_trash", str(t["path"]), t["clip_id"], t["bytes"], "trash keep time passed"))
                 planned_trash.add(t["path"])
                 freed += t["bytes"]
         posted = sorted((u for u in sc["units"] if u["posted_at"] is not None and not u.get("shared", True)
                          and not u.get("busy", True)), key=lambda u: u["posted_at"])
+        gone = set()                                   # folders an age rule already deletes in this pass
         if "expire_posted" in cfg["rules"]:
             for u in posted:
                 if u["posted_at"] + cfg["retention_days"] * 86400 <= now:
-                    acts.append(Action("trash_clip", str(u["path"]), u["clip_id"], 0,
-                                       f"posted more than {cfg['retention_days']:g} days ago"))
+                    why = f"posted more than {cfg['retention_days']:g} days ago"
+                    if cfg["trash_keep_h"]:
+                        acts.append(Action("trash_clip", str(u["path"]), u["clip_id"], 0, why))
+                    else:
+                        acts.append(Action("delete_clip", str(u["path"]), u["clip_id"], u["bytes"], why))
+                        gone.add(u["path"])
+        if "expire_unposted" in cfg["rules"]:
+            for u in sc["units"]:
+                if (u["posted_at"] is None and not u.get("shared", True) and not u.get("busy", True)
+                        and u["made"] + UNPOSTED_KEEP_H * 3600 <= now and self._unposted_done(u["clip_id"])):
+                    acts.append(Action("delete_clip", str(u["path"]), u["clip_id"], u["bytes"],
+                                       f"{UNPOSTED_REASON} {UNPOSTED_KEEP_H} hours"))
+                    gone.add(u["path"])
+        posted = [u for u in posted if u["path"] not in gone]
+        freed += sum(a.bytes for a in acts if a.action == "delete_clip")
         need = max(sc["total"] - freed - cfg["cap_bytes"], cfg["crit"] - sc["free"])
 
         def short() -> bool:
@@ -627,7 +685,16 @@ class Maintenance:
                     why = "posted" if self._posted(u["clip_id"]) else "rejected"
                     acts.append(Action("delete_clip", str(u["path"]), u["clip_id"], u["bytes"],
                                        "you asked to clean up: " + why))
-        return acts
+        # a preview must not list what the run would then keep: holds are looked at here, and again at each removal
+        held = []
+        for a in [a for a in acts if a.clip_id is not None and a.action != "purge_trash"]:
+            why = ("an upload of this clip may still need its files" if self.publisher_holds(a.clip_id)
+                   else self._external_hold(a.clip_id))
+            if why:
+                acts.remove(a)
+                if {"clip_id": a.clip_id, "why": why} not in held:
+                    held.append({"clip_id": a.clip_id, "why": why})
+        return acts, held
 
     # --- execution ---
     def _inside(self, p: Path, root: Path) -> bool:
@@ -685,7 +752,10 @@ class Maintenance:
         if a.clip_id is None:
             return ""
         asked = a.action == "delete_clip" and a.reason.startswith("you asked to clean up")
-        if self.posted_at(a.clip_id) is None and not (asked and self._removable(a.clip_id)):
+        if a.action == "delete_clip" and a.reason.startswith(UNPOSTED_REASON):
+            if not self._unposted_done(a.clip_id):
+                return "it was posted since, or a delivery or a sender still needs it"
+        elif self.posted_at(a.clip_id) is None and not (asked and self._removable(a.clip_id)):
             return "it is not (or no longer) fully posted or rejected"
         p = Path(a.path)                               # an original is judged by the folder that holds it
         if self._shared_with(p.parent if a.action == "delete_original" else p, a.clip_id):
@@ -786,9 +856,10 @@ class Maintenance:
     def summary(acts: list[Action], sc: dict) -> dict:
         """What a cleanup is about to remove, in the customer's words: posted clips, rejected clips, and the rest
         (older posted clips past their retention time, trash, temporary render files), plus what stays."""
-        cats = {"posted": [0, 0], "rejected": [0, 0], "other": [0, 0]}
+        cats = {"posted": [0, 0], "rejected": [0, 0], "unposted": [0, 0], "other": [0, 0]}
         for a in acts:
-            k = "rejected" if a.reason.endswith("rejected") else "posted" if a.reason.endswith("posted") else "other"
+            k = ("rejected" if a.reason.endswith("rejected") else "posted" if a.reason.endswith("posted")
+                 else "unposted" if a.reason.startswith(UNPOSTED_REASON) else "other")
             cats[k][0] += 1
             cats[k][1] += a.bytes
         return {**{k: {"items": n, "bytes": b} for k, (n, b) in cats.items()}, "kept_bytes": sc["protected_bytes"]}
@@ -872,12 +943,12 @@ class Maintenance:
             raise PlanError("plan_required", "Preview required: nothing was deleted. Preview the cleanup first, "
                                              "then confirm that preview.")
         with contextlib.nullcontext() if dry_run else self._run_lock:
-            if manual:
+            if manual or "expire_unposted" in self.config()["rules"]:   # clips that never reached posting: untracked
                 self.adopt_folders()
             sc = self.scan()
-            acts = self.plan(sc, manual=manual)
+            acts, held = self._plan(sc, manual=manual)
             root = sc["cfg"]["dir"]
-            out = {"dry_run": dry_run, "actions": [a.public(root) for a in acts],
+            out = {"dry_run": dry_run, "actions": [a.public(root) for a in acts], "held": held,
                    "summary": self.summary(acts, sc), "would_free_bytes": sum(a.bytes for a in acts)}
             if dry_run:
                 out["plan_id"], out["expires_at"] = self._remember(acts, manual, root)

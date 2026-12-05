@@ -17,8 +17,10 @@ Each section is owned by one branch. Format: what changed, why, evidence.
   only for clips whose deliveries are all finished with at least one `published`. Clips with no delivery,
   or any queued/held/uploading/other non-terminal delivery, are never touched. Protection is re-checked at
   delete time. Turn both rules off to get the original behavior.
-- **Posted trash** is driven by `storage.retention_days` (original: `posted_trash_hours`).
-- **Freshness trash (24 h unposted)** is not ported: unposted clips are always kept.
+- **Posted clips** are deleted `storage.retention_days` after their last successful publication (original:
+  `posted_trash_hours`, then a trash wait). The trash wait only exists where `storage.trash_keep_hours` is set.
+- **Unposted clips (24 h)** are deleted only with the opt-in rule `expire_unposted`, and only when no delivery or
+  sender still needs them (original: always, as freshness trash). Without the rule they are kept.
 - **Queue-only retirement / clip ledger** is not ported (no historical retirement API).
 - **Clip/delivery knowledge** comes from bus topics `edit.clip_ready` and `publish.delivery` into
   `maintenance_clip` / `maintenance_delivery`, not from the clip tables of other subsystems.

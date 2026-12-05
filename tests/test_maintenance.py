@@ -23,7 +23,8 @@ class Env:
         self.root.mkdir()
         self.free = 100 * GB
         self.now = NOW
-        base = {"storage.dir": str(self.root), "storage.cap_gb": 1}
+        # the trash is off unless a keep time is set; these tests cover it where they say so
+        base = {"storage.dir": str(self.root), "storage.cap_gb": 1, "storage.trash_keep_hours": 168}
         for k, v in {**base, **settings}.items():
             self.ctx.settings.set(k, v)
         self.m = Maintenance(self.ctx, clock=lambda: self.now, free_fn=lambda _p: self.free)
@@ -142,6 +143,17 @@ def test_retention_moves_posted_to_trash_then_purges_after_keep_time(tmp_path):
     assert ("purge_trash", "1") in kinds(acts)
     e.m.execute(acts)
     assert not trash[0].exists()
+
+
+def test_trash_from_an_earlier_keep_time_is_purged_once_no_trash_time_is_set(tmp_path):
+    e = Env(tmp_path, **{"storage.cap_gb": 50, "storage.retention_days": 7})
+    e.clip(1, 10, posted_days_ago=8)
+    e.m.execute(e.m.plan())                                # into the trash, to be purged a week later
+    assert e.m.plan() == []
+    e.ctx.settings.set("storage.trash_keep_hours", 0)      # the default: a clip past its keep time is deleted
+    assert kinds(e.m.plan()) == [("purge_trash", "1")]
+    e.clip(2, 10, posted_days_ago=8)
+    assert kinds(e.m.plan()) == [("purge_trash", "1"), ("delete_clip", "2")]
 
 
 def test_trash_purged_early_under_cap_pressure_before_clips(tmp_path):

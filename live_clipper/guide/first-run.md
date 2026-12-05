@@ -30,11 +30,12 @@ The setup cannot be skipped: the other pages open once it is finished. To change
   Settings shows the active folder and the folder selected for the next start.
 - *How much disk space may Live Clipper use (GB)?* Default: a quarter of the free space, at least 5 and at
   most 50. At this cap the app stops starting new clips and cleans up old posted ones.
-- *How many days should posted clips be kept?* Default: 14. Automatic expiry only removes posted clips. Rejecting a clip can also remove its media.
+- *How many days should posted clips be kept?* Default: 14, counted from a clip's last successful post. Then its files are deleted from this computer; the post stays. Rejecting a clip can also remove its media.
 - *What should be deleted first when the disk is full?* Default: original recordings of posted clips, then
   posted clips. The other choice deletes whole posted clips, oldest first.
-- *Which automatic cleanups do you want?* Default: both (delete posted clips after the keep time, and delete
-  the oldest posted clips at the cap). Temporary files are always cleaned.
+- *Which automatic cleanups do you want?* Default: delete posted clips after the keep time, and delete the
+  oldest posted clips at the cap. A third one is off until you tick it: delete clips that were never posted,
+  24 hours after they were made. Temporary files are always cleaned.
 
 **Speech recognition** (it writes the captions)
 

@@ -135,7 +135,7 @@ async function storageBlock() {
   const facts = h('div', { style: 'display: contents' });
   const draw = (st) => {
     const pct = st.cap_bytes ? Math.min(100, Math.round((st.usage_bytes / st.cap_bytes) * 100)) : 0;
-    facts.replaceChildren(
+    facts.replaceChildren(...[   // replaceChildren would print a missing part as the word "null"
       h('dl', { class: 'kv' },
         h('dt', {}, 'Active folder'), h('dd', {}, st.dir),
         st.configured_dir && st.configured_dir !== st.dir
@@ -145,7 +145,8 @@ async function storageBlock() {
         h('dt', {}, 'Kept because not posted yet'), h('dd', {}, fmtBytes(st.protected_bytes))),
       h('div', { class: 'progress', role: 'img', 'aria-label': `Storage cap ${pct}% used` },
         h('span', { style: `transform: scaleX(${pct / 100})` })),
-      st.health && st.health.state !== 'healthy' ? h('p', { class: 'note' }, (st.health.reasons || []).join(' ') || 'Storage needs attention.') : null);
+      st.health && st.health.state !== 'healthy' ? h('p', { class: 'note' }, (st.health.reasons || []).join(' ') || 'Storage needs attention.') : null,
+    ].filter(Boolean));
   };
   const refresh = async () => { try { draw(await get('/storage')); } catch { /* keep the last figures */ } };
   draw(s);
@@ -157,6 +158,7 @@ async function storageBlock() {
     const part = (k, label) => (s[k] && s[k].items ? `${s[k].items} ${label} (${fmtBytes(s[k].bytes)})` : null);
     const parts = [part('posted', `fully posted clip${s.posted && s.posted.items === 1 ? '' : 's'}`),
       part('rejected', `rejected clip${s.rejected && s.rejected.items === 1 ? '' : 's'}`),
+      part('unposted', s.unposted && s.unposted.items === 1 ? 'clip that was never posted' : 'clips that were never posted'),
       part('other', `other item${s.other && s.other.items === 1 ? '' : 's'} (old trash, temporary files, clips past your keep time)`)].filter(Boolean);
     return { parts, kept: `Kept: ${fmtBytes(s.kept_bytes || 0)} of clips that are waiting, approved, being posted, shared or not decided yet.` };
   };
@@ -177,9 +179,12 @@ async function storageBlock() {
     const { parts, kept } = lines(r);
     const total = fmtBytes(r.dry_run ? (r.would_free_bytes || 0) : (r.freed_bytes || 0));
     const nothing = r.dry_run ? ' (nothing to clean up)' : ' (nothing was deleted)';
+    // clips whose time is up but that an upload or another sender still needs: said with the reason, never listed
+    const held = r.held || [];
+    const waiting = held.length ? `${held.length} clip${held.length === 1 ? ' is' : 's are'} kept for now: ${[...new Set(held.map((x) => x.why))].join('; ')}.` : null;
     clear(out, h('p', { class: 'small', style: 'margin-top: 8px' },
       [`${r.dry_run ? 'Would free' : 'Freed'} ${total}${parts.length ? `: ${parts.join(', ')}` : nothing}.`,
-        ...(r.dry_run ? [] : notes(r)), kept].join(' ')));
+        ...(r.dry_run ? [waiting] : notes(r)), kept].filter(Boolean).join(' ')));
   };
   const fail = (e) => clear(out, h('p', { class: 'error' }, e.message));
   preview.addEventListener('click', busy(preview, async () => {

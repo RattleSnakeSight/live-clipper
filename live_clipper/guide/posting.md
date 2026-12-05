@@ -39,7 +39,8 @@ manual mode with the test destination (below) posts nothing; see [First run](fir
 Each channel can also be limited to some destinations ("Where its clips may be posted" on the channel's page).
 A channel with none ticked uses every destination you switched on.
 
-Storage cleanup never deletes clips that are queued, held, uploading or not posted yet.
+Storage cleanup never deletes clips that are queued, held or uploading. Clips that were never posted are
+kept too, unless you tick the cleanup that deletes them 24 hours after they were made.
 
 ## Connecting a destination: four steps
 
