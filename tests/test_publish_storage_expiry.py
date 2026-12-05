@@ -17,10 +17,10 @@ MAY_STILL_POST = "an outside sender may still post this clip to Instagram or Tik
 
 
 def rig(sb, tmp_path, *rules) -> Rig:
+    """The owner's choices: posted clips are deleted when their week ends, with no trash wait; plus `rules`."""
     r = Rig(sb, tmp_path)
     r.w.ctx.settings.set("storage.retention_days", KEEP_DAYS)
-    if rules:
-        r.w.ctx.settings.set("storage.cleanup_rules", list(rules))
+    r.w.ctx.settings.set("storage.cleanup_rules", ["expire_posted", "skip_trash", *rules])
     return r
 
 
@@ -48,6 +48,52 @@ def test_a_posted_clip_is_deleted_when_its_keep_time_ends_with_no_trash_wait(sb,
     assert out["done"] == 1 and out["freed_bytes"] > 0 and not r.folder(cid).exists()
     assert not (r.root / "trash").exists()                     # deleted, not parked for another week
     assert r.audit(cid) == {"clip": True, "deliveries": 1, "tracked": [("deleted",)]}
+
+
+def test_without_that_choice_a_posted_clip_still_goes_to_the_trash_first_for_a_week(sb, tmp_path):
+    r = Rig(sb, tmp_path)                                      # the defaults every other installation keeps
+    r.w.ctx.settings.set("storage.retention_days", KEEP_DAYS)
+    cid = posted(r)
+    at(r, KEEP_DAYS * DAY + 60)
+    assert r.m.cycle()["freed_bytes"] == 0 and not r.folder(cid).exists()
+    parked = list((r.root / "trash").iterdir())
+    assert len(parked) == 1 and (parked[0] / "source.ts").exists()
+    at(r, (KEEP_DAYS + 7) * DAY)                               # still inside the week the trash promises
+    assert r.m.cycle()["done"] == 0 and parked[0].exists()
+    r.w.ctx.settings.set("storage.cleanup_rules", ["expire_posted", "skip_trash"])   # the user's own choice
+    assert r.m.cycle()["done"] == 1 and not parked[0].exists()
+
+
+def test_a_clip_only_an_outside_sender_posted_is_a_posted_clip_not_a_never_posted_one(sb, tmp_path):
+    r = rig(sb, tmp_path, "expire_unposted")
+    with_outside_sender(r)
+    r.w.pub.set_mode("manual")
+    cid = r.clip()
+    qualify(r, cid)
+    did = r.deliver(cid)
+    r.w.pub.cancel(did)                                        # nothing went out from this app
+    outside_claim(r, cid, "instagram", pending=0, at=time.time() + 3600)   # the sender posted it an hour later
+    outside_claim(r, cid, "tiktok", pending=0, at=time.time() + 1800)
+    assert abs(r.m.posted_at(str(cid)) - (time.time() + 3600)) < 5
+    at(r, UNPOSTED_KEEP_H * 3600 + 3600 + 60)                  # a day on: it was posted, so it stays its week
+    assert r.m.cycle()["done"] == 0 and r.folder(cid).exists()
+    at(r, 3600 + KEEP_DAYS * DAY + 60)
+    assert r.m.cycle()["done"] == 1 and not r.folder(cid).exists()
+
+
+def test_a_cross_post_that_lands_after_the_preview_keeps_the_clip(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    with_outside_sender(r)
+    cid = posted(r)
+    at(r, KEEP_DAYS * DAY + 60)
+    preview = r.m.cleanup(dry_run=True, manual=True)
+    assert [a["clip_id"] for a in preview["actions"]] == [str(cid)]
+    acts = r.m.plan()
+    outside_claim(r, cid, "instagram", pending=0, at=r.m.clock() - 30)     # confirmed half a minute ago
+    res = r.m.execute(acts)                                    # the pass that had already planned it
+    assert res["done"] == 0 and "posted again" in res["results"][0]["why"] and r.folder(cid).exists()
+    done = r.m.cleanup(dry_run=False, manual=True, plan_id=preview["plan_id"])
+    assert done["done"] == 0 and r.folder(cid).exists()
 
 
 def test_the_keep_time_counts_from_the_publication_not_from_a_later_change_of_the_row(sb, tmp_path):
@@ -105,7 +151,7 @@ def test_a_clip_that_was_never_posted_goes_a_day_after_it_was_made_only_when_tha
     cid = r.clip()                                             # finished, never handed to a destination
     at(r, 30 * DAY)
     assert r.m.cycle()["done"] == 0 and r.folder(cid).exists()     # the rule is off unless the user ticks it
-    r.w.ctx.settings.set("storage.cleanup_rules", ["expire_posted", "clean_when_full", "expire_unposted"])
+    r.w.ctx.settings.set("storage.cleanup_rules", ["expire_posted", "skip_trash", "expire_unposted"])
     at(r, UNPOSTED_KEEP_H * 3600 - 60)
     assert r.m.cycle()["done"] == 0 and r.folder(cid).exists()
     at(r, UNPOSTED_KEEP_H * 3600 + 60)

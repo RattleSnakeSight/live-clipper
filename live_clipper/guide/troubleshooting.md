@@ -69,13 +69,15 @@ Live Clipper stops starting new clips when free space is low or when it has used
 space gets critically low, recordings pause and resume once there is room. It cleans up in this order:
 
 1. Temporary render files older than an hour.
-2. Posted clips older than your retention period are deleted. The period counts from a clip's last successful
-   post, on any platform. The post itself stays.
-3. If you ticked that cleanup: clips that were never posted, 24 hours after they were made.
-4. If space is still short, original recordings of posted clips (or whole posted clips first, depending on
-   your answer), oldest first.
+2. Trash past its keep time (one week).
+3. Posted clips older than your retention period move to trash. The period counts from a clip's last
+   successful post, on any platform. The post itself stays. If you ticked "Delete for good at once", they are
+   deleted instead and the trash is emptied.
+4. If you ticked that cleanup: clips that were never posted, 24 hours after they were made.
+5. If space is still short, trash is emptied early, then original recordings of posted clips (or whole
+   posted clips first, depending on your answer), oldest first.
 
-Unless you tick the cleanup in step 3, clips that are not posted yet are never deleted automatically. A clip
+Unless you tick the cleanup in step 4, clips that are not posted yet are never deleted automatically. A clip
 that is waiting to be posted, held for your Post click or still being uploaded is always kept. A clip sent
 only to the test destination counts as not posted, because nothing was posted anywhere. If the cap is full of
 unposted clips, post or reject some, tick that cleanup, or raise the cap. The Status page lists what would be

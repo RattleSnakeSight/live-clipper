@@ -8,9 +8,9 @@ after it was made, and only when nothing waits for it). Files this module does n
 either, except temporary render files.
 
 A posted clip's keep time counts from its last successful publication on any platform (the provider's public
-time, or an outside sender's confirmed post). When it ends the clip is deleted: there is no trash wait unless a
-trash time was set (storage.trash_keep_hours), and a sender that failed or skipped a network holds a clip for
-that keep time at most.
+time, or an outside sender's confirmed post, also when nothing went out from this app). When it ends the clip
+moves to the trash for trash_keep_h, or, where the user ticked skip_trash, is deleted at once together with
+what is still in the trash. A sender that failed or skipped a network holds a clip for that keep time at most.
 
 What the user's own presses do (immediately, not on a schedule): Reject removes that clip's files, and Clean up
 now also removes every fully posted clip and every clip the user rejected, found by its folder even when the
@@ -40,8 +40,9 @@ eligible again once that work finishes; a Reject deferred for it is completed by
 Cleanup order when a pass runs (each step only while space is still needed, except steps 1 and 2, which
 always run):
   1. temporary render files older than an hour
-  2. trash entries past their keep time (all of them when no trash time is set)
-  3. posted clips older than the retention period are deleted (with a trash time: moved to trash until step 2)
+  2. trash entries past their keep time (with skip_trash: all of them)
+  3. posted clips older than the retention period go to trash, restorable until step 2 purges them (with
+     skip_trash: they are deleted)
   3a. with expire_unposted: never-posted clips older than UNPOSTED_KEEP_H that nothing waits for are deleted
   4. needed space = max(usage - cap, critical free - free); trash purged early, oldest first
   5. originals (source.ts) of posted clips, oldest first (when `clean_first` is "originals")
@@ -82,7 +83,7 @@ TEMP_MIN_AGE_S = 3600
 APP_MARKER = ".live-clipper-data"  # ownership marker written into the app's storage folder
 APP_SUBDIRS = ("clips", "tmp", "trash")
 TEMP_DIRS = ("clips", "tmp")  # the only places temp files are swept: the app's own subfolders of the storage dir
-TRASH_KEEP_DEFAULT_H = 0  # a clip past its keep time is deleted; a trash time is only kept where one was set
+TRASH_KEEP_DEFAULT_H = 168
 UNPOSTED_KEEP_H = 24      # rule expire_unposted: how long a clip that was never posted stays after it was made
 UNPOSTED_REASON = "never posted, made more than"
 CYCLE_S = 60
@@ -229,7 +230,9 @@ class Maintenance:
             "retention_days": float(s.get("storage.retention_days", 14)),
             "clean_first": s.get("storage.clean_first", "originals"),
             "rules": set(rules),
-            "trash_keep_h": min(720, max(0, float(s.get("storage.trash_keep_hours", TRASH_KEEP_DEFAULT_H)))),
+            # rule skip_trash: a clip past its keep time is deleted at once, and what is in the trash goes too
+            "trash_keep_h": 0 if "skip_trash" in rules else min(720, max(24, float(
+                s.get("storage.trash_keep_hours", TRASH_KEEP_DEFAULT_H)))),
             "lo": MIN_FREE_MB * MB,
             "crit": min(MIN_FREE_MB, CRITICAL_FREE_MB) * MB,
             "max_active": int(s.get("storage.max_active_clips", MAX_ACTIVE_CLIPS)),
@@ -267,18 +270,18 @@ class Maintenance:
         A delivery to the test destination posts nothing, so it never counts: a simulation must not make real
         media removable (by the button, the retention time or the disk cap). Nor does a delivery whose destination
         is unknown (removed, or no provider recorded): it must be settled like any other, but alone it is no post."""
-        rows = self._deliveries(clip_id)
+        rows, outside = self._deliveries(clip_id), self._outside_posts(clip_id)
         if rows:
-            real = [r for r in rows if r["provider"] not in (TEST_DEST, "")]
-            if not (real and all(r["status"] in SETTLED for r in rows) and any(r["status"] in SENT for r in real)):
+            if not all(r["status"] in SETTLED for r in rows):
                 return None
-            return max([float(r["ts"] or 0) for r in real if r["status"] in SENT] + self._outside_posts(clip_id))
+            sent = [float(r["ts"] or 0) for r in rows if r["status"] in SENT and r["provider"] not in (TEST_DEST, "")]
+            return max(sent + outside, default=None)
         rows = self.ctx.db.execute("SELECT state, ts, destination FROM maintenance_delivery WHERE clip_id=?",
                                    (str(clip_id),)).fetchall()
-        if not rows or any(r[0] not in TERMINAL for r in rows):
+        if any(r[0] not in TERMINAL for r in rows):
             return None
         pub = [r[1] for r in rows if r[0] == "published" and r[2] not in (TEST_DEST, "", None)]
-        return max(pub) if pub else None
+        return max(pub + outside, default=None)
 
     def publisher_holds(self, clip_id) -> bool:
         """Ask publishing (Publisher.holds_provider_bytes) whether an upload may still need this clip's file."""
@@ -766,6 +769,9 @@ class Maintenance:
             return "an upload of this clip may still need its files"
         if why := self._external_hold(a.clip_id):
             return why
+        if a.reason.startswith("posted more than") and (      # a cross-post since the plan restarts the keep time
+                self.posted_at(a.clip_id) or 0) + self.config()["retention_days"] * 86400 > self.clock():
+            return "it was posted again since this cleanup was planned"
         return ""
 
     def execute(self, acts: list[Action], expect: dict | None = None) -> dict:
