@@ -1,7 +1,10 @@
 // Channels: list with start/stop/edit/delete, and the add/edit form (GET/POST/PUT/DELETE /api/channels).
 
 import { ApiError, del, get, list, post, put } from '../api.js';
-import { CHANNEL_STATES, PLATFORMS, channelName, isTopicMode, pill, platformName } from '../labels.js';
+import {
+  CHANNEL_STATES, PLATFORMS, channelName, destinationOptions, isTopicMode, pendingWatch, pill, platformName,
+  runsTopicMode,
+} from '../labels.js';
 import { busy, choiceGroup, confirmDialog, h, poll, patch, switchField, textField, titleRow, toast } from '../ui.js';
 
 const PATTERNS = [
@@ -21,8 +24,6 @@ export function detectPlatform(url) {
   if (FEED.test(s)) return { platform: 'custom', login: s };
   return null;
 }
-
-const DEST_NAMES = { youtube: 'YouTube Shorts', tiktok: 'TikTok', instagram: 'Instagram Reels' };
 
 export async function render(main, params) {
   if (params[0]) return renderForm(main, params[0] === 'new' ? null : params[0]);
@@ -59,8 +60,9 @@ function row(c, refresh) {
   return h('li', {},
     h('div', { class: 'grow' }, h('div', { class: 'title' }, name),
       h('div', { class: 'small muted' }, `${platformName(c.platform)} · `,
-        isTopicMode(c) ? 'only when the title matches' : 'always watch',
-        c.format_id ? ` · format ${c.format_id}` : '')),
+        runsTopicMode(c) ? 'only when the title matches' : 'always watch',
+        c.format_id ? ` · format ${c.format_id}` : ''),
+      c.gate_change_pending ? h('div', { class: 'small' }, pendingWatch(c)) : null),
     pill(CHANNEL_STATES, c.state),
     h('div', { class: 'row' }, arm,
       h('a', { class: 'btn small ghost', href: `#/channels/${c.id}`, help: `Change ${name}'s format, destinations or turn it off.` }, 'Edit'),
@@ -102,6 +104,7 @@ async function renderForm(main, id) {
   const syncPoll = () => { pollSecs.el.hidden = mode.value() !== 'topic_gated'; };
   mode.inputs.forEach((i) => i.addEventListener('change', syncPoll));
   syncPoll();
+  const pending = c.gate_change_pending ? h('p', { class: 'small' }, pendingWatch(c)) : null;
   const formatOptions = formats || [];
   let formatHelp = 'Decides which moments become clips. Edit formats under Formats and rules.';
   if (formats === null) formatHelp = 'Could not load the format list. Reopen this form to try again.';
@@ -113,17 +116,16 @@ async function renderForm(main, id) {
     fmt.append(h('option', { value: c.format_id }, `${c.format_id} (saved on this channel)`));
   }
   fmt.value = c.format_id || '';
-  const providers = [...new Set(dests.filter((d) => !d.test).map((d) => d.provider))];
   const destGroup = choiceGroup({ type: 'checkbox', legend: 'Where its clips may be posted', value: c.publish_platforms || [],
     help: 'Clips from this channel only go to the destinations ticked here. None ticked means every destination you turn on.',
-    options: (providers.length ? providers : Object.keys(DEST_NAMES)).map((p) => ({ value: p, label: DEST_NAMES[p] || p })) });
+    options: destinationOptions(dests, c.publish_platforms) });
   const enabled = switchField({ label: 'Watch this channel', checked: c.enabled !== false,
     help: 'When off, the channel is kept but nothing is watched or recorded.' });
   const formErr = h('p', { class: 'error', role: 'alert' });
   const save = h('button', { type: 'submit', class: 'btn primary', help: id ? 'Save the changes to this channel.' : 'Add this channel.' },
     id ? 'Save changes' : 'Add channel');
   const form = h('form', { id: 'channel-form', class: 'panel narrow', novalidate: true },
-    url.el, display.el, mode.el, pollSecs.el,
+    url.el, display.el, mode.el, pollSecs.el, pending,
     h('div', { class: 'field' }, h('label', { for: 'ch-format' }, 'Format'),
       h('p', { class: 'help', id: 'ch-format-help' }, formatHelp), fmt),
     destGroup.el, h('div', { style: 'margin-top: 16px' }, enabled.el), formErr,

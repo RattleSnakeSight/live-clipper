@@ -165,7 +165,14 @@ def _seed_channels() -> dict:
                     "watch_mode": "ungated", "poll_seconds": 120, "format_id": None, "publish_platforms": [],
                     "enabled": armed, "state": st, "detail": detail, "fix": fix, "fix_link": link,
                     "status_source": src, "gate_change_pending": False}
+        if armed:
+            out[id_]["watch"] = _watch(out[id_])
     return out
+
+
+def _watch(c: dict) -> dict:
+    """What a monitor started now would use. The engine reads the saved setting once, at start."""
+    return {"enabled": c["watch_mode"] == "topic_gated", "poll_seconds": c["poll_seconds"]}
 
 
 SRT = "1\n00:00:00,000 --> 00:00:02,500\nNo way he made that jump\n"
@@ -552,8 +559,14 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
     def view(c: dict) -> dict:
         if not c["enabled"]:
             c.update(state="disabled", detail="not monitoring", fix="", fix_link="")
+            c.pop("watch", None)
         elif c["state"] == "disabled":
             c.update(state="waiting", detail="waiting for the stream to start")
+        if c["enabled"]:
+            c.setdefault("watch", _watch(c))  # started by this request
+        used, saved = c.get("watch"), _watch(c)
+        c["gate_change_pending"] = bool(used) and (
+            used["enabled"] != saved["enabled"] or (saved["enabled"] and used != saved))
         connected = bool(db["sources"].get(c["platform"]))
         c["status_source"] = ("creator-provided feed" if c["platform"] == "custom"
                               else OFFICIAL[c["platform"]] if connected else STREAM_PROBE)
@@ -598,7 +611,7 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
 
     @app.put("/api/channels/{cid}")
     def put_channel(cid: int, body: dict = Body(...)):
-        c = channel(cid)
+        c = view(channel(cid))  # a running channel keeps the setting it started with
         gate(body, c)
         for k in ("format_id", "publish_platforms"):
             if k in body:

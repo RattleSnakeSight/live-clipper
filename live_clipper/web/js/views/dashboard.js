@@ -2,7 +2,7 @@
 
 import { get, list, post } from '../api.js';
 import {
-  CHANNEL_STATES, CLIP_STATES, channelName, clipStatus, clipTitle, isTopicMode, pill, platformName, statusSource, svcError,
+  CHANNEL_STATES, CLIP_STATES, channelName, clipStatus, clipTitle, pendingWatch, pill, platformName, runsTopicMode, statusSource, svcError,
 } from '../labels.js';
 import { ago, busy, h, patch, poll, sentence, titleRow, toast } from '../ui.js';
 
@@ -42,7 +42,8 @@ function channelRow(c, refresh) {
       h('div', { class: 'grow' }, h('div', { class: 'name', id: `ch-${c.id}` }, name),
         h('div', { class: 'meta' }, `${platformName(c.platform)} · ${statusSource(c)}`),
         // recording whenever the channel is live is the default and needs no line
-        isTopicMode(c) ? h('div', { class: 'meta' }, 'Records only while the stream title matches its format') : null,
+        runsTopicMode(c) ? h('div', { class: 'meta' }, 'Records only while the stream title matches its format') : null,
+        c.gate_change_pending ? h('div', { class: 'small' }, pendingWatch(c)) : null,
         problem ? h('div', {}, h('p', { class: 'small' }, problem),
           h('details', {}, h('summary', { help: 'Show the diagnostic message from the stream probe.' }, 'Details'),
             h('p', { class: 'small' }, c.detail)))

@@ -128,6 +128,27 @@ def test_channel_crud_arm_disarm_and_events(client):
     assert client.get(f"/api/channels/{cid}").status_code == 404
 
 
+def test_a_saved_check_interval_is_pending_until_the_channel_is_restarted(client):
+    ch = client.post(
+        "/api/channels",
+        json={"url": "twitch.tv/streamer_alpha", "watch_mode": "topic_gated", "poll_seconds": 120},
+    ).json()
+    path = f"/api/channels/{ch['id']}"
+    assert ch["watch"]["poll_seconds"] == 120 and ch["gate_change_pending"] is False
+    saved = client.put(path, json={"poll_seconds": 300}).json()
+    assert (saved["poll_seconds"], saved["watch"]["poll_seconds"]) == (300, 120)  # saved, not in use yet
+    assert saved["gate_change_pending"] is True
+    assert client.put(path, json={"poll_seconds": 120}).json()["gate_change_pending"] is False  # put back
+    client.put(path, json={"poll_seconds": 300})
+    client.post(f"{path}/disarm")
+    restarted = client.post(f"{path}/arm").json()
+    assert restarted["watch"]["poll_seconds"] == 300 and restarted["gate_change_pending"] is False
+    # an always-watch channel never uses the interval, so saving only that leaves nothing pending
+    other = client.post("/api/channels", json={"url": "twitch.tv/streamer_beta"}).json()
+    changed = client.put(f"/api/channels/{other['id']}", json={"poll_seconds": 300}).json()
+    assert changed["poll_seconds"] == 300 and changed["gate_change_pending"] is False
+
+
 def test_refused_channel_reports_reason(client):
     store = client.svc.store
     cid = store.add_channel("custom", "srt://h:1", "srt://h:1", {"ingest_mode": "vod_only"}, url="srt://h:1")

@@ -375,6 +375,107 @@ def test_channel_format_save_failure_keeps_the_edit_and_can_retry(seeded_server,
     assert page.request.get(path).json()["format_id"] is None
 
 
+def test_a_saved_posting_restriction_survives_an_edit_when_it_is_not_listed(seeded_server, make_page):
+    page = make_page()
+    path = f"{seeded_server.url}/api/channels/1"
+    page.request.put(path, data={"publish_platforms": ["instagram"]})
+    page.route("**/api/destinations", lambda route: route.fulfill(
+        json={"destinations": [{"id": 1, "provider": "youtube", "test": False}]}))
+    page.goto(seeded_server.url + "/#/channels/1")
+    kept = page.get_by_label("Instagram Reels (saved, no longer listed)")
+    expect(kept).to_be_checked()
+    page.get_by_label("Name shown in the app (optional)").fill("Renamed")
+    page.get_by_role("button", name="Save changes").click()
+    expect(page.locator("#toasts")).to_contain_text("Channel saved.")
+    saved = page.request.get(path).json()
+    assert (saved["display_name"], saved["publish_platforms"]) == ("Renamed", ["instagram"])
+
+    page.goto(seeded_server.url + "/#/channels/1")                      # a deliberate change still works
+    page.get_by_label("Instagram Reels (saved, no longer listed)").uncheck()
+    page.get_by_label("YouTube Shorts").check()
+    page.get_by_role("button", name="Save changes").click()
+    expect(page.locator("#channel-list")).to_be_visible()
+    assert page.request.get(path).json()["publish_platforms"] == ["youtube"]
+    assert not page.js_errors
+
+
+def test_a_rule_keeps_its_saved_destination_when_it_is_not_listed(seeded_server, make_page):
+    page = make_page()
+    page.goto(seeded_server.url + "/#/formats")
+    panel, editor = page.locator("#rule-list-panel"), page.locator("#rule-editor")
+    panel.get_by_role("button", name="Edit").first.click()
+    editor.get_by_label("Instagram Reels").check()
+    editor.get_by_role("button", name="Save rule").click()
+    expect(panel).to_contain_text("post only to instagram")
+
+    page.route("**/api/destinations", lambda route: route.fulfill(
+        json={"destinations": [{"id": 1, "provider": "youtube", "test": False}]}))
+    page.reload()
+    panel.get_by_role("button", name="Edit").first.click()
+    expect(editor.get_by_label("Instagram Reels (saved, no longer listed)")).to_be_checked()
+    editor.get_by_label("Rule name").fill("Hold long Kick clips, renamed")
+    editor.get_by_role("button", name="Save rule").click()
+    expect(panel).to_contain_text("Hold long Kick clips, renamed")
+    expect(panel).to_contain_text("post only to instagram")
+    assert not page.js_errors
+
+
+def test_a_rule_that_posts_nowhere_stays_that_way_after_an_unrelated_edit(seeded_server, make_page):
+    page = make_page()
+    api = f"{seeded_server.url}/api/rules"
+    # only the API or an import saves an empty list: matching clips are posted nowhere, unlike no limit (null)
+    assert page.request.post(api, data={
+        "id": "post-nowhere", "name": "Post nowhere", "enabled": True,
+        "conditions": {"platforms": ["kick"]}, "actions": {"destinations": []}}).ok
+    page.goto(seeded_server.url + "/#/formats")
+    panel, editor = page.locator("#rule-list-panel"), page.locator("#rule-editor")
+    row = panel.locator(".rule-list > li").filter(has_text="Post nowhere")
+    expect(row).to_contain_text("post to no destination")
+    row.get_by_role("button", name="Edit").click()
+    expect(editor).to_contain_text("posts matching clips nowhere")       # unticked boxes: not "no limit" here
+    editor.get_by_label("Rule name").fill("Post nowhere, renamed")
+    editor.get_by_role("button", name="Save rule").click()
+    expect(panel).to_contain_text("Post nowhere, renamed")
+    saved = next(r for r in page.request.get(api).json()["rules"] if r["id"] == "post-nowhere")
+    assert saved["actions"]["destinations"] == []
+    assert not page.js_errors
+
+
+def test_a_saved_watch_setting_is_shown_as_pending_until_the_channel_is_restarted(seeded_server, make_page):
+    page = make_page()
+    page.goto(seeded_server.url + "/#/channels/1")
+    page.get_by_label("Only when the title matches").check()
+    page.get_by_label("Check the title every (seconds)").fill("300")
+    page.get_by_role("button", name="Save changes").click()
+    row = page.locator("#channel-list li").filter(has_text="streamer_alpha")
+    pending = "Saved: only when the title matches, checked every 300 seconds"
+    expect(row).to_contain_text("Now: always watch")                      # what is really running
+    expect(row).to_contain_text(pending)
+    expect(row).to_contain_text("Stop watching, then Start watching")
+
+    page.goto(seeded_server.url + "/#/channels/1")                      # the form says so too
+    expect(page.locator("#channel-form")).to_contain_text("Now: always watch")
+    page.goto(seeded_server.url + "/#/dashboard")
+    card = page.locator("#channel-cards article").filter(has_text="streamer_alpha")
+    expect(card).to_contain_text(pending)
+    expect(card).not_to_contain_text("Records only while the stream title matches")   # not yet
+    card.get_by_role("button", name="Stop watching").click()
+    card.get_by_role("button", name="Start watching").click()
+    expect(card).to_contain_text("Records only while the stream title matches")
+    expect(card).not_to_contain_text("Saved:")
+
+    page.goto(seeded_server.url + "/#/channels/1")                      # only the interval changes
+    page.get_by_label("Check the title every (seconds)").fill("600")
+    page.get_by_role("button", name="Save changes").click()
+    expect(row).to_contain_text("Now: only when the title matches, checked every 300 seconds")
+    expect(row).to_contain_text("Saved: only when the title matches, checked every 600 seconds")
+    row.get_by_role("button", name="Stop watching").click()
+    row.get_by_role("button", name="Start watching").click()
+    expect(row).not_to_contain_text("Saved:")
+    expect(row).to_contain_text("only when the title matches")
+    assert not page.js_errors
+
+
 @pytest.mark.parametrize("catalog_state", ["unavailable", "missing-saved-format"])
 def test_channel_preserves_format_and_explains_incomplete_choices(seeded_server, make_page, catalog_state):
     page = make_page()

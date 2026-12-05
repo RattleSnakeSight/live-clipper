@@ -81,3 +81,22 @@ export const platformName = (p) => PLATFORMS[p] || (p === 'custom' ? 'Creator fe
 // A service reports a failure as {error} (status() raised) or {state: "error", detail} (monitor engine).
 export const svcError = (v) => (v && (v.error || (v.state === 'error' && (v.detail || 'failed to start')))) || null;
 export const isTopicMode = (c) => c.watch_mode === 'topic_gated';
+// A running channel keeps the watch setting it started with: `watch` is what runs, watch_mode and poll_seconds are
+// what is saved. They differ (gate_change_pending) until the channel is stopped and started again.
+export const runsTopicMode = (c) => (c.watch ? Boolean(c.watch.enabled) : isTopicMode(c));
+const watchText = (topic, secs) => (topic ? `only when the title matches, checked every ${secs} seconds` : 'always watch');
+export const pendingWatch = (c) => (c.gate_change_pending
+  ? `New watch setting saved but not in use yet. Now: ${watchText(c.watch.enabled, c.watch.poll_seconds)}. `
+    + `Saved: ${watchText(isTopicMode(c), c.poll_seconds)}. To apply it, press Stop watching, then Start watching.`
+  : '');
+
+export const DEST_NAMES = { youtube: 'YouTube Shorts', tiktok: 'TikTok', instagram: 'Instagram Reels' };
+// Options of a "post only to" checkbox group. None ticked means every destination, so a saved choice that is no
+// longer listed stays in the group: otherwise saving an unrelated edit would lift the restriction.
+export function destinationOptions(dests, saved) {
+  const listed = [...new Set(dests.filter((d) => !d.test).map((d) => d.provider))];
+  const shown = listed.length ? listed : Object.keys(DEST_NAMES);
+  return [...shown.map((p) => ({ value: p, label: DEST_NAMES[p] || p })),
+    ...(saved || []).filter((p) => !shown.includes(p))
+      .map((p) => ({ value: p, label: `${DEST_NAMES[p] || p} (saved, no longer listed)` }))];
+}

@@ -2,7 +2,7 @@
 // (/api/formats*, /api/rules*, POST /api/formats/preview-effective).
 
 import { ApiError, del, get, list, post, put } from '../api.js';
-import { PLATFORMS, channelName } from '../labels.js';
+import { PLATFORMS, channelName, destinationOptions } from '../labels.js';
 import {
   busy, choiceGroup, clear, confirmDialog, download, h, pickFile, selectField, switchField, textField, titleRow, toast,
 } from '../ui.js';
@@ -14,7 +14,6 @@ const LAYERS = {
 const TRIGGERS = { chat_spike: 'Chat spike', audio_spike: 'Loud audio', manual: 'You pressed clip' };
 const EVIDENCE = { chat: 'Chat', topic: 'Stream topic', speech: 'Speech', gameplay: 'Gameplay', statement: 'A statement', reaction: 'A reaction' };
 const DECISIONS = { skip: 'Do not post', hold: 'Hold for review', force_qualify: 'Always post' };
-const DEST_NAMES = { youtube: 'YouTube Shorts', tiktok: 'TikTok', instagram: 'Instagram Reels' };
 // settings the preview always lists; everything else shows when a format, rule or clip changed it
 const KEY_SETTINGS = ['window.pre', 'window.post', 'scoring.min_score', 'detector.sensitivity', 'output.preset_id',
   'output.decision', 'output.title_template', 'output.destinations'];
@@ -209,10 +208,12 @@ async function renderRules(container) {
     const preset = selectField({ label: 'Use preset', value: a.preset_id || '', help: H('actions.preset_id'),
       options: [{ value: '', label: 'Keep the format preset' }, ...presets.map((p) => ({ value: p.id, label: p.name || p.id }))] });
     const tmpl = textField({ label: 'Title template', value: a.title_template || '', help: H('actions.title_template') });
-    const destOpts = [...new Set(dests.filter((d) => !d.test).map((d) => d.provider))];
+    // a saved empty list (API or import) posts nowhere; null keeps the channel's choice
+    const nowhere = Boolean(a.destinations && !a.destinations.length);
     const destGroup = choiceGroup({ type: 'checkbox', legend: 'Only post to', value: a.destinations || [],
-      help: H('actions.destinations'),
-      options: (destOpts.length ? destOpts : Object.keys(DEST_NAMES)).map((p) => ({ value: p, label: DEST_NAMES[p] || p })) });
+      help: nowhere ? 'This rule posts matching clips nowhere. Leaving every box unticked keeps it that way. Tick a destination to post there.'
+        : H('actions.destinations'),
+      options: destinationOptions(dests, a.destinations) });
     const err = h('p', { class: 'error', role: 'alert' });
     const save = h('button', { type: 'submit', class: 'btn primary', help: 'Save this rule.' }, rule ? 'Save rule' : 'Add rule');
     const cancel = h('button', { type: 'button', class: 'btn ghost', help: 'Close without saving.' }, 'Cancel');
@@ -239,7 +240,7 @@ async function renderRules(container) {
         streamers: { ...st, channels: streamers.values(), mode: matchAll.value() || 'any' },
         actions: { ...a, decision: decision.input.value || null, threshold: num(threshold), window_pre: num(pre), window_post: num(postW),
           preset_id: preset.input.value || null, title_template: tmpl.input.value.trim() || null,
-          destinations: destGroup.values().length ? destGroup.values() : null } };
+          destinations: destGroup.values().length || nowhere ? destGroup.values() : null } };
       try {
         if (rule) await put(`/rules/${encodeURIComponent(rule.id)}`, body);
         else {
@@ -288,7 +289,7 @@ function describeRule(r) {
   if (a.window_post !== null && a.window_post !== undefined) then.push(`${a.window_post} s after`);
   if (a.preset_id) then.push(`preset ${a.preset_id}`);
   if (a.title_template) then.push(`title "${a.title_template}"`);
-  if ((a.destinations || []).length) then.push(`post only to ${a.destinations.join(', ')}`);
+  if (a.destinations) then.push(a.destinations.length ? `post only to ${a.destinations.join(', ')}` : 'post to no destination');
   return `When ${when.join(', ') || 'any clip'}: ${then.join(', ') || 'nothing yet'}`;
 }
 

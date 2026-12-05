@@ -274,7 +274,9 @@ class MonitorService:
             **pub,
             "fix_link": fix_link,
             "status_source": source,
-            "gate_change_pending": bool(m) and m.gated != bool(gate.get("enabled")),
+            # a running monitor keeps what it started with; the interval only counts with title matching on
+            "gate_change_pending": bool(m) and (m.gated != bool(gate.get("enabled")) or (
+                m.gated and m.watch["poll_seconds"] != int(gate.get("poll_seconds") or 120))),
             **{
                 k: st[k]
                 for k in (
