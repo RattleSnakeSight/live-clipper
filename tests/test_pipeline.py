@@ -191,10 +191,31 @@ def test_storage_cleanup_asks_publishing_before_deleting(tmp_path):
             return [{"id": 7, "status": "uncertain"}] if clip_id == 1 else []
 
     e.ctx.services.append(types.SimpleNamespace(name="publish", pub=Pub()))
+    acts, held = e.m._plan()
+    # an upload may still need clip 1's file: the plan says so and takes the next oldest clip to get under the cap
+    assert [(a.action, a.clip_id) for a in acts] == [("delete_clip", "2")]
+    assert held == [{"clip_id": "1", "why": "an upload of this clip may still need its files"}]
+    e.m.execute(acts)
+    assert asked[0] == 1 and clips[0].exists() and not clips[1].exists() and clips[2].exists()
+    assert e.m.plan() == []                                # under the cap now: nothing waits on the held clip
+
+
+def test_a_hold_that_starts_after_the_plan_is_still_respected_when_the_plan_runs(tmp_path):
+    e = Env(tmp_path, **{"storage.cap_gb": 1, "storage.retention_days": 365})
+    clips = [e.clip(i, 400, posted_days_ago=10 - i) for i in (1, 2, 3)]
+    late = []
+
+    class Pub:
+        def holds_provider_bytes(self, clip_id):
+            return [{"id": 7, "status": "uncertain"}] if clip_id in late else []
+
+    e.ctx.services.append(types.SimpleNamespace(name="publish", pub=Pub()))
     acts = e.m.plan()
     assert [(a.action, a.clip_id) for a in acts] == [("delete_clip", "1")]
-    e.m.execute(acts)
-    assert asked == [1] and clips[0].exists()              # an upload may still need clip 1's file
+    late.append(1)                                         # an upload of clip 1 turns uncertain before the run
+    res = e.m.execute(acts)
+    assert res["done"] == 0 and clips[0].exists()
+    assert [(a.action, a.clip_id) for a in e.m.plan()] == [("delete_clip", "2")]   # the next pass moves on
 
 
 def test_publishing_honours_the_clip_destinations_from_selection():

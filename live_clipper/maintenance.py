@@ -636,10 +636,25 @@ class Maintenance:
                 freed += t["bytes"]
         posted = sorted((u for u in sc["units"] if u["posted_at"] is not None and not u.get("shared", True)
                          and not u.get("busy", True)), key=lambda u: u["posted_at"])
+        held: list[dict] = []                          # clips whose turn came but that are still needed, with why
+        holds: dict = {}
+
+        def hold(u: dict) -> str:
+            """Why an upload or an outside sender still needs this clip ("" = nothing does). Asked when its turn
+            comes and before its bytes are counted as freed, so the pass takes the next clip instead; asked again
+            at each removal."""
+            cid = u["clip_id"]
+            if cid not in holds:
+                holds[cid] = ("an upload of this clip may still need its files" if self.publisher_holds(cid)
+                              else self._external_hold(cid))
+                if holds[cid]:
+                    held.append({"clip_id": cid, "why": holds[cid]})
+            return holds[cid]
+
         gone = set()                                   # folders an age rule already deletes in this pass
         if "expire_posted" in cfg["rules"]:
             for u in posted:
-                if u["posted_at"] + cfg["retention_days"] * 86400 <= now:
+                if u["posted_at"] + cfg["retention_days"] * 86400 <= now and not hold(u):
                     why = f"posted more than {cfg['retention_days']:g} days ago"
                     if cfg["trash_keep_h"]:
                         acts.append(Action("trash_clip", str(u["path"]), u["clip_id"], 0, why))
@@ -670,7 +685,7 @@ class Maintenance:
                 remaining = {u["path"]: u["bytes"] for u in posted}
                 if cfg["clean_first"] == "originals":
                     for u in posted:
-                        if short() and u["original"]:
+                        if short() and u["original"] and not hold(u):
                             acts.append(Action("delete_original", str(u["original"][0]), u["clip_id"],
                                                u["original"][1], "disk cap reached"))
                             freed_extra[0] += u["original"][1]
@@ -678,6 +693,8 @@ class Maintenance:
                 for u in posted:
                     if not short():
                         break
+                    if hold(u):
+                        continue
                     acts = [x for x in acts if not (x.action == "trash_clip" and x.path == str(u["path"]))]
                     acts.append(Action("delete_clip", str(u["path"]), u["clip_id"], remaining[u["path"]],
                                        "disk cap reached"))
@@ -694,15 +711,6 @@ class Maintenance:
                     why = "posted" if self._posted(u["clip_id"]) else "rejected"
                     acts.append(Action("delete_clip", str(u["path"]), u["clip_id"], u["bytes"],
                                        "you asked to clean up: " + why))
-        # a preview must not list what the run would then keep: holds are looked at here, and again at each removal
-        held = []
-        for a in [a for a in acts if a.clip_id is not None and a.action != "purge_trash"]:
-            why = ("an upload of this clip may still need its files" if self.publisher_holds(a.clip_id)
-                   else self._external_hold(a.clip_id))
-            if why:
-                acts.remove(a)
-                if {"clip_id": a.clip_id, "why": why} not in held:
-                    held.append({"clip_id": a.clip_id, "why": why})
         return acts, held
 
     # --- execution ---
