@@ -182,9 +182,18 @@ async function storageBlock() {
     // clips whose time is up but that an upload or another sender still needs: said with the reason, never listed
     const held = r.held || [];
     const waiting = held.length ? `${held.length} clip${held.length === 1 ? ' is' : 's are'} kept for now: ${[...new Set(held.map((x) => x.why))].join('; ')}.` : null;
+    // every clip and file by name, with its reason: what a preview would remove, or what a run did with each
+    const name = (x) => (x.clip_id ? `Clip ${x.clip_id}` : x.path);
+    const rows = [
+      ...(r.dry_run ? r.actions || [] : []).map((a) => `${name(a)}: ${a.reason} (${fmtBytes(a.bytes)})`),
+      ...(r.dry_run ? [] : r.results || []).map((x) => (x.outcome === 'done' ? `${name(x)}: ${x.reason} (${fmtBytes(x.freed_bytes)})` : `${name(x)}: ${x.outcome}, ${x.why}`)),
+      ...held.map((x) => `Clip ${x.clip_id}: kept for now, ${x.why}`)];
     clear(out, h('p', { class: 'small', style: 'margin-top: 8px' },
       [`${r.dry_run ? 'Would free' : 'Freed'} ${total}${parts.length ? `: ${parts.join(', ')}` : nothing}.`,
-        ...(r.dry_run ? [waiting] : notes(r)), kept].filter(Boolean).join(' ')));
+        ...(r.dry_run ? [waiting] : notes(r)), kept].filter(Boolean).join(' ')),
+    rows.length ? h('details', { class: 'small' },
+      h('summary', { help: 'List every clip and file this cleanup covers, each with its reason.' }, 'Show each item'),
+      h('ul', {}, rows.map((row) => h('li', {}, row)))) : null);
   };
   const fail = (e) => clear(out, h('p', { class: 'error' }, e.message));
   preview.addEventListener('click', busy(preview, async () => {
@@ -194,7 +203,8 @@ async function storageBlock() {
     let plan;
     try { plan = await post('/storage/cleanup', { dry_run: true }); } catch (e) { fail(e); return; }
     const { parts, kept } = lines(plan);
-    if (!parts.length) { show(plan); return; }
+    show(plan);                                           // the item list stays on the page behind the question
+    if (!parts.length) return;
     // the confirmation names this preview, so only what it lists can be deleted; never run without it
     if (!plan.plan_id) { fail(new Error('This preview cannot be confirmed. Reload the page and try again.')); return; }
     const body = `This deletes these files from this computer now, and it cannot be undone: ${parts.join(', ')}; ${fmtBytes(plan.would_free_bytes || 0)} in all. Only these are deleted; anything that changed since this preview is left in place. The posts already made stay where they are, and the record of what was sent is kept. ${kept}`;

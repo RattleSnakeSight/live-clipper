@@ -81,6 +81,45 @@ def test_a_clip_only_an_outside_sender_posted_is_a_posted_clip_not_a_never_poste
     assert r.m.cycle()["done"] == 1 and not r.folder(cid).exists()
 
 
+def fail(r, cid, reconcile=0):
+    """The provider refused every delivery of the clip that had not gone out (reconcile 0), or their outcome is
+    not known yet (1)."""
+    r.db.execute("UPDATE publish_deliveries SET status='failed', reconcile=? WHERE clip_id=? AND status<>'published'",
+                 (reconcile, cid))
+
+
+def test_a_failed_delivery_beside_a_real_post_does_not_make_the_clip_a_never_posted_one(sb, tmp_path):
+    r = rig(sb, tmp_path, "expire_unposted")
+    both = posted(r)                                           # posted here ...
+    r.w.pub.set_mode("manual")
+    r.w.pub.post_clip(both, r.w.dest(provider="youtube"))
+    fail(r, both)                                              # ... and refused for good on a second account
+    with_outside_sender(r)
+    outside_only = r.clip()
+    r.deliver(outside_only)
+    fail(r, outside_only)                                      # this app's uploads were refused for good
+    outside_claim(r, outside_only, "instagram", pending=0, at=time.time() + 3600)
+    outside_claim(r, outside_only, "tiktok", pending=0, at=time.time() + 3600)
+    assert abs(r.m.posted_at(str(outside_only)) - (time.time() + 3600)) < 5 and r.m.posted_at(str(both)) is not None
+    at(r, UNPOSTED_KEEP_H * 3600 + 3600 + 60)                  # a day on: both were posted, both stay their week
+    button = r.m.cleanup(dry_run=True, manual=True)["summary"]     # Clean up now sees two posted clips as well
+    assert (button["posted"]["items"], button["unposted"]["items"]) == (2, 0)
+    assert r.m.cycle()["done"] == 0 and r.folder(outside_only).exists() and r.folder(both).exists()
+    at(r, 3600 + KEEP_DAYS * DAY + 60)
+    assert r.m.cycle()["done"] == 2 and not r.folder(outside_only).exists() and not r.folder(both).exists()
+
+
+def test_a_delivery_whose_outcome_is_not_known_keeps_the_clip_whatever_its_age(sb, tmp_path):
+    r = rig(sb, tmp_path, "expire_unposted")
+    cid = posted(r)
+    r.w.pub.set_mode("manual")
+    r.w.pub.post_clip(cid, r.w.dest(provider="youtube"))
+    fail(r, cid, reconcile=1)                                  # the provider may have taken it
+    at(r, 30 * DAY)
+    assert r.m.posted_at(str(cid)) is None and r.m.cycle()["done"] == 0 and r.folder(cid).exists()
+    assert r.m.cleanup(dry_run=True, manual=True)["actions"] == []
+
+
 def test_a_cross_post_that_lands_after_the_preview_keeps_the_clip(sb, tmp_path):
     r = rig(sb, tmp_path)
     with_outside_sender(r)

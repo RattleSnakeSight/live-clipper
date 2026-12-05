@@ -265,14 +265,15 @@ class Maintenance:
 
     def posted_at(self, clip_id: str) -> float | None:
         """When the clip was last really posted, if it counts as posted, else None. Publishing's own table decides
-        when it has rows for the clip: every delivery settled and at least one real one reached its platform.
+        when it has rows for the clip: no delivery still open (a refusal the provider is done with is not open) and
+        at least one real post, by this app or confirmed by an outside sender.
         Otherwise the deliveries recorded from the bus: every one finished and at least one real one published.
         A delivery to the test destination posts nothing, so it never counts: a simulation must not make real
         media removable (by the button, the retention time or the disk cap). Nor does a delivery whose destination
         is unknown (removed, or no provider recorded): it must be settled like any other, but alone it is no post."""
         rows, outside = self._deliveries(clip_id), self._outside_posts(clip_id)
         if rows:
-            if not all(r["status"] in SETTLED for r in rows):
+            if any(self._open(r) for r in rows):
                 return None
             sent = [float(r["ts"] or 0) for r in rows if r["status"] in SENT and r["provider"] not in (TEST_DEST, "")]
             return max(sent + outside, default=None)
@@ -324,10 +325,15 @@ class Maintenance:
 
     def _in_flight(self, clip_id) -> bool:
         """An upload of this clip may still need its file (or the publisher or an outside sender says so)."""
-        for r in self._deliveries(clip_id):
-            if r["status"] not in SETTLED and (r["status"] != "failed" or r["reconcile"]):
-                return True
+        if any(self._open(r) for r in self._deliveries(clip_id)):
+            return True
         return self.publisher_holds(clip_id) or bool(self._external_hold(clip_id))
+
+    @staticmethod
+    def _open(r: dict) -> bool:
+        """A delivery the provider may still be asked for or may still answer: anything not settled, except a
+        failure the provider is done with (a refusal with nothing to reconcile)."""
+        return r["status"] not in SETTLED and (r["status"] != "failed" or bool(r["reconcile"]))
 
     def _removable(self, clip_id) -> bool:
         """May this clip's files be deleted now? Posted and settled, or rejected by the user with nothing waiting."""

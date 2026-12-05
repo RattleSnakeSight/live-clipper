@@ -92,6 +92,14 @@ def test_the_preview_says_what_would_go_what_is_kept_for_now_and_why(server, mak
     expect(said).to_contain_text("1 fully posted clip (90 MB)")
     expect(said).to_contain_text("1 clip that was never posted (10 MB)")
     expect(said).to_contain_text("1 clip is kept for now: an upload of this clip may still need its files.")
+    listed = card.locator("details").filter(has_text="Show each item")     # which clips, one line each
+    listed.locator("summary").click()
+    expect(listed.locator("li")).to_have_text([
+        "Clip 101: you asked to clean up: posted (90 MB)",
+        "Clip 103: you asked to clean up: rejected (120 MB)",
+        "tmp/seg-001.part.mp4: temporary render file (50 MB)",
+        "Clip 104: never posted, made more than 24 hours (10 MB)",
+        "Clip 102: kept for now, an upload of this clip may still need its files"])
     assert not page.js_errors
 
 
