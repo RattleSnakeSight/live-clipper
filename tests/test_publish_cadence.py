@@ -6,6 +6,7 @@ import time
 
 from publish_util import Clock, World, make_clip, no_keyring, sb, videos  # noqa: F401
 
+from live_clipper import moments
 from live_clipper.publish.cadence import Cadence
 from live_clipper.store import Store as ClipStore
 
@@ -216,3 +217,101 @@ def test_the_test_destination_is_never_held(sb):
     alpha = s.streamer("streamer_alpha")
     assert [s.send(s.clip(alpha))[0]["status"] for _ in range(2)] == ["published", "published"]
     assert time.time() - s.clock.t < 5
+
+
+def _posted(s, clip_id: int) -> float:
+    """The latest time the rule counts for this clip's moment, over every account it went to."""
+    return max(e["t"] for e in moments.creator_events(s.clips, clip_id))
+
+
+def _look_again(s, did: int) -> dict:
+    """Make the worker evaluate a waiting delivery now instead of at its scheduled time."""
+    s.w.store.update("deliveries", did, next_attempt_at=0)
+    s.w.drain(horizon=0)
+    return s.w.row(did)
+
+
+def test_the_two_hours_are_exact_at_the_upload_claim(sb):
+    s = Studio(sb)
+    s.w.dest(provider="youtube")
+    alpha = s.streamer("streamer_alpha")
+    first = s.send(s.clip(alpha))[0]
+    assert first["status"] == "published"
+    posted = _posted(s, first["clip_id"])
+    second = s.send(s.clip(alpha))[0]                                      # another moment of the same streamer
+    assert second["status"] == "queued" and second["next_attempt_at"] == posted + GAP
+    for short in (1.0, 0.001):                                             # a second, then a millisecond, too early
+        s.clock.t = posted + GAP - short
+        row = _look_again(s, second["id"])
+        assert (row["status"], row["attempts"], row["next_attempt_at"]) == ("queued", 0, posted + GAP)
+    assert len(videos(sb)) == 1
+    s.clock.t = posted + GAP                                               # exactly two hours: it goes
+    s.w.drain(horizon=0)
+    assert s.w.row(second["id"])["status"] == "published" and len(videos(sb)) == 2
+
+
+def test_a_later_cross_post_of_the_same_clip_goes_at_once_and_the_next_moment_counts_from_it(sb):
+    s = Studio(sb)
+    s.w.pub.factories["tiktok"] = s.w.pub.factories["test"]
+    s.w.dest(provider="youtube")
+    alpha = s.streamer("streamer_alpha")
+    clip = s.clip(alpha)
+    assert [d["status"] for d in s.send(clip)] == ["published"]
+    first = _posted(s, clip["clip_id"])
+    s.clock.t += 1800                                                      # half an hour later: a second account
+    tt = s.w.dest(provider="tiktok")
+    cross = s.w.pub.post_clip(clip["clip_id"], tt)                         # the same clip, inside the two hours
+    s.w.drain(horizon=0)
+    assert s.w.row(cross)["status"] == "published" and len(videos(sb)) == 2
+    last = _posted(s, clip["clip_id"])
+    assert last >= first + 1800 - 5
+    other = s.send(s.clip(alpha))                                          # a different moment, both accounts
+    assert [d["status"] for d in other] == ["queued", "queued"]
+    assert {d["next_attempt_at"] for d in other} == {last + GAP}           # two hours after the moment's last post
+    s.clock.t = first + GAP                                                # two hours after its first post only
+    assert all(_look_again(s, d["id"])["status"] == "queued" for d in other) and len(videos(sb)) == 2
+    s.clock.t = last + GAP
+    s.w.drain(horizon=0)                                                   # it goes to its accounts together
+    assert all(s.w.row(d["id"])["status"] == "published" for d in other) and len(videos(sb)) == 4
+
+
+def test_the_same_clip_reaches_its_other_account_while_its_first_upload_is_not_confirmed(sb):
+    s = Studio(sb)
+    s.w.pub.factories["tiktok"] = s.w.pub.factories["test"]
+    s.w.dest(provider="youtube")
+    alpha = s.streamer("streamer_alpha")
+    clip = s.clip(alpha)
+    first = s.send(clip)[0]
+    s.w.store.update("deliveries", first["id"], status="needs_confirmation", reconcile=1)   # the answer was lost
+    tt = s.w.dest(provider="tiktok")
+    cross = s.w.pub.post_clip(clip["clip_id"], tt)
+    s.w.drain(horizon=0)
+    assert s.w.row(cross)["status"] == "published" and len(videos(sb)) == 2    # its own open upload does not hold it
+    waiting = s.send(s.clip(alpha))                                        # another moment is held on every account
+    assert all(d["status"] == "queued" and "not confirmed" in d["history"][-1]["detail"] for d in waiting)
+    assert len(videos(sb)) == 2
+
+
+def test_an_outside_post_of_the_same_moment_does_not_hold_it_and_another_moment_waits_exactly_two_hours(sb):
+    """The installation patched by hand: this app posts one network, an outside publisher posts the others."""
+    s = Studio(sb)
+    s.w.dest(provider="youtube")
+    alpha = s.streamer("streamer_alpha")
+    db = s.w.ctx.db
+    for stmt in LEGACY_SCHEMA:
+        db.execute(stmt)
+    clip = s.clip(alpha)
+    moment = moments.moment_id(s.clips, clip["clip_id"])
+    claim = "INSERT INTO local_english_claims VALUES(?,?,?,?,?,'',?,1,0)"    # a confirmed outside post
+    db.execute(claim, ("outside:1", "tiktok", f"channel:{alpha}", moment, clip["clip_id"], s.clock.t - 600))
+    assert s.send(clip)[0]["status"] == "published" and len(videos(sb)) == 1   # the same moment, another network
+    s.clock.t += 1200
+    outside = s.clock.t                                                    # the outside publisher's later cross-post
+    db.execute(claim, ("outside:2", "instagram", f"channel:{alpha}", moment, clip["clip_id"], outside))
+    other = s.send(s.clip(alpha))[0]
+    assert other["status"] == "queued" and other["next_attempt_at"] == outside + GAP
+    s.clock.t = outside + GAP - 1
+    assert _look_again(s, other["id"])["status"] == "queued" and len(videos(sb)) == 1
+    s.clock.t = outside + GAP
+    s.w.drain(horizon=0)
+    assert s.w.row(other["id"])["status"] == "published" and len(videos(sb)) == 2
