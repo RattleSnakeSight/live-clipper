@@ -516,11 +516,13 @@ class Maintenance:
         self._expire(cid, why, freed)
         return {"removed": True, "freed_bytes": freed, "kept_because": ""}
 
-    def _expire(self, clip_id, why: str, freed: int = 0, missing: bool = False) -> None:
-        """This clip's files are gone from this computer: note when and why on its row and give it the status
-        `expired`, so no list, page or start-up pass treats it as a clip that can be played, rendered or posted.
-        Deliveries, receipts, claims and the moment ledger are other rows and are not touched. missing: nothing
-        here deleted them, the folder was simply not found; reconcile() takes the note back if it returns."""
+    def _expire(self, clip_id, why: str, freed: int = 0, missing: bool = False, known: bool = True) -> None:
+        """This clip's files are gone from this computer: note why on its row and give it the status `expired`, so
+        no list, page or start-up pass treats it as a clip that can be played, rendered or posted. Deliveries,
+        receipts, claims and the moment ledger are other rows and are not touched. The note carries `at` only for
+        a removal this call's own pass performed (known); one that is merely found carries `found_at`, so no page
+        shows a date nobody knows. missing: nothing here deleted them, the folder was simply not found;
+        reconcile() takes the note back if it returns."""
         cid = str(clip_id)
         if not cid.isdigit():
             return
@@ -531,7 +533,7 @@ class Maintenance:
             return
         if not (c.get("trigger") or {}).get("media_removed"):
             clips.merge_json("clips", int(cid), "trigger", {"media_removed": {
-                "at": self.clock(), "why": why, "bytes": freed,
+                "at" if known else "found_at": self.clock(), "why": why, "bytes": freed,
                 **({"missing": True, "was": c["status"]} if missing else {})}})
         if c["status"] in ("ready", "failed"):
             clips.update("clips", int(cid), status="expired")
@@ -557,13 +559,13 @@ class Maintenance:
         except sqlite3.OperationalError:               # no clip table in this database
             return 0
         for cid in removed:
-            self._expire(cid, "a cleanup removed its files")
+            self._expire(cid, "a cleanup removed its files", known=False)
         n = len(removed)
         if not (root / "clips").is_dir():              # the storage folder itself is away: say nothing about its clips
             return n
         for cid in loose:
             if not (root / "clips" / str(cid)).exists():
-                self._expire(cid, "its files are not in the storage folder", missing=True)
+                self._expire(cid, "its files are not in the storage folder", missing=True, known=False)
                 n += 1
         if back:
             from .store import Store
@@ -1059,9 +1061,8 @@ class Maintenance:
                for u in sc["units"] if not u.get("shared", True) and not u.get("busy", True)
                and ("expire_posted" if u["posted_at"] is not None else "expire_unposted") in cfg["rules"]]
         try:
-            last = self.ctx.db.execute("SELECT max(json_extract(trigger, '$.media_removed.at')) FROM monitor_clips "
-                                       "WHERE NOT COALESCE(json_extract(trigger, '$.media_removed.missing'), 0)"
-                                       ).fetchone()[0]
+            last = self.ctx.db.execute(                # `at` exists only where this app deleted the files itself
+                "SELECT max(json_extract(trigger, '$.media_removed.at')) FROM monitor_clips").fetchone()[0]
         except sqlite3.OperationalError:
             last = None
         ahead = [d for d in due if d > now]

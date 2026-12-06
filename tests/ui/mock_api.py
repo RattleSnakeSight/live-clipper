@@ -533,6 +533,7 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
         if body.get("expire"):
             for p in plans.values():
                 p["at"] -= 3600
+        store["cleanup_freed"] = store.get("cleanup_freed", 0) + body.get("freed", 0)   # the timer removed files
         save()
         return cleanup_state()
 
@@ -715,8 +716,12 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
         """A cleanup removed this clip's files, marked the way maintenance.py marks it."""
         c = clip(cid)
         c["status"] = "expired"
-        c["trigger"]["media_removed"] = {"at": NOW, "why": body.get("why") or "posted more than 7 days ago",
-                                         "bytes": 5 * 1048576}
+        how = body.get("how") or "deleted"             # deleted by this app, found already gone, or not found
+        c["trigger"]["media_removed"] = {
+            "deleted": {"at": NOW, "why": body.get("why") or "posted more than 7 days ago", "bytes": 5 * 1048576},
+            "found": {"found_at": NOW, "why": "a cleanup removed its files", "bytes": 0},
+            "missing": {"found_at": NOW, "why": "its files are not in the storage folder", "bytes": 0,
+                        "missing": True, "was": "ready"}}[how]
         c["media"] = {"preview": None, "thumbnail": None, "final": {}}
         return c
 

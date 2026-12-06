@@ -280,7 +280,10 @@ def test_removals_from_before_the_marker_are_brought_in_line_once(sb, tmp_path):
     assert r.clips.clip(old)["status"] == "ready"               # so, and the clip still read as usable
     assert r.m.reconcile() == 1
     assert r.clips.clip(old)["status"] == "expired" and r.clips.clip(live)["status"] == "ready"
-    assert r.clips.clip(old)["trigger"]["media_removed"]["why"] == "a cleanup removed its files"
+    note = r.clips.clip(old)["trigger"]["media_removed"]
+    assert note["why"] == "a cleanup removed its files"
+    assert "at" not in note and abs(note["found_at"] - time.time()) < 5   # found now; removed when, nobody knows
+    assert r.m.report()["automatic"]["last_removed_at"] is None      # so the page reports no new removal
     assert r.m.reconcile() == 0 and r.audit(old)["deliveries"] == 1 and r.folder(live).exists()
 
 
@@ -315,6 +318,7 @@ def test_a_folder_that_is_not_there_is_noted_as_missing_and_the_note_goes_when_i
     for c in (r.clips.clip(cid), r.clips.clip(lost)):
         assert c["status"] == "expired" and c["trigger"]["media_removed"]["missing"] is True
         assert c["trigger"]["media_removed"]["why"] == "its files are not in the storage folder"
+        assert "at" not in c["trigger"]["media_removed"]        # nothing was removed, so no removal time
     assert r.folder(cid).exists() and r.clips.clip(tracked)["status"] == "ready"    # nothing deleted, nothing else touched
     r.m.media_dir = home
     assert r.m.reconcile() == 1                                 # the folder is there again

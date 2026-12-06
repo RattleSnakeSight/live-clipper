@@ -158,3 +158,42 @@ def test_the_figures_say_what_is_kept_until_when_and_what_the_automatic_cleanup_
     expect(result).to_contain_text("Kept:")
     expect(result).to_contain_text("of posted clips")
     assert not page.js_errors
+
+
+
+def test_open_settings_follows_the_disk_and_never_touches_what_the_user_is_typing(server, make_page):
+    page = make_page()
+    page.clock.install()
+    asked = []
+    page.on("request",
+            lambda r: asked.append(r.url) if r.method == "GET" and r.url.endswith("/api/storage") else None)
+    page.goto(f"{server.url}/#/settings")
+    expect(used(page)).to_contain_text("38 GB of")
+    cap = page.get_by_label("How much disk space may Live Clipper use (GB)?")
+    cap.fill("77")                                              # an unsaved change, the keyboard in the field
+    first = len(asked)
+    mock(page, server, freed=3 * 1024 * MB)                     # the automatic cleanup removed 3 GB meanwhile
+    page.clock.run_for(31000)
+    expect(used(page)).to_contain_text("35 GB of")              # redrawn without a reload
+    assert len(asked) > first
+    expect(cap).to_have_value("77")
+    expect(cap).to_be_focused()
+    page.route("**/api/storage", lambda route: route.abort())   # the app does not answer for a while
+    page.clock.run_for(31000)
+    expect(used(page)).to_contain_text("35 GB of")              # the last known figures stay, nothing breaks
+    expect(cap).to_have_value("77")
+    assert not page.js_errors
+
+
+def test_clean_up_now_with_nothing_to_delete_says_so_and_still_shows_the_disk_as_it_is(server, make_page):
+    page = make_page()
+    page.goto(f"{server.url}/#/settings")
+    expect(used(page)).to_contain_text("38 GB of")
+    mock(page, server, drop=["clips/101", "clips/102", "clips/103", "tmp/seg-001.part.mp4"],
+         freed=2 * 1024 * MB)
+    page.get_by_role("button", name="Clean up now").click()
+    result = page.get_by_role("status", name="Cleanup result")
+    expect(result).to_contain_text("Would free 0 B (nothing to clean up).")
+    expect(page.get_by_role("dialog")).to_have_count(0)         # nothing to confirm, so no question
+    expect(used(page)).to_contain_text("36 GB of")
+    assert not page.js_errors

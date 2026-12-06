@@ -36,5 +36,6 @@ def test_kept_clip_names_original_creator_in_library_detail_and_dashboard(tmp_pa
         expect(library.get_by_role("cell", name="Original Creator")).to_be_visible()
         library.get_by_role("link", name="Historical clip").press("Enter")
         expect(page.locator("main .title-row")).to_contain_text("Original Creator")
+        expect(page.locator("main")).to_be_focused()   # it takes the focus when it has finished loading
         page.locator("#sidebar a[data-route='dashboard']").press("Enter")
         expect(page.locator("#rail")).to_contain_text("Original Creator")

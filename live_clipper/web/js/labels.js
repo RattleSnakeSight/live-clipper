@@ -22,7 +22,7 @@ export const CLIP_STATES = {
   rejected: ['Not selected', 'neutral', 'The format or a rule decided not to post it. You can still post it.'],
   failed: ['Failed', 'neg', 'Something went wrong. Open the clip to see why.'],
   discarded: ['Discarded', 'neutral', 'Removed before it was finished.'],
-  expired: ['Files removed', 'neutral', 'Its video files were removed from this computer. The record of where it was posted is kept.'],
+  expired: ['Files removed', 'neutral', 'Its video files are no longer on this computer. The record of where it was posted is kept.'],
 };
 
 // Row status (pending, cutting, preview_ready, captioning, rendering, ready, failed, ...) plus the selection

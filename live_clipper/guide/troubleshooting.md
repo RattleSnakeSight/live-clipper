@@ -93,9 +93,9 @@ keep time, and clips that are waiting, approved, being posted, shared by another
 Under the storage figures, Settings also says when the automatic cleanup last looked, when files were last
 removed and when the next clip's time is up.
 
-A clip whose files were removed stays on record with the state **Files removed**. It leaves the library and
-the dashboard; choose Files removed in the library's state filter to see it. Its page still shows where it
-was posted, and it can no longer be played, changed or posted. A clip that a separate sender program (such
+A clip whose files were removed stays on record with the state **Files removed**, so the app still knows
+where it was posted and does not post it twice. It leaves the library and the dashboard for good. A link to
+its page still opens and shows where it was posted; it can no longer be played, changed or posted. A clip that a separate sender program (such
 as the Metricool sender) may still post is kept until its retention period ends, and the preview names it with
 the reason. Nothing is posted or re-posted by cleaning up, and the record of what was sent stays.
 

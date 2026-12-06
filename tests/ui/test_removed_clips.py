@@ -1,5 +1,6 @@
-"""A clip whose files a cleanup removed: out of the working lists, truthful on its own page, and with nothing
-left to press that would need the files. Synthetic clips on the mock API; the page clock is simulated."""
+"""A clip whose files a cleanup removed: out of the library and the dashboard without a reload, truthful on
+its own page, and with nothing left to press that would need the files. Synthetic clips on the mock API; the
+page clock is simulated, so "the page looks again" costs no waiting."""
 
 from __future__ import annotations
 
@@ -16,22 +17,25 @@ def remove(page, srv, cid, **body):
     return page.request.put(f"{srv.url}/api/_mock/clips/{cid}/removed", data=body).json()
 
 
-def test_a_removed_clip_leaves_the_library_and_the_dashboard_and_is_found_under_its_own_state(seeded_server,
-                                                                                               make_page):
+def test_an_open_library_drops_a_removed_clip_by_itself_and_keeps_filter_and_focus(seeded_server, make_page):
     page = make_page()
+    page.clock.install()
     page.goto(seeded_server.url + "/#/clips")
     lib = page.locator("#clip-library")
-    expect(lib.locator('a[href="#/clips/2"]')).to_be_visible()
-    remove(page, seeded_server, 2)
-    page.reload()
-    expect(lib.locator('a[href="#/clips/3"]')).to_be_visible()
+    lib.get_by_label("Channel").select_option("3")            # clips 2 and 5 are on this channel
+    expect(lib.locator("tbody tr")).to_have_count(2)
+    other = lib.locator('a[href="#/clips/5"]')
+    other.focus()
+    remove(page, seeded_server, 2)                             # the automatic cleanup, with the page open
+    page.clock.run_for(9000)
     expect(lib.locator('a[href="#/clips/2"]')).to_have_count(0)
-    lib.get_by_label("Status").select_option(label="Files removed")
     expect(lib.locator("tbody tr")).to_have_count(1)
-    expect(lib.locator("tbody tr")).to_contain_text("Files removed")
-    expect(lib.locator('a[href="#/clips/2"]')).to_be_visible()
-    lib.get_by_label("Status").select_option(label="Any status")
-    expect(lib.locator('a[href="#/clips/2"]')).to_have_count(0)
+    expect(lib.get_by_label("Channel")).to_have_value("3")     # the filter the user chose is still set
+    expect(other).to_be_focused()                              # and the keyboard is where it was
+    expect(lib.get_by_label("Status").locator("option", has_text="Files removed")).to_have_count(0)
+    lib.get_by_label("Channel").select_option("")
+    expect(lib.locator('a[href="#/clips/3"]')).to_be_visible()
+    expect(lib.locator('a[href="#/clips/2"]')).to_have_count(0)    # under no filter is a removed clip offered
     page.goto(seeded_server.url + "/#/")
     recent = page.locator("section").filter(has=page.get_by_role("heading", name="Recent clips"))
     expect(recent.locator('a[href="#/clips/3"]')).to_be_visible()
@@ -39,15 +43,23 @@ def test_a_removed_clip_leaves_the_library_and_the_dashboard_and_is_found_under_
     assert not page.js_errors
 
 
-def test_the_page_of_a_removed_clip_says_what_happened_and_keeps_only_its_history(seeded_server, make_page):
+@pytest.mark.parametrize("how, says, never", [
+    ("deleted", "removed from this computer on", "not found"),
+    ("found", "are no longer on this computer", "computer on "),   # found gone later: no date is known
+    ("missing", "were not found in the storage folder", "removed from this computer"),
+])
+def test_the_page_of_a_removed_clip_says_what_is_known_and_keeps_only_its_history(seeded_server, make_page,
+                                                                                 how, says, never):
     page = make_page()
     page.goto(seeded_server.url + "/#/clips")
-    remove(page, seeded_server, 2, why="posted more than 7 days ago")
+    remove(page, seeded_server, 2, how=how)
     page.goto(seeded_server.url + "/#/clips/2")               # an old link, a bookmark, a row in a stale list
     expect(page.locator(".title-row")).to_contain_text("Files removed")
     stage = page.locator("#clip-editor .stage")
-    expect(stage).to_contain_text(REFUSED)
-    expect(stage).to_contain_text("posted more than 7 days ago")
+    expect(stage).to_contain_text(says)
+    expect(stage).not_to_contain_text(never)
+    if how == "deleted":
+        expect(stage).to_contain_text("posted more than 7 days ago")
     expect(page.locator("#clip-editor video")).to_be_hidden()
     for name in ("Render again", "Post anyway", "Approve", "Reject"):
         expect(page.get_by_role("button", name=name, exact=True)).to_be_hidden()

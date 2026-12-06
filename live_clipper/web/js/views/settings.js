@@ -4,7 +4,7 @@
 import { ApiError, api, get, post, put } from '../api.js';
 import { checkValue, effective, isVisible, questionField } from '../questions.js';
 import { startTour } from '../tour.js';
-import { busy, choiceGroup, clear, confirmDialog, fmtBytes, fmtTime, h, selectField, titleRow, toast } from '../ui.js';
+import { busy, choiceGroup, clear, confirmDialog, fmtBytes, fmtTime, h, poll, selectField, titleRow, toast } from '../ui.js';
 import { agentOverview, agentPanel } from '../agent.js';
 import { mountWheel } from '../accent.js';
 import { THEMES, currentTheme, saveTheme } from '../theme.js';
@@ -122,12 +122,17 @@ export async function render(main) {
     e.returnValue = '';
   };
   window.addEventListener('beforeunload', warn);
-  const cleanup = () => window.removeEventListener('beforeunload', warn);
+  const cleanup = () => { window.removeEventListener('beforeunload', warn); stopStorage(); };
   cleanup.canLeave = () => !dirty.size || window.confirm('Discard unsaved Settings changes?');
   return cleanup;
 }
 
+// the storage figures refresh by themselves while Settings is open (the automatic cleanup runs in the background);
+// only the figures are redrawn, never a field of the form
+let stopStorage = () => {};
+
 async function storageBlock() {
+  stopStorage();
   let s;
   try { s = await get('/storage'); } catch { return h('p', { class: 'muted' }, 'Storage use is not available right now.'); }
   const out = h('div', { role: 'status', 'aria-live': 'polite', 'aria-label': 'Cleanup result' });
@@ -162,6 +167,7 @@ async function storageBlock() {
   };
   const refresh = async () => { try { draw(await get('/storage')); } catch { /* keep the last figures */ } };
   draw(s);
+  stopStorage = poll(refresh, 30000);
   const preview = h('button', { type: 'button', class: 'btn small', help: 'Show which clips and how many bytes a cleanup would delete now, without deleting anything.' }, 'Preview cleanup');
   const run = h('button', { type: 'button', class: 'btn small danger', help: 'Delete from this computer, now, what your cleanup rules are finished with: clips you rejected, posted clips past their keep time (every fully posted clip when no keep time is ticked), old trash and temporary files. Posted clips still inside their keep time and clips that are waiting, approved, being posted, shared or not decided are kept.' }, 'Clean up now');
   // what a cleanup removes, by category, and what stays: the same words in the preview, the confirmation and the result
@@ -217,7 +223,7 @@ async function storageBlock() {
     try { plan = await post('/storage/cleanup', { dry_run: true }); } catch (e) { fail(e); return; }
     const { parts, kept } = lines(plan);
     show(plan);                                           // the item list stays on the page behind the question
-    if (!parts.length) return;
+    if (!parts.length) { await refresh(); return; }       // nothing to confirm: still show the disk as it is now
     // the confirmation names this preview, so only what it lists can be deleted; never run without it
     if (!plan.plan_id) { fail(new Error('This preview cannot be confirmed. Reload the page and try again.')); return; }
     const body = `This deletes these files from this computer now, and it cannot be undone: ${parts.join(', ')}; ${fmtBytes(plan.would_free_bytes || 0)} in all. Only these are deleted; anything that changed since this preview is left in place. The posts already made stay where they are, and the record of what was sent is kept. ${kept}`;

@@ -24,8 +24,8 @@ export async function render(main, params) {
   const names = Object.fromEntries(channels.map((c) => [c.id, channelName(c)]));
   const ch = selectField({ label: 'Channel', help: 'Show clips from one channel only.', value: '',
     options: [{ value: '', label: 'All channels' }, ...channels.map((c) => ({ value: c.id, label: channelName(c) }))] });
-  const st = selectField({ label: 'Status', help: 'Show clips in one state only. Clips whose files were removed from this computer are listed only under Files removed.', value: '',
-    options: [{ value: '', label: 'Any status' }, ...Object.entries(CLIP_STATES).map(([v, [l]]) => ({ value: v, label: l }))] });
+  const st = selectField({ label: 'Status', help: 'Show clips in one state only.', value: '',
+    options: [{ value: '', label: 'Any status' }, ...Object.entries(CLIP_STATES).filter(([v]) => v !== 'expired').map(([v, [l]]) => ({ value: v, label: l }))] });
   const q = textField({ label: 'Title contains', type: 'search', help: 'Show clips whose title contains these words.' });
   const apply = h('button', { type: 'submit', class: 'btn', help: 'Apply the filters to the list below.' }, 'Filter');
   const filters = h('form', { class: 'inline-fields filters', role: 'search', 'aria-label': 'Filter clips' },
@@ -66,21 +66,24 @@ export async function render(main, params) {
           ds.length ? h('div', { class: 'row' }, ds.map((d) => postButton(d, loadQueue))) : null)))]);
   }
 
+  let shown = null;                               // what the library shows now, so a poll redraws only on a change
   async function loadLibrary() {
     const qs = new URLSearchParams({ limit: '200' });
     if (ch.input.value) qs.set('channel_id', ch.input.value);
-    if (st.input.value === 'expired') qs.set('status', 'expired');   // left out of every other list by the app
     let rows = list(await get(`/clips?${qs}`), 'clips');
     const words = q.input.value.trim().toLowerCase();
     if (st.input.value) rows = rows.filter((c) => clipStatus(c) === st.input.value);
     if (words) rows = rows.filter((c) => clipTitle(c).toLowerCase().includes(words));
     const filtered = Boolean(ch.input.value || st.input.value || words);
+    const now = JSON.stringify([filtered, rows.map((c) => [c.id, clipStatus(c), clipTitle(c), duration(c)])]);
+    if (now === shown) return;
+    shown = now;
     patch(results, rows.length ? h('div', { class: 'table-wrap' }, h('table', {},
       // on a phone the three middle columns move under the title, so the title and the status both fit
       h('thead', {}, h('tr', {}, ['Clip', 'Channel', 'Made', 'Length', 'Status'].map((t, i) => h('th',
         { scope: 'col', class: [i === 3 ? 'n' : '', i > 0 && i < 4 ? 'sm-hide' : ''].join(' ').trim() || null }, t)))),
       h('tbody', {}, rows.map((c) => h('tr', {},
-        h('td', {}, h('a', { class: 'rowlink', href: `#/clips/${c.id}`, help: 'Open this clip to preview, edit or post it.' }, clipTitle(c)),
+        h('td', {}, h('a', { class: 'rowlink', href: `#/clips/${c.id}`, dataset: { key: `clip-${c.id}` }, help: 'Open this clip to preview, edit or post it.' }, clipTitle(c)),
           h('div', { class: 'sm-only small muted' }, [c.channel_name || names[c.channel_id], ago(c.created_at), fmtDuration(duration(c))].filter(Boolean).join(' · '))),
         h('td', { class: 'sm-hide' }, c.channel_name || names[c.channel_id] || '-'), h('td', { class: 'sm-hide' }, ago(c.created_at)),
         h('td', { class: 'n sm-hide' }, fmtDuration(duration(c))),
@@ -89,7 +92,8 @@ export async function render(main, params) {
   }
 
   await Promise.all([loadQueue(), loadLibrary()]);
-  return poll(async () => { await loadQueue(); }, 8000);
+  // the library too: a cleanup can remove a clip while this page stands open
+  return poll(async () => { await loadQueue(); await loadLibrary(); }, 8000);
 }
 
 function actionButton(label, help, key, fn, cls = 'btn small') {
@@ -302,8 +306,12 @@ async function renderClip(main, id) {
     postAnyway.hidden = rejected() || !Object.keys(clip.media?.final || {}).length;
     editor.hidden = removed();
     if (removed()) {
+      // a date only where the app deleted the files itself; a folder that was merely not found has none
       const note = clip.trigger?.media_removed || {};
-      noVideo.textContent = `The video files were removed from this computer${note.at ? ` on ${fmtTime(note.at)}` : ''}${note.why ? ` (${note.why})` : ''}. It cannot be played, changed or posted any more. The record of where it was posted is kept below.`;
+      const what = note.missing ? 'The video files were not found in the storage folder'
+        : note.at ? `The video files were removed from this computer on ${fmtTime(note.at)}`
+          : 'The video files are no longer on this computer';
+      noVideo.textContent = `${what}${note.why && !note.missing ? ` (${note.why})` : ''}. It cannot be played, changed or posted. The record of where it was posted is kept below.`;
     }
   }
 

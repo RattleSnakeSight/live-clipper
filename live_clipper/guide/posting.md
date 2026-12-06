@@ -423,7 +423,7 @@ page), and a post was confirmed by the platform (the clip's page, with a link).
 - The **Dashboard** lists what waits on you: clips waiting to be posted, posts that failed in the last 24
   hours (with "See what failed") and parts of the app that did not start.
 - The **Clips** page has the review queue on top and the library below. Filter the library by channel or
-  state: Cutting, Rendering, Ready, Held for review, Not selected, Failed, Discarded or Files removed.
+  state: Cutting, Rendering, Ready, Held for review, Not selected, Failed or Discarded.
 - A clip's page shows each destination on its own line under "Where it was posted", with the state below and
   a Retry or Cancel button where it applies.
 
