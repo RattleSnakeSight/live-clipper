@@ -31,7 +31,7 @@ export function inline(text, linkFor) {
       if (!link) out.push(label);
       else if (link.external) {
         out.push(h('a', { href: link.href, target: '_blank', rel: 'noopener noreferrer', help: `Opens ${link.href} in a new tab.` }, inline(label, linkFor)));
-      } else out.push(h('a', { href: link.href, help: 'Opens this page of the guide.' }, inline(label, linkFor)));
+      } else out.push(h('a', { href: link.href, help: 'Opens this Help page.' }, inline(label, linkFor)));
     }
     rest = rest.slice(m.index + t.length);
   }

@@ -115,6 +115,7 @@ export async function render(main) {
     }
     jump.input.value = '';
   });
+  jump.el.classList.add('jump');                  // spaced from Appearance like one section from the next
   main.querySelector('#settings-appearance').before(jump.el);
   const warn = (e) => {
     if (!dirty.size) return;
@@ -306,6 +307,6 @@ function helpBlock(health) {
     h('dl', { class: 'kv long' },
       h('dt', {}, 'Version'), h('dd', {}, health ? health.version : '-'),
       h('dt', {}, 'Your data'), h('dd', {}, 'Kept in the app\'s data folder, outside the program, so updates keep your settings, clips and tutorial progress.')),
-    h('p', { style: 'margin-top: 12px' }, 'To update, follow the steps for how you installed it in the ',
-      h('a', { href: '#/guide/updating', help: 'Open the Updating page of the guide.' }, 'Updating guide'), '.'));
+    h('p', { style: 'margin-top: 12px' }, 'To update, follow the steps for how you installed it on the ',
+      h('a', { href: '#/guide/updating', help: 'Open the Updating page in Help.' }, 'Updating page in Help'), '.'));
 }

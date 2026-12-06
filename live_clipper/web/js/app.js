@@ -21,7 +21,7 @@ import * as wizard from './views/wizard.js';
 export const ROUTES = { dashboard, channels, sources, clips, formats, presets, destinations, settings, status, guide, setup: wizard };
 const TITLES = {
   dashboard: 'Dashboard', channels: 'Channels', sources: 'Sources', clips: 'Clips', formats: 'Formats and rules',
-  presets: 'Presets', destinations: 'Destinations', settings: 'Settings', status: 'Status', guide: 'Guide', setup: 'Setup',
+  presets: 'Presets', destinations: 'Destinations', settings: 'Settings', status: 'Status', guide: 'Help', setup: 'Setup',
 };
 
 const main = document.getElementById('main');

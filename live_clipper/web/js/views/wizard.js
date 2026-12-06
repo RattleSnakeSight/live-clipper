@@ -95,7 +95,7 @@ export async function render(main, params) {
         h('dt', {}, 'Graphics card'), h('dd', {}, gpu),
         h('dt', {}, 'Free disk space'), h('dd', {}, fmtBytes(hw.disk && hw.disk.free_bytes)),
         h('dt', {}, 'FFmpeg'), h('dd', {}, ff ? `Installed (${hw.ffmpeg.version || 'version unknown'})`
-          : 'Not found. Clips cannot be made until FFmpeg is installed; the Guide explains how.')));
+          : 'Not found. Clips cannot be made until FFmpeg is installed; Help explains how.')));
   }
 
   function showQuestion(i) {

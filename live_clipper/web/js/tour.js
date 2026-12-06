@@ -63,8 +63,8 @@ export const STEPS = [
     text: 'Replay the tutorial or run setup again from here. Version and update steps are here too.' },
   { route: '#/status', target: '#status-main', title: 'Status',
     text: 'Health of each part of the app, restarts, disk space and recent log lines with secrets hidden.' },
-  { route: '#/guide', target: '#guide-main', title: 'Guide',
-    text: 'The full guide, stored with the app, so it works without internet.' },
+  { route: '#/guide', target: '#guide-main', title: 'Help',
+    text: 'Every help page is stored with the app, so it works without internet. You can replay this tour from here too.' },
   { route: '#/dashboard', title: 'You are ready',
     text: 'Add your first channel to start. You can replay this tour from Settings at any time.' },
 ];

@@ -225,6 +225,38 @@ def test_rules_reorder_and_preview_effective(seeded_server, make_page):
     expect(page.locator("#precedence")).to_contain_text("Changes to one clip")
 
 
+@pytest.mark.parametrize("width", [1280, 390])
+def test_help_is_the_name_shown_and_links_from_before_the_rename_still_open(seeded_server, make_page,
+                                                                            width):
+    page = make_page(width=width)
+    page.goto(seeded_server.url + "/#/guide/monitoring")       # a link saved when the page was called Guide
+    expect(page.locator("main h1")).to_have_text("Help")
+    expect(page).to_have_title(re.compile("^Help - Live Clipper"))
+    expect(page.get_by_role("navigation", name="Help pages")).to_be_visible()
+    expect(page.locator(".guide-layout nav [aria-current=page]")).to_have_text("Monitoring streams")
+    expect(page.get_by_role("link", name="Guide", exact=True)).to_have_count(0)
+    assert page.locator("a[href='#/guide']").filter(has_text=re.compile("^Help$")).count() >= 1
+    page.get_by_role("button", name="Replay tutorial").click()  # the tour starts from Help as well
+    expect(page.locator(".tour-layer")).to_be_visible()
+    assert not page.js_errors
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_settings_keeps_replay_tutorial_and_spaces_the_section_chooser_like_a_section(seeded_server,
+                                                                                    make_page, width):
+    page = make_page(width=width)
+    page.goto(seeded_server.url + "/#/settings")
+    expect(page.locator("#settings-help").get_by_role("button", name="Replay tutorial")).to_be_visible()
+    expect(page.locator("#settings-help")).to_contain_text("Updating page in Help")
+    gaps = page.evaluate("""() => {
+        const box = (s) => document.querySelector(s).getBoundingClientRect();
+        const chooser = box('.field.jump'), look = box('#settings-appearance'), store = box('#settings-storage');
+        return [Math.round(look.top - chooser.bottom), Math.round(store.top - look.bottom)];
+    }""")
+    assert gaps[0] == gaps[1] and gaps[0] > 0, gaps
+    assert not page.js_errors
+
+
 def test_guide_renders_offline_markdown_safely(seeded_server, make_page):
     page = make_page()
     page.goto(seeded_server.url + "/#/guide/first-run")

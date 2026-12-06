@@ -1,8 +1,10 @@
-// Guide: local Markdown pages from GET /api/guide, rendered without network access.
+// Help (route #/guide, the name old links use): local Markdown pages from GET /api/guide, rendered without
+// network access, and the tutorial replay.
 
 import { api, get } from '../api.js';
 import { h, titleRow } from '../ui.js';
 import { renderMarkdown } from '../md.js';
+import { startTour } from '../tour.js';
 
 export async function render(main, params) {
   const pages = (await get('/guide')).pages || [];
@@ -15,12 +17,14 @@ export async function render(main, params) {
     return href.startsWith('#') ? `#/guide/${slug}` : '#/guide';
   };
   const article = h('article', { 'aria-live': 'polite' });
-  main.append(titleRow('Guide', 'How Live Clipper works, stored with the app.'),
+  const replay = h('button', { type: 'button', class: 'btn', help: 'Show the guided tour of every screen again.' }, 'Replay tutorial');
+  replay.addEventListener('click', () => startTour());
+  main.append(titleRow('Help', 'How Live Clipper works, stored with the app.', replay),
     h('div', { id: 'guide-main', class: 'guide-layout' },
-      h('nav', { class: 'panel', 'aria-label': 'Guide pages' }, h('ul', {}, pages.map((p) => h('li', {},
+      h('nav', { class: 'panel', 'aria-label': 'Help pages' }, h('ul', {}, pages.map((p) => h('li', {},
         h('a', { href: `#/guide/${p.slug}`, 'aria-current': p.slug === slug ? 'page' : null, help: `Read the ${p.title} page.` }, p.title))))),
       h('div', { class: 'panel' }, article)));
-  if (!slug) { article.append(h('p', { class: 'muted' }, 'No guide pages are installed.')); return; }
+  if (!slug) { article.append(h('p', { class: 'muted' }, 'No help pages are installed.')); return; }
   try {
     article.append(renderMarkdown(await api(`/guide/${encodeURIComponent(slug)}`, { raw: true }), linkFor));
   } catch (e) {

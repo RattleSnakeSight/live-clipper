@@ -153,7 +153,7 @@ main:focus, main:focus-visible { outline: none; }
 
 /* surfaces */
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); padding: var(--pad); }
-.panel + .panel, .section + .section { margin-top: var(--gap); }
+.panel + .panel, .section + .section, .field.jump + .panel { margin-top: var(--gap); }
 .panel > h2, .panel > header { margin-bottom: 10px; }
 .panel > header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .panel > header h2 { margin: 0; }

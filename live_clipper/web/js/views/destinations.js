@@ -198,7 +198,7 @@ function routes(d) {
     h('ul', { class: 'rows' }, rs.map((r) => h('li', { dataset: { route: r.id } },
       h('div', { class: 'grow' }, h('div', { class: 'title' }, r.title), h('p', {}, r.summary),
         (r.needs || []).length ? h('ul', { class: 'small' }, r.needs.map((n) => h('li', {}, n))) : null,
-        r.guide ? h('p', { class: 'small' }, h('a', { href: `#/guide/${r.guide.page}`, help: `Open the guide page ${r.guide.label}.` }, r.guide.label),
+        r.guide ? h('p', { class: 'small' }, h('a', { href: `#/guide/${r.guide.page}`, help: `Open the Help page ${r.guide.label}.` }, r.guide.label),
           r.link ? [' · ', extLink(r.link)] : null) : null),
       h('span', { class: `pill ${r.available ? 'pos' : 'neutral'}` }, r.available ? 'Available here' : 'Needs a separately installed sender')))));
 }
