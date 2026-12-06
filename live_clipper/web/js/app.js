@@ -69,6 +69,7 @@ async function render() {
   const view = h('div', { class: 'view' });
   clear(main, view);
   const seq = ++renderSeq;
+  const focusBefore = document.activeElement;   // to see, when the page is ready, whether the user moved on meanwhile
   try {
     const done = (await ROUTES[route].render(view, params)) || null;
     if (seq !== renderSeq) { if (done) done(); return; }
@@ -80,7 +81,11 @@ async function render() {
       h('p', { class: 'small muted' }, 'Check the Status page, or reload this tab.'));
   }
   if (gateShown()) return; // a request was refused for the update: the gate screen has the focus
-  if (!document.querySelector('.tour-layer')) { // the tour keeps focus in its own dialog
+  // A page can finish loading after the user has started on it (typing in a field that was already there, moving
+  // to a link). Then the focus and the scroll position are theirs: only an untouched page goes to its top.
+  const at = document.activeElement;
+  const untouched = !at || at === document.body || at === focusBefore;
+  if (untouched && !document.querySelector('.tour-layer')) { // the tour keeps focus in its own dialog
     window.scrollTo(0, 0);
     main.focus({ preventScroll: true });
   }

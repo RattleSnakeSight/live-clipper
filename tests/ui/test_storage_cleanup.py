@@ -195,6 +195,28 @@ def test_open_settings_follows_the_disk_and_never_touches_what_the_user_is_typin
     assert not page.js_errors
 
 
+def test_a_page_that_finishes_loading_late_leaves_the_focus_in_the_field_already_in_use(server, make_page):
+    page = make_page()
+    held = []
+    page.route("**/api/agent", lambda route: held.append(route))    # the last answer Settings waits for
+    page.goto(f"{server.url}/#/settings")
+    page.evaluate("() => { window.loaded = 0; "
+                  "document.addEventListener('view:rendered', () => { loaded += 1; }); }")
+    cap = page.get_by_label("How much disk space may Live Clipper use (GB)?")
+    cap.fill("77")                                              # the user is typing in a page still loading
+    assert held and page.evaluate("loaded") == 0
+    for route in held:
+        route.continue_()
+    page.wait_for_function("loaded > 0")                        # now the page has finished loading
+    expect(cap).to_be_focused()
+    expect(cap).to_have_value("77")
+    page.once("dialog", lambda dialog: dialog.accept())         # leave Settings, discarding the unsaved 77
+    page.goto(f"{server.url}/#/clips")                          # an ordinary page change still moves focus
+    expect(page.locator("#clip-library")).to_be_visible()
+    expect(page.locator("main")).to_be_focused()
+    assert not page.js_errors
+
+
 def test_clean_up_now_with_nothing_to_delete_says_so_and_still_shows_the_disk_as_it_is(server, make_page):
     page = make_page()
     page.goto(f"{server.url}/#/settings")
