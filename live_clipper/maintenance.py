@@ -88,6 +88,9 @@ UNPOSTED_KEEP_H = 24      # rule expire_unposted: how long a clip that was never
 UNPOSTED_REASON = "never posted, made more than"
 CYCLE_S = 60
 ORIGINAL_NAME = "source.ts"
+# every name this app writes into a clip's folder; a folder holding anything else is not treated as a clip's own
+OWN_FILES = ("source.ts", "preview.mp4", "audio.wav", "final_*.mp4", "transcript.json", "thumbnail.jpg",
+             "captions/*.srt", "captions/*.vtt", "captions/*.ass", ".edit/*", *TEMP_PATTERNS)
 TERMINAL = {"published", "failed", "cancelled", "canceled", "skipped"}
 SENT = ("published", "private", "draft")             # a delivery that reached the platform and is settled
 UNSENT = ("queued", "held", "paused", "blocked", "waiting_language")   # the provider was never asked
@@ -472,7 +475,8 @@ class Maintenance:
 
     def adopt_folders(self) -> int:
         """Track every clip folder under the store that the app never tracked (clips held or rejected by selection
-        never reached posting, so nothing recorded their folder). Only folders named after an existing clip."""
+        never reached posting, so nothing recorded their folder). Only a folder named after an existing clip that
+        holds that clip's own media and nothing else (see _returned): a name alone is not enough to delete by."""
         root = self.config()["dir"]
         n = 0
         try:
@@ -481,7 +485,7 @@ class Maintenance:
             return 0
         for cid in ids:
             d = root / "clips" / str(cid)
-            if d.is_dir() and not is_link(d):
+            if self._returned(cid, d):
                 cur = self.ctx.db.execute(
                     "INSERT INTO maintenance_clip(clip_id, unit_path, created_at) SELECT ?,?,? "
                     "WHERE NOT EXISTS (SELECT 1 FROM maintenance_clip WHERE clip_id=?)",
@@ -540,9 +544,13 @@ class Maintenance:
             clips.update("clips", int(cid), status="expired")
 
     def _returned(self, clip_id, folder: Path) -> bool:
-        """Is this folder the clip's own media, back where it belongs? Never after a removal this app performed
-        (its note carries the time), and only with one of the clip's own recorded media files in it. A folder
-        someone put at the same path is not the clip: it is never tracked, restored or planned for deletion."""
+        """Is this folder the clip's own media, where it belongs? The one test before a folder is tracked, taken
+        back or planned for deletion as a clip's, and it fails closed: never after a removal this app performed
+        (the clip's note carries the time); every media file on the clip's record (source, preview, each final)
+        must be there; and the folder may hold nothing but names this app writes into a clip folder. A folder
+        someone put at the same path, or one with a file of theirs in it, is left alone for good.
+        shortcut: no fingerprint of the media was ever stored, so a folder made only of such names with the full
+        recorded set cannot be told from the original; store a hash per file if that must be closed."""
         cid = str(clip_id)
         if not cid.isdigit() or is_link(folder) or not folder.is_dir():
             return False
@@ -551,8 +559,16 @@ class Maintenance:
         if ((c.get("trigger") or {}).get("media_removed") or {}).get("at"):
             return False
         f = c.get("files") or {}
-        names = [f.get(k) for k in ("source", "preview", "audio")] + list((f.get("final") or {}).values())
-        return any(isinstance(n, str) and n and (folder / n).is_file() for n in names)
+        media = [n for n in (f.get("source"), f.get("preview"), *(f.get("final") or {}).values())
+                 if isinstance(n, str) and n]
+        if not media or not all((folder / n).is_file() for n in media):
+            return False
+        for dirpath, _, names in os.walk(folder):
+            for n in names:
+                rel = Path(dirpath, n).relative_to(folder).as_posix()
+                if rel not in media and not any(fnmatch.fnmatch(rel, pat) for pat in OWN_FILES):
+                    return False
+        return True
 
     def reconcile(self) -> int:
         """Bring the clip rows in line with the disk. Marks (see _expire) a clip whose files this app removed in a

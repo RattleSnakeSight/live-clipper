@@ -7,6 +7,7 @@ Real clip store, real publisher with the local sandbox as provider, real files; 
 import shutil
 import time
 
+import pytest
 from publish_util import no_keyring, sb  # noqa: F401
 from test_publish_storage_reject import Rig, outside_claim, qualify, with_outside_sender
 
@@ -446,10 +447,13 @@ def test_a_folder_put_where_a_deleted_clip_was_is_never_adopted_or_planned(sb, t
     r.m.cycle()
     assert r.audit(cid)["tracked"] == [("deleted",)] and r.clips.clip(cid)["status"] == "expired"
     assert r.m.plan() == [] and r.m.cleanup(dry_run=True, manual=True)["actions"] == []
-    (r.folder(cid) / "final_en.mp4").write_bytes(b"x" * 64)    # not even a file with its name undoes that deletion
+    shutil.rmtree(r.folder(cid))
+    r.folder(cid).mkdir()
+    for name in ("source.ts", "preview.mp4", "final_en.mp4"):  # not even its whole set of names undoes a deletion
+        (r.folder(cid) / name).write_bytes(b"x" * 64)          # the app made itself
     r.m.cycle()
     assert r.audit(cid)["tracked"] == [("deleted",)] and r.clips.clip(cid)["status"] == "expired"
-    assert r.m.plan() == [] and (r.folder(cid) / "unrelated-new-document.txt").exists()
+    assert r.m.plan() == [] and (r.folder(cid) / "final_en.mp4").exists()
 
 
 def test_a_folder_put_where_a_missing_clip_was_is_not_the_clip_until_its_media_is_back(sb, tmp_path):
@@ -464,7 +468,13 @@ def test_a_folder_put_where_a_missing_clip_was_is_not_the_clip_until_its_media_i
     r.m.cycle()
     assert r.audit(cid)["tracked"] == [("missing",)] and r.clips.clip(cid)["status"] == "expired"
     assert r.m.plan() == [] and (r.folder(cid) / "unrelated-new-document.txt").exists()
-    shutil.copy(away / "final_en.mp4", r.folder(cid) / "final_en.mp4")     # the clip's own video is back
+    shutil.copy(away / "final_en.mp4", r.folder(cid) / "final_en.mp4")     # one of its files beside the stranger's
+    assert r.m.reconcile() == 0 and r.clips.clip(cid)["status"] == "expired" and r.m.plan() == []
+    shutil.rmtree(r.folder(cid))
+    shutil.move(away, r.folder(cid))                           # the clip's own folder is back, whole,
+    (r.folder(cid) / "unrelated-new-document.txt").write_text("not a clip")    # but with a file of someone's in it
+    assert r.m.reconcile() == 0 and r.clips.clip(cid)["status"] == "expired" and r.m.plan() == []
+    (r.folder(cid) / "unrelated-new-document.txt").unlink()    # nothing but the clip's own files now
     assert r.m.reconcile() == 1
     assert r.audit(cid)["tracked"] == [("kept",)] and r.clips.clip(cid)["status"] == "ready"
     assert "media_removed" not in r.clips.clip(cid)["trigger"]
@@ -486,3 +496,46 @@ def test_an_old_deleted_record_or_an_untracked_clip_is_not_put_right_by_a_folder
         assert r.clips.clip(c)["status"] == "expired" and "at" not in r.clips.clip(c)["trigger"]["media_removed"]
     assert r.audit(old)["tracked"] == [("deleted",)] and r.audit(loose)["tracked"] == []
     assert not any(a.clip_id in (str(old), str(loose)) for a in r.m.plan())
+
+
+# ---- the real passes (they look for untracked folders first) never take a folder on its name
+
+def test_no_pass_tracks_or_deletes_a_folder_that_only_carries_a_clips_name(sb, tmp_path):
+    r = rig(sb, tmp_path, "expire_unposted")
+    gone, never_there = r.clip(), r.clip()
+    r.db.execute("DELETE FROM maintenance_clip WHERE clip_id IN (?,?)", (str(gone), str(never_there)))
+    shutil.rmtree(r.folder(gone))                              # an old clip nothing tracked, and its folder went
+    shutil.rmtree(r.folder(never_there))
+    stranger(r.folder(never_there))                            # here a folder of other content was there all along
+    at(r, UNPOSTED_KEEP_H * 3600 + 60)
+    r.m.cycle()
+    assert r.clips.clip(gone)["status"] == "expired"
+    stranger(r.folder(gone))                                   # and here one appears afterwards
+    for _ in range(2):
+        assert r.m.cleanup(dry_run=True, manual=False)["actions"] == []    # the timer's own plan
+        assert r.m.cleanup(dry_run=True, manual=True)["actions"] == []     # Clean up now
+        assert r.m.cycle()["done"] == 0
+    for c in (gone, never_there):
+        assert r.audit(c)["tracked"] == [] and (r.folder(c) / "unrelated-new-document.txt").exists()
+    kept = r.clip()                                            # a normal clip nothing tracked still goes after a day
+    r.db.execute("DELETE FROM maintenance_clip WHERE clip_id=?", (str(kept),))
+    r.clips.update("clips", kept, created_at=r.m.clock() - UNPOSTED_KEEP_H * 3600 - 60)
+    assert r.m.cycle()["done"] == 1 and not r.folder(kept).exists()
+
+
+@pytest.mark.parametrize("extra", [(), ("unrelated-new-document.txt",)])
+def test_a_file_with_a_clips_file_name_does_not_make_a_folder_that_clip(sb, tmp_path, extra):
+    r = rig(sb, tmp_path, "expire_unposted")
+    old = posted(r)
+    shutil.rmtree(r.folder(old))                               # removed by an earlier version, no time on record
+    r.db.execute("UPDATE maintenance_clip SET state='deleted' WHERE clip_id=?", (str(old),))
+    r.m.cycle()
+    assert "found_at" in r.clips.clip(old)["trigger"]["media_removed"]
+    r.folder(old).mkdir()
+    (r.folder(old) / "preview.mp4").write_bytes(b"a different video")      # one name of the clip's, not its set
+    for name in extra:
+        (r.folder(old) / name).write_text("not a clip")
+    at(r, KEEP_DAYS * DAY + 60)
+    assert r.m.cleanup(dry_run=True, manual=True)["actions"] == [] and r.m.cycle()["done"] == 0
+    assert r.clips.clip(old)["status"] == "expired" and r.audit(old)["tracked"] == [("deleted",)]
+    assert (r.folder(old) / "preview.mp4").read_bytes() == b"a different video"
