@@ -41,6 +41,9 @@ class Rig:
         d.mkdir(parents=True)
         for name in files:
             (d / name).write_bytes(b"\x00\x00\x00\x18ftypmp42" + os.urandom(mb * MB // len(files)))
+        self.clips.merge_json("clips", cid, "files", {                 # as the app records what it wrote
+            **{k: n for k, n in (("source", "source.ts"), ("preview", "preview.mp4")) if n in files},
+            **({"final": {"en": "final_en.mp4"}} if "final_en.mp4" in files else {})})
         if review:
             self.clips.merge_json("clips", cid, "trigger", {"review": {"gameplay": {"state": review}}})
         self.m.record_clip(cid, str(d / "final_en.mp4"))

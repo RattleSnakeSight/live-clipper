@@ -427,3 +427,62 @@ def test_a_clip_with_another_kept_folder_is_not_marked_when_one_of_its_folders_g
     assert sorted(r.audit(cid)["tracked"]) == [("kept",), ("missing",)]
     r.m._expire(cid, "posted more than 7 days ago", 5)         # and a per-folder removal cannot mark it either
     assert r.clips.clip(cid)["status"] == "ready" and r.folder(cid).exists()
+
+
+# ---- a folder at a clip's old path is that clip only with the clip's own media in it
+
+def stranger(folder) -> None:
+    """Someone put a folder with a file of their own where a clip's folder used to be."""
+    folder.mkdir(parents=True)
+    (folder / "unrelated-new-document.txt").write_text("not a clip")
+
+
+def test_a_folder_put_where_a_deleted_clip_was_is_never_adopted_or_planned(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    cid = posted(r)
+    at(r, KEEP_DAYS * DAY + 60)
+    assert r.m.cycle()["done"] == 1 and "at" in r.clips.clip(cid)["trigger"]["media_removed"]   # the app deleted it
+    stranger(r.folder(cid))
+    r.m.cycle()
+    assert r.audit(cid)["tracked"] == [("deleted",)] and r.clips.clip(cid)["status"] == "expired"
+    assert r.m.plan() == [] and r.m.cleanup(dry_run=True, manual=True)["actions"] == []
+    (r.folder(cid) / "final_en.mp4").write_bytes(b"x" * 64)    # not even a file with its name undoes that deletion
+    r.m.cycle()
+    assert r.audit(cid)["tracked"] == [("deleted",)] and r.clips.clip(cid)["status"] == "expired"
+    assert r.m.plan() == [] and (r.folder(cid) / "unrelated-new-document.txt").exists()
+
+
+def test_a_folder_put_where_a_missing_clip_was_is_not_the_clip_until_its_media_is_back(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    cid = posted(r)
+    away = tmp_path / "moved-away"
+    shutil.move(r.folder(cid), away)
+    r.m.cycle()
+    r.m.cycle()
+    stranger(r.folder(cid))
+    at(r, KEEP_DAYS * DAY + 60)                                # long past the keep time of that post
+    r.m.cycle()
+    assert r.audit(cid)["tracked"] == [("missing",)] and r.clips.clip(cid)["status"] == "expired"
+    assert r.m.plan() == [] and (r.folder(cid) / "unrelated-new-document.txt").exists()
+    shutil.copy(away / "final_en.mp4", r.folder(cid) / "final_en.mp4")     # the clip's own video is back
+    assert r.m.reconcile() == 1
+    assert r.audit(cid)["tracked"] == [("kept",)] and r.clips.clip(cid)["status"] == "ready"
+    assert "media_removed" not in r.clips.clip(cid)["trigger"]
+
+
+def test_an_old_deleted_record_or_an_untracked_clip_is_not_put_right_by_a_folder_of_other_content(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    old, loose = posted(r), r.clip()
+    shutil.rmtree(r.folder(old))                               # removed by an earlier version, no time on record
+    r.db.execute("UPDATE maintenance_clip SET state='deleted' WHERE clip_id=?", (str(old),))
+    r.db.execute("DELETE FROM maintenance_clip WHERE clip_id=?", (str(loose),))
+    shutil.rmtree(r.folder(loose))                             # never tracked, and gone
+    at(r, UNPOSTED_KEEP_H * 3600 + 60)
+    assert r.m.reconcile() == 2
+    stranger(r.folder(old))
+    stranger(r.folder(loose))
+    assert r.m.reconcile() == 0
+    for c in (old, loose):
+        assert r.clips.clip(c)["status"] == "expired" and "at" not in r.clips.clip(c)["trigger"]["media_removed"]
+    assert r.audit(old)["tracked"] == [("deleted",)] and r.audit(loose)["tracked"] == []
+    assert not any(a.clip_id in (str(old), str(loose)) for a in r.m.plan())

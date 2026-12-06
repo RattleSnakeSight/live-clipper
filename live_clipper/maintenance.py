@@ -539,17 +539,32 @@ class Maintenance:
         if c["status"] in ("ready", "failed"):
             clips.update("clips", int(cid), status="expired")
 
+    def _returned(self, clip_id, folder: Path) -> bool:
+        """Is this folder the clip's own media, back where it belongs? Never after a removal this app performed
+        (its note carries the time), and only with one of the clip's own recorded media files in it. A folder
+        someone put at the same path is not the clip: it is never tracked, restored or planned for deletion."""
+        cid = str(clip_id)
+        if not cid.isdigit() or is_link(folder) or not folder.is_dir():
+            return False
+        from .store import Store
+        c = Store(self.ctx.db).clip(int(cid)) or {}
+        if ((c.get("trigger") or {}).get("media_removed") or {}).get("at"):
+            return False
+        f = c.get("files") or {}
+        names = [f.get(k) for k in ("source", "preview", "audio")] + list((f.get("final") or {}).values())
+        return any(isinstance(n, str) and n and (folder / n).is_file() for n in names)
+
     def reconcile(self) -> int:
         """Bring the clip rows in line with the disk. Marks (see _expire) a clip whose files this app removed in a
         pass from before the marker existed, and one whose folder is not in the storage folder; takes that second
         mark back when the folder is there again (another media folder was active, a drive was away). A clip that
         still has a kept folder on record is never marked, whatever older records say. Returns how many changed."""
         root, now, db = self.config()["dir"], self.clock(), self.ctx.db
-        # a record that says missing or deleted while its folder is in the storage folder is put right first
+        # a record that says missing or deleted while the clip's own media is in its folder is put right first
         for cid, unit in db.execute("SELECT clip_id, unit_path FROM maintenance_clip WHERE state IN "
                                     "('missing','deleted')").fetchall():
             p = Path(unit)
-            if self._inside(p, root) and p.is_dir() and not is_link(p):
+            if self._inside(p, root) and self._returned(cid, p):
                 db.execute("UPDATE maintenance_clip SET state='kept' WHERE clip_id=? AND unit_path=?", (cid, unit))
         has = "EXISTS (SELECT 1 FROM maintenance_clip m WHERE m.clip_id = CAST(c.id AS TEXT) AND m.state"
         try:
@@ -585,7 +600,7 @@ class Maintenance:
         from .store import Store
         clips = Store(db)
         for cid, was, kept, tracked in back:
-            if kept or (not tracked and (root / "clips" / str(cid)).is_dir()):
+            if kept or (not tracked and self._returned(cid, root / "clips" / str(cid))):
                 c = clips.clip(int(cid))
                 trig = {k: v for k, v in (c["trigger"] or {}).items() if k != "media_removed"}
                 clips.update("clips", int(cid), status=was if was in ("ready", "failed") else "ready", trigger=trig)
