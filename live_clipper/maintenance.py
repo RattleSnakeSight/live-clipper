@@ -78,7 +78,21 @@ GB = 1024**3
 MIN_FREE_MB = 4096  # `lo`: below this no new clip starts
 CRITICAL_FREE_MB = 1536  # `crit`: below this the worst state, trash purged early
 MAX_ACTIVE_CLIPS = 6
-TEMP_PATTERNS = ("*.part.mp4", "hook_*.txt", "audio_pre.wav", "audio_tail.wav")
+# what a render or an early transcript leaves behind when it is interrupted, by the names postprocess.py gives:
+# <output>.<pid>.<ns>.part.mp4, hook_<lang or x>_<pid>_<ns>.txt, audio_pre.wav, audio_tail.wav
+HOOK_RE = re.compile(r"hook_[A-Za-z]{1,8}_\d+_\d+\.txt")
+
+
+def temp_name(name: str) -> bool:
+    """A file name the app gives one of its temporary files. A note called hook_ideas.txt is not one."""
+    return bool(HOOK_RE.fullmatch(name)) or name in ("audio_pre.wav", "audio_tail.wav") or fnmatch.fnmatch(
+        name, "*.part.mp4")
+
+
+def temp_place(below: tuple, sub: str) -> bool:
+    """Does the app write temporary files here? `below` are the path parts under clips/ or tmp/: directly in tmp,
+    in a clip's folder, or in that folder's .edit. A folder of any other name inside is somebody's own."""
+    return len(below) == 1 if sub == "tmp" else len(below) == 2 or (len(below) == 3 and below[1] == ".edit")
 TEMP_MIN_AGE_S = 3600
 APP_MARKER = ".live-clipper-data"  # ownership marker written into the app's storage folder
 APP_SUBDIRS = ("clips", "tmp", "trash")
@@ -90,8 +104,7 @@ CYCLE_S = 60
 ORIGINAL_NAME = "source.ts"
 # every name this app writes into a clip's folder, by place; a folder holding anything else is not treated as a
 # clip's own. Each pattern is for one path component, so none can reach into a folder of another name.
-OWN_TOP = ("source.ts", "preview.mp4", "audio.wav", "final_*.mp4", "transcript.json", "thumbnail.jpg",
-           *TEMP_PATTERNS)
+OWN_TOP = ("source.ts", "preview.mp4", "audio.wav", "final_*.mp4", "transcript.json", "thumbnail.jpg")
 OWN_CAPTIONS = ("*.srt", "*.vtt", "*.ass")            # in captions/
 OWN_EDIT = ("COMMIT.json", "COMMIT.json.tmp", "*.in.srt")   # in .edit/, beside staged copies of the names above
 FOREIGN = "its folder holds a file that is not this clip's"   # such a folder is never removed as a whole
@@ -102,7 +115,8 @@ def own_name(rel: str, staged: bool = False) -> bool:
     """Is this path, relative to a clip's folder, one the app writes there itself?"""
     parts = rel.split("/")
     if len(parts) == 1:
-        return any(fnmatch.fnmatch(parts[0], pat) for pat in OWN_TOP + (OWN_EDIT if staged else ()))
+        return temp_name(parts[0]) or any(fnmatch.fnmatch(parts[0], pat)
+                                          for pat in OWN_TOP + (OWN_EDIT if staged else ()))
     if len(parts) == 2 and parts[0] == "captions":
         return any(fnmatch.fnmatch(parts[1], pat) for pat in OWN_CAPTIONS)
     return parts[0] == ".edit" and not staged and own_name("/".join(parts[1:]), staged=True)
@@ -730,8 +744,8 @@ class Maintenance:
                 dirs[:] = [d for d in dirs if not is_link(Path(dirpath, d))]
                 for n in names:
                     f = Path(dirpath, n)
-                    if is_link(f) or not any(fnmatch.fnmatch(n, pat) for pat in TEMP_PATTERNS):
-                        continue
+                    if is_link(f) or not temp_name(n) or not temp_place(f.relative_to(top).parts, sub):
+                        continue                               # only the app's own names, where it writes them
                     if self._in_use(f, None, busy):                # a running render's own temporary file
                         continue
                     try:
@@ -881,7 +895,7 @@ class Maintenance:
 
     def _temp_ok(self, p: Path, root: Path) -> bool:
         """A temp file to delete must be a plain file with a temp name inside one of the app's own subfolders."""
-        if not any(fnmatch.fnmatch(p.name, pat) for pat in TEMP_PATTERNS) or is_link(p):
+        if not temp_name(p.name) or is_link(p):
             return False
         try:
             for sub in TEMP_DIRS:
@@ -895,7 +909,7 @@ class Maintenance:
                     q = q.parent
                 if q != top:
                     return False
-                return p.is_file()
+                return temp_place(p.relative_to(top).parts, sub) and p.is_file()
         except OSError:
             return False
         return False

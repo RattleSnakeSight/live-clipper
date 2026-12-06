@@ -80,7 +80,7 @@ def test_unposted_clips_are_never_planned_or_deleted_even_far_over_cap(tmp_path)
 
 def test_cap_enforcement_order(tmp_path):
     e = Env(tmp_path, **{"storage.cap_gb": 1, "storage.retention_days": 365})
-    tmp_old = e.root / "clips" / "x.part.mp4"
+    tmp_old = e.root / "clips" / "run1" / "x.part.mp4"
     tmp_old.parent.mkdir(parents=True, exist_ok=True)
     tmp_old.write_bytes(b"t" * (50 * MB))
     os.utime(tmp_old, (NOW - 7200, NOW - 7200))
@@ -254,9 +254,9 @@ def _old(p, payload=b"t"):
 
 def test_temp_sweep_only_touches_app_subfolders(tmp_path):
     e = Env(tmp_path)
-    unrelated = [_old(e.root / "hook_x.txt"), _old(e.root / "a.part.mp4"),
-                 _old(e.root / "Documents" / "hook_notes.txt"), _old(e.root / "other" / "audio_pre.wav")]
-    mine = [_old(e.root / "clips" / "run1" / "b.part.mp4"), _old(e.root / "tmp" / "hook_1.txt")]
+    unrelated = [_old(e.root / "hook_en_1_2.txt"), _old(e.root / "a.part.mp4"),
+                 _old(e.root / "Documents" / "hook_en_3_4.txt"), _old(e.root / "other" / "audio_pre.wav")]
+    mine = [_old(e.root / "clips" / "run1" / "b.part.mp4"), _old(e.root / "tmp" / "hook_en_1_2.txt")]
     result = e.m.cleanup(dry_run=False)
     assert result["done"] == 2
     assert all(p.exists() for p in unrelated) and not any(p.exists() for p in mine)
@@ -264,7 +264,7 @@ def test_temp_sweep_only_touches_app_subfolders(tmp_path):
 
 def test_delete_temp_refuses_paths_outside_sweep_dirs(tmp_path):
     e = Env(tmp_path)
-    victim = _old(e.root / "hook_x.txt")
+    victim = _old(e.root / "hook_en_1_2.txt")
     outside = _old(tmp_path / "elsewhere" / "a.part.mp4")
     not_temp = _old(e.root / "clips" / "precious.docx")
     e.m.execute([Action("delete_temp", str(p), None, 1, "x") for p in (victim, outside, not_temp)])
@@ -275,7 +275,7 @@ def test_temp_sweep_skips_links_and_junctions(tmp_path):
     import subprocess
     e = Env(tmp_path)
     target = tmp_path / "outside"
-    survivor = _old(target / "hook_keep.txt")
+    survivor = _old(target / "hook_en_5_6.txt")
     (e.root / "clips").mkdir()
     link = e.root / "clips" / "linked"
     try:
@@ -286,7 +286,7 @@ def test_temp_sweep_skips_links_and_junctions(tmp_path):
         subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
     e.m.cleanup(dry_run=False)
     assert survivor.exists()
-    e.m.execute([Action("delete_temp", str(link / "hook_keep.txt"), None, 1, "x")])
+    e.m.execute([Action("delete_temp", str(link / "hook_en_5_6.txt"), None, 1, "x")])
     assert survivor.exists()
 
 
@@ -364,7 +364,7 @@ def test_a_confirmation_runs_only_the_previewed_candidates(tmp_path):
 def test_a_folder_or_file_replaced_after_the_preview_is_left_alone(tmp_path):
     e = Env(tmp_path, **NO_KEEP_TIME)
     d = e.clip(1, 2, posted_days_ago=1)
-    temp = _old(e.root / "tmp" / "hook_1.txt", b"old")
+    temp = _old(e.root / "tmp" / "hook_en_1_2.txt", b"old")
     pre = e.m.cleanup(dry_run=True, manual=True)
     assert sorted(x["action"] for x in pre["actions"]) == ["delete_clip", "delete_temp"]
     shutil.rmtree(d)                                               # the same path now holds other files
@@ -504,7 +504,7 @@ def test_a_manual_run_without_a_preview_is_refused_and_the_timer_still_runs(tmp_
     e = Env(tmp_path, **{"storage.cap_gb": 50, "storage.retention_days": 7})
     old = e.clip(1, 2, posted_days_ago=8)                          # past the retention time
     fresh = e.clip(2, 2, posted_days_ago=1)                        # posted: a confirmed press would take it
-    temp = _old(e.root / "tmp" / "hook_1.txt")
+    temp = _old(e.root / "tmp" / "hook_en_1_2.txt")
     with pytest.raises(PlanError) as err:
         e.m.cleanup(dry_run=False, manual=True)
     assert err.value.code == "plan_required" and "Preview required" in str(err.value)
@@ -740,7 +740,7 @@ def test_the_execution_recheck_keeps_files_a_render_starts_using_after_the_fresh
 def test_an_engine_that_cannot_be_asked_keeps_every_clip(tmp_path):
     e = Env(tmp_path)
     d = e.clip(11, 2, posted_days_ago=1)
-    temp = _old(e.root / "tmp" / "hook_1.txt")
+    temp = _old(e.root / "tmp" / "hook_en_1_2.txt")
     engine = types.SimpleNamespace(clip_tasks={11: Task()})
     e.ctx.services.append(types.SimpleNamespace(name="edit", engine=engine))
     assert e.m.plan(manual=True) == [] and confirm(e.m)["done"] == 0 and d.exists() and temp.exists()
@@ -757,3 +757,34 @@ def test_the_keep_time_holds_at_the_disk_limit_unless_the_disk_limit_rule_is_tic
         d = e.clip(1, 40, posted_days_ago=1)
         assert [(a.action, a.clip_id, a.reason) for a in e.m.plan()] == planned
         assert e.m.cycle()["done"] == len(planned) and d.exists() is not bool(planned)
+
+
+# ---- temporary files: only the names the app generates, only where it writes them
+
+def test_a_personal_file_with_a_temp_like_name_is_neither_swept_nor_deleted_with_its_clip(tmp_path):
+    e = Env(tmp_path, **{"storage.retention_days": 7,
+                         "storage.cleanup_rules": ["expire_posted", "skip_trash"]})
+    d = e.clip(1, 2, posted_days_ago=8)
+    nested = _old(d / "personal" / "hook_ideas.txt")               # in a folder of its own inside the clip's
+    note = _old(d / "hook_ideas.txt")                              # at its top, not a name the app generates
+    pre = e.m.cleanup(dry_run=True, manual=False)
+    assert pre["actions"] == []  # not a temp file, and not gone with the clip
+    assert [h["clip_id"] for h in pre["held"]] == ["1"] and "hook_ideas.txt" in pre["held"][0]["why"]
+    assert e.m.cycle()["done"] == 0 and nested.exists() and note.exists()
+    assert e.m.cleanup(dry_run=True, manual=True)["actions"] == []
+
+
+def test_the_temp_sweep_takes_only_the_names_and_places_the_app_uses(tmp_path):
+    e = Env(tmp_path)
+    d = e.clip(1, 2)                                               # a clip that is kept
+    swept = [_old(d / "hook_en_123_456.txt"), _old(d / "final_en.11.22.part.mp4"), _old(d / "audio_pre.wav"),
+             _old(d / "audio_tail.wav"), _old(d / ".edit" / "preview.3.4.part.mp4"),
+             _old(e.root / "tmp" / "hook_x_1_2.txt")]
+    left = [_old(d / "sub" / "final_en.1.2.part.mp4"), _old(d / "hook_ideas.txt"),
+            _old(d / ".edit" / "deep" / "x.part.mp4"), _old(e.root / "tmp" / "deep" / "x.part.mp4"),
+            _old(e.root / "clips" / "x.part.mp4"), _old(e.root / "clips" / "hook_en_1_2.txt")]
+    assert sorted(a.path for a in e.m.plan() if a.action == "delete_temp") == sorted(str(p) for p in swept)
+    asked = e.m.execute([Action("delete_temp", str(p), None, 1, "x") for p in left])   # asked outright
+    assert asked["done"] == 0 and all(p.exists() for p in left)
+    assert e.m.cleanup(dry_run=False)["done"] == len(swept)
+    assert not any(p.exists() for p in swept) and all(p.exists() for p in left) and d.exists()
