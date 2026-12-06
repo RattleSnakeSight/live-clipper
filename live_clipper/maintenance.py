@@ -162,9 +162,11 @@ class Action:
     clip_id: str | None
     bytes: int
     reason: str
+    seen: str = ""  # delete_temp planned by a scan: the file's fingerprint then, so a replacement is not removed
 
     def public(self, root: Path) -> dict:
         d = asdict(self)
+        del d["seen"]
         try:
             d["path"] = Path(self.path).relative_to(root).as_posix()
         except ValueError:
@@ -760,7 +762,7 @@ class Maintenance:
                     except OSError:
                         continue
                     if now - st.st_mtime >= TEMP_MIN_AGE_S:
-                        temp.append({"path": f, "bytes": st.st_size})
+                        temp.append({"path": f, "bytes": st.st_size, "seen": _fingerprint(f)})
         kept = sum(u["bytes"] for u in units)
         trash_b = sum(t["bytes"] for t in trash)
         try:
@@ -799,7 +801,8 @@ class Maintenance:
             return bool(holds[key])
 
         for t in sorted(sc["temp"], key=lambda t: str(t["path"])):
-            acts.append(Action("delete_temp", str(t["path"]), None, t["bytes"], "temporary render file"))
+            acts.append(Action("delete_temp", str(t["path"]), None, t["bytes"], "temporary render file",
+                               t.get("seen", "")))
             freed += t["bytes"]
         planned_trash = set()
         for t in sorted(sc["trash"], key=lambda t: t["purge_after"]):
@@ -1012,6 +1015,9 @@ class Maintenance:
                         continue
                     if self._in_use(p, None, self._rendering()):
                         note(a, "kept", "it is being rendered now")
+                        continue
+                    if a.seen and _fingerprint(p) != a.seen:       # another file at this path since the scan
+                        note(a, "kept", "it changed since this cleanup was planned")
                         continue
                     got = _size(p)
                     p.unlink(missing_ok=True)

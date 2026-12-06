@@ -808,3 +808,20 @@ def test_a_fresh_file_at_a_planned_temp_path_is_not_removed_by_the_older_plan(tm
     res = e.m.execute(saved)
     assert res["done"] == 0 and wav.read_bytes() == b"a new render writing its early audio"
     assert res["results"][0]["outcome"] == "kept"
+
+
+def test_a_file_swapped_in_at_a_temp_path_after_the_scan_is_kept_and_judged_by_the_next_pass(tmp_path):
+    e = Env(tmp_path)
+    d = e.clip(1, 2, posted_days_ago=1)
+    wav, same = _old(d / "audio_pre.wav", b"old"), _old(d / "audio_tail.wav", b"old")
+    saved = e.m.plan()
+    assert sorted(a.path for a in saved) == sorted((str(wav), str(same))) and all(a.seen for a in saved)
+    other = _old(tmp_path / "copy.wav", b"new")                    # another file: same size, same old time,
+    os.replace(other, wav)                                         # moved onto the planned path
+    res = e.m.execute(saved)
+    by_path = {x["path"]: (x["outcome"], x["why"]) for x in res["results"]}
+    assert by_path == {"clips/clip1/audio_pre.wav": ("kept", "it changed since this cleanup was planned"),
+                       "clips/clip1/audio_tail.wav": ("done", "")}
+    assert wav.read_bytes() == b"new" and not same.exists()
+    assert e.m.cycle()["done"] == 1 and not wav.exists()           # the next pass judges the file there now
+    assert "seen" not in saved[0].public(e.root)                   # not shown in a preview or a result
