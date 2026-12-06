@@ -72,7 +72,7 @@ def test_both_intents_are_visible_from_either_page(server, make_page):
         "link", name=re.compile("Post my clips"))
     expect(watch).to_have_attribute("aria-current", "page")
     expect(watch).to_contain_text("1 of 3 connected")  # the seeded Twitch keys
-    expect(post).to_contain_text("1 of 3 connected")   # the seeded YouTube channel, counted on its own
+    expect(post).to_contain_text("1 of 3 platforms connected")   # the seeded YouTube channel, on its own
     post.click()
     expect(page.locator("main h1")).to_have_text("Destinations")
     nav = page.get_by_role("navigation", name="Account pages")
@@ -488,6 +488,97 @@ def test_a_verified_sender_is_shown_as_connected_with_only_its_own_receipts(serv
     expect(panel).to_contain_text("Connected: the local sender is running and verified")
     expect(panel).to_contain_text("instagram: 2 confirmed")
     expect(panel).to_contain_text("never direct or test posts")
+
+
+@pytest.mark.parametrize("sender, counted, through, kept", [
+    (None, "1 of 3 platforms connected", [], []),                              # YouTube, by its own account
+    ({"networks": ["instagram", "tiktok"]}, "3 of 3 platforms connected", ["instagram", "tiktok"], []),
+    ({"networks": ["instagram"], "owned": ["tiktok"]}, "2 of 3 platforms connected", ["instagram"],
+     ["tiktok"]),
+    ({"networks": [], "owned": ["instagram", "tiktok"]}, "1 of 3 platforms connected", [],
+     ["instagram", "tiktok"]),
+])
+def test_each_posting_platform_counts_once_by_whichever_route_is_verified_now(server, make_page, sender,
+                                                                             counted, through, kept):
+    srv = server(seed=True, **({"social_sender": sender} if sender else {}))
+    page = open_page(make_page, srv, "destinations")
+    post = page.get_by_role("navigation", name="Account pages").get_by_role(
+        "link", name=re.compile("Post my clips"))
+    expect(post).to_contain_text(counted)
+    for provider in ("instagram", "tiktok", "youtube"):
+        note = page.locator(f"#dest-{provider} [data-via]")
+        if provider in through:
+            expect(note).to_contain_text("Posted through Metricool")
+            expect(note).to_contain_text("not that any one clip will post")
+        elif provider in kept:                                 # it used to post this one: nothing is assumed
+            expect(note).to_contain_text("not counted as connected")
+        else:
+            expect(note).to_have_count(0)
+    panel = page.locator("#social-route")
+    expect(panel).to_contain_text("Metricool is a separate scheduling service")
+    link = panel.get_by_role("link", name="Open metricool.com")
+    expect(link).to_have_attribute("href", "https://metricool.com")
+    expect(link).to_have_attribute("rel", "noopener noreferrer")
+    page.goto(f"{srv.url}/#/sources")                          # the same count from the other page
+    nav = page.get_by_role("navigation", name="Account pages")
+    expect(nav.get_by_role("link", name=re.compile("Post my clips"))).to_contain_text(counted)
+    assert not page.js_errors
+
+
+def test_an_open_page_follows_the_route_from_connected_to_held_and_says_unknown_when_it_cannot_be_read(
+        server, make_page):
+    srv = server(seed=True, social_sender={"networks": ["instagram", "tiktok"]},
+                 social_confirmed={"tiktok": 3})
+    page = open_page(make_page, srv, "destinations")
+    nav, panel = page.get_by_role("navigation", name="Account pages"), page.locator("#social-route")
+    post = nav.get_by_role("link", name=re.compile("Post my clips"))
+    expect(post).to_contain_text("3 of 3 platforms connected")
+    expect(panel).to_contain_text("Connected: the local sender is running and verified")
+    back = "() => window.dispatchEvent(new Event('focus'))"          # the user comes back to this tab
+
+    more = {"sender": {"networks": ["instagram", "tiktok"]}, "confirmed": {"tiktok": 5}}
+    assert page.request.put(f"{srv.url}/api/_mock/social", data=more).ok
+    page.evaluate(back)
+    expect(panel).to_contain_text("tiktok: 5 confirmed")             # a new receipt alone is shown too
+
+    choice = panel.get_by_label("Through Metricool (preferred)")
+    choice.focus()                                                   # the user is here, a section open
+    panel.locator("details > summary").click()
+    choice.focus()
+    held = {"sender": {"networks": [], "owned": ["instagram", "tiktok"]}, "confirmed": {"tiktok": 4}}
+    assert page.request.put(f"{srv.url}/api/_mock/social", data=held).ok
+    page.evaluate(back)
+    expect(post).to_contain_text("1 of 3 platforms connected")       # badge, panel, receipts and cards agree
+    expect(choice).to_be_focused()                                   # and the user's place is kept
+    expect(panel.locator("details")).to_have_attribute("open", "")
+    expect(panel).to_contain_text("not reporting that it can post right now")
+    expect(panel).to_contain_text("not proof that the accounts are disconnected")
+    expect(panel).to_contain_text("tiktok: 4 confirmed")
+    expect(panel).not_to_contain_text("Connected: the local sender")
+    expect(page.locator("#dest-tiktok [data-via]")).to_contain_text("not counted as connected")
+
+    page.route("**/api/social/route", lambda route: route.abort())   # the route's state cannot be read
+    page.evaluate(back)
+    expect(post).to_contain_text("1 of 3 platforms connected, Metricool not known right now")
+    expect(panel).to_contain_text("could not be read right now. Nothing is assumed")
+    expect(panel.locator("h2")).to_be_focused()                      # no choice to stand on: the heading
+    expect(page.locator("#dest-tiktok [data-via]")).to_have_count(0)
+
+    page.unroute("**/api/social/route")                              # and it recovers by itself
+    fine = {"sender": {"networks": ["instagram", "tiktok"]}, "confirmed": {"tiktok": 4}}
+    assert page.request.put(f"{srv.url}/api/_mock/social", data=fine).ok
+    page.evaluate(back)
+    expect(post).to_contain_text("3 of 3 platforms connected")
+    expect(panel).to_contain_text("Connected: the local sender is running and verified")
+
+    page.goto(f"{srv.url}/#/sources")                                # the other page's badge follows as well
+    post = page.get_by_role("navigation", name="Account pages").get_by_role(
+        "link", name=re.compile("Post my clips"))
+    expect(post).to_contain_text("3 of 3 platforms connected")
+    assert page.request.put(f"{srv.url}/api/_mock/social", data=held).ok
+    page.evaluate(back)
+    expect(post).to_contain_text("1 of 3 platforms connected")
+    assert not page.js_errors
 
 
 def test_clean_up_now_says_what_it_deletes_first_and_reject_help_says_so(server, make_page):

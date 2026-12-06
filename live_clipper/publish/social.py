@@ -84,6 +84,14 @@ class Social:
         v = (hb.get("owns") or hb.get("networks")) if hb else None
         return {n for n in v if isinstance(n, str) and n in NETWORKS} if isinstance(v, list) else set()
 
+    @staticmethod
+    def _posting(hb: dict | None) -> set[str]:
+        """The networks the sender says it can post to now: its `networks` list and nothing else. `owns` is its
+        reservation (which networks the app must leave to it) and says nothing about now; a sender can own a network
+        it cannot post to at the moment. This is the sender's own check of itself, not a delivery."""
+        v = hb.get("networks") if hb else None
+        return {n for n in v if isinstance(n, str) and n in NETWORKS} if isinstance(v, list) else set()
+
     def _registered(self) -> set[str]:
         """The recorded networks. A record that cannot be read holds both networks (fail closed)."""
         try:
@@ -158,10 +166,10 @@ class Social:
     def _state(self) -> dict:
         pref, snap = self.preference(), self.read()
         hb, owned = snap[1], sorted(self.owned(snap))
-        alive = self._alive(hb) and bool(self._named(hb))      # verified, fresh, and saying which networks it posts
+        now = sorted(self._posting(hb)) if self._alive(hb) else []     # verified, fresh, and what it posts now
         if pref != "metricool":
             state = "skipped"
-        elif alive:
+        elif now:
             state = "connected"
         elif owned:
             state = "held"                             # its networks stay off until it reports again or the user skips
@@ -170,7 +178,10 @@ class Social:
         else:
             state = "not_connected"
         confirmed, unconfirmed = self.receipts(hb or {})
-        return {"preference": pref, "state": state, "networks": owned if alive else [], "owned": owned,
+        # networks: what the live sender says it posts now, the evidence of a working route. owned: every network
+        # it ever registered, which the app keeps off its direct route; one it does not post now stays owned and is
+        # not reported as posted through it.
+        return {"preference": pref, "state": state, "networks": now, "owned": owned,
                 "sender": snap[0],
                 "label": "Metricool (preferred for Instagram and TikTok)", "needs": NEEDS,
                 "confirmed": confirmed, "unconfirmed": unconfirmed}

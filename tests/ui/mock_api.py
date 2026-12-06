@@ -977,11 +977,22 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
     @app.get("/api/social/route")
     def get_social_route():
         pref, sender = store.get("social_route", "metricool"), store.get("social_sender")
-        owned = list((sender or {}).get("networks", [])) if pref == "metricool" and sender else []
-        state = "skipped" if pref != "metricool" else "connected" if owned else "waiting" if sender else "not_connected"
-        return {"preference": pref, "state": state, "networks": owned, "confirmed": store.get("social_confirmed", {}),
+        named = list((sender or {}).get("networks", [])) if pref == "metricool" and sender else []
+        owned = sorted(set(named) | set((sender or {}).get("owned", []))) if pref == "metricool" and sender else []
+        state = ("skipped" if pref != "metricool" else "connected" if named else "held" if owned
+                 else "waiting" if sender else "not_connected")
+        return {"preference": pref, "state": state, "networks": named, "owned": owned,
+                "confirmed": store.get("social_confirmed", {}),
                 "unconfirmed": {}, "label": "Metricool (preferred for Instagram and TikTok)",
                 "needs": ["A Metricool account with your brand and networks connected.", "The local sender program."]}
+
+    @app.put("/api/_mock/social")
+    def social_change(body: dict = Body(...)):
+        """What the sender reports changes behind the page: {"sender": {...} | null, "confirmed": {...}}."""
+        store["social_sender"] = body.get("sender")
+        store["social_confirmed"] = body.get("confirmed", store.get("social_confirmed", {}))
+        save()
+        return get_social_route()
 
     @app.put("/api/social/route")
     def put_social_route(body: dict = Body(...)):

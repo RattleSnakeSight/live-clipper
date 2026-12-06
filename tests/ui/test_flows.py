@@ -137,7 +137,7 @@ def test_a_clip_goes_by_streamer_category_and_number_and_search_finds_name_or_ti
     lib = page.locator("#clip-library")
     named = lib.locator('a[href="#/clips/6"]')
     expect(named).to_have_text(re.compile(r"^\S.* - Marvel Rivals #6$"))  # who, what the stream was, number
-    expect(lib.locator('a[href="#/clips/4"]')).to_have_text(re.compile(r"^[^-]+ #4$"))  # no category on recor
+    expect(lib.locator('a[href="#/clips/4"]')).to_have_text(re.compile(r"^[^-]+ #4$"))  # no category kept
     row = lib.locator("tbody tr").filter(has=page.locator('a[href="#/clips/6"]'))
     expect(row).to_contain_text("Chase ends in a harbour crash 6")     # the title viewers see is still shown
     search = lib.get_by_label("Name or title contains")

@@ -5,7 +5,7 @@ import { ApiError, del, get, list, post } from '../api.js';
 import { PLATFORMS } from '../labels.js';
 import { busy, choiceGroup, clear, confirmDialog, h, sentence, setError, textField, titleRow, toast } from '../ui.js';
 import { agentPanel } from '../agent.js';
-import { announceChanges, copyRow, focusCard, guidedField, intentSwitch, moreDetails, redraw, refreshOnReturn,
+import { announceChanges, copyRow, focusCard, guidedField, intentSwitch, moreDetails, redraw, refreshOnReturn, swapIfChanged,
   rememberRoute, rememberedRoute, savedNames, signInNote, stepList, swapPanel } from '../connect.js';
 
 const stateOf = (s) => ((s.live_status || {}).detail ? ['Needs attention', 'warn']
@@ -33,6 +33,8 @@ export async function render(main, params) {
     const rows = list(await get('/sources'), 'sources');
     clearTimeout(timer);
     if (rows.some((s) => s.pending && s.pending.state === 'waiting')) timer = setTimeout(() => load(false).catch(() => {}), 4000);
+    // the two badges above also count the posting side, which can change while the sources did not
+    swapIfChanged(intents, await intentSwitch('watch', { sources: rows }));
     const sig = JSON.stringify(rows);
     if (!force && sig === last) return;
     last = sig;
@@ -46,7 +48,6 @@ export async function render(main, params) {
     redraw(box, [mine.map((s) => card(s, load, shared, true)),
       mine.length && other.length ? h('h2', { class: 'group-label' }, 'Other platforms') : null,
       other.map((s) => card(s, load, shared, !mine.length))]);
-    clear(intents, await intentSwitch('watch', { sources: rows }));
     announceChanges(seen, rows.map((s) => [PLATFORMS[s.platform] || s.platform, stateOf(s)[0]]));
   }
   await load();

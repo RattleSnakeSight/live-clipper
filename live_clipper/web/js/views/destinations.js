@@ -6,7 +6,7 @@ import { ApiError, get, list, post, put } from '../api.js';
 import { busy, choiceGroup, clear, confirmDialog, h, selectField, setError, switchField, textField, titleRow, toast } from '../ui.js';
 import { agentPanel } from '../agent.js';
 import { announceChanges, copyRow, extLink, focusCard, guidedField, intentSwitch, moreDetails, nextAction, recoverList, redraw,
-  refreshOnReturn, rememberRoute, rememberedRoute, savedNames, signInNote, stepList, swapPanel } from '../connect.js';
+  refreshOnReturn, rememberRoute, rememberedRoute, savedNames, signInNote, stepList, swapIfChanged, swapPanel } from '../connect.js';
 
 const STATUS = {
   connected: ['Connected', 'pos'], disconnected: ['Not connected', 'neutral'], needs_reconnect: ['Sign in again', 'warn'],
@@ -105,12 +105,25 @@ export async function render(main, params) {
   // until the user skips the route (an offline, unverified or broken sender hands nothing back).
   const SOCIAL_STATE = {
     connected: 'Connected: the local sender is running and verified. The direct cards for its networks stay off.',
-    held: 'The sender is not reporting as running and verified right now (stopped, not verified, or its report cannot be read). Its networks stay assigned to it, and their direct cards stay off to keep one sender per network. Start the sender again, or skip Metricool below to post them directly.',
+    held: 'The sender is not reporting that it can post right now (stopped, not verified, naming no network, or its report cannot be read). That is what this computer knows; it is not proof that the accounts are disconnected at Metricool. Its networks stay assigned to it, and their direct cards stay off to keep one sender per network. Start the sender again, or skip Metricool below to post them directly.',
     waiting: 'A sender reported in but names no network it posts. Nothing is assumed: the direct cards below still work.',
     not_connected: 'Not connected. This is the preferred route, but no sender has reported in. You can skip it and use the direct cards below.',
     skipped: 'Skipped. Instagram and TikTok are posted directly (see their cards below), or not at all.' };
-  async function loadSocial() {
-    const s = await get('/social/route');
+  let socialShown = null;                         // what the panel shows, so a look redraws it only on a change
+  const socialSig = (s) => JSON.stringify(s && [s.preference, s.state, s.networks, s.owned, s.confirmed, s.unconfirmed]);
+  async function loadSocial() { drawSocial(await get('/social/route').catch(() => null)); }
+  function drawSocial(s) {
+    socialShown = socialSig(s);
+    // a redraw keeps the customer's place: the keyboard focus stays in the panel and an opened section stays open
+    const inside = socialBox.contains(document.activeElement);
+    const opened = !!socialBox.querySelector('details[open]');
+    if (!s) {                                     // the route could not be read: nothing about it is known or assumed
+      const title = h('h2', { id: 'sr-title', tabindex: '-1' }, 'Metricool (preferred for Instagram and TikTok)');
+      clear(socialBox, title,
+        h('p', { class: 'small', role: 'status' }, 'The state of this route could not be read right now. Nothing is assumed about it; this page looks again when you come back to it.'));
+      if (inside) title.focus({ preventScroll: true });
+      return;
+    }
     const group = choiceGroup({ legend: 'How Instagram and TikTok are posted', value: s.preference, options: [
       { value: 'metricool', label: 'Through Metricool (preferred)', hint: 'Needs a Metricool account and its local sender. Optional.' },
       { value: 'direct', label: 'Directly, or not at all (skip Metricool)', hint: 'Use your own Meta and TikTok developer apps on the cards below, or leave them off.' }] });
@@ -120,11 +133,15 @@ export async function render(main, params) {
     const done = Object.entries(s.confirmed || {}).map(([n, c]) => `${n}: ${c} confirmed`).join(', ');
     const open = Object.entries(s.unconfirmed || {}).map(([n, c]) => `${n}: ${c} not confirmed yet`).join(', ');
     clear(socialBox, h('h2', { id: 'sr-title' }, s.label),
+      h('p', {}, 'Metricool is a separate scheduling service. A small sender program on this computer hands it your clips, and Metricool posts them to Instagram and TikTok. Live Clipper never signs in to Metricool itself. YouTube is always posted directly from here. ',
+        extLink({ url: 'https://metricool.com', label: 'Open metricool.com' })),
       h('p', { class: 'small', role: 'status' }, SOCIAL_STATE[s.state] || ''),
-      s.state === 'connected' ? h('p', { class: 'small' }, `Networks it posts: ${s.networks.join(', ')}.`) : null,
+      s.state === 'connected' ? h('p', { class: 'small' }, `Networks it posts now: ${s.networks.join(', ')}. Connected means the sender reported in within the last 10 minutes. Whether a clip is posted still depends on the posting mode, your rules and the clip.`) : null,
       (done || open) ? h('p', { class: 'small' }, `Posts the sender has recorded: ${[done, open].filter(Boolean).join('; ')}. Only its own receipts count here, never direct or test posts.`) : null,
       group.el,
       moreDetails('What a clean install needs', [{ title: 'Bring', items: s.needs }]));
+    if (opened) socialBox.querySelectorAll('details').forEach((d) => { d.open = true; });
+    if (inside) (group.inputs.find((i) => i.checked) || group.inputs[0]).focus({ preventScroll: true });
   }
 
   async function loadMode() {
@@ -147,24 +164,39 @@ export async function render(main, params) {
   let last = '';
   // force: the customer did something, so draw again. Otherwise only when the answer changed, so nothing they
   // opened or focused is disturbed by a look that found nothing new.
+  // A card says which way its platform is posted when that is not the card itself: through the Metricool sender
+  // while it is running and verified, or assigned to a sender that is not reporting now (then nothing is assumed).
+  function routed(d, social) {
+    const el = card(d, load);
+    const now = social && social.state === 'connected' && (social.networks || []).includes(d.provider);
+    const kept = social && !now && (social.owned || []).includes(d.provider);
+    const text = now ? 'Posted through Metricool: its sender is running and verified now, so this platform counts as connected. That says the route works, not that any one clip will post.'
+      : kept ? 'Assigned to Metricool, whose sender is not reporting this platform now. It is not counted as connected until the sender reports it again, or you skip Metricool above.' : null;
+    if (text && el.firstElementChild) el.firstElementChild.after(h('p', { class: 'note info', dataset: { via: d.provider } }, text));
+    return el;
+  }
+
   async function load(force = true) {
-    const [rows, test] = await Promise.all([
+    const [rows, test, social] = await Promise.all([
       get('/destinations').then((d) => list(d, 'destinations')),
-      get('/publish/test-mode').catch(() => null)]);
-    const sig = JSON.stringify([rows, test]);
+      get('/publish/test-mode').catch(() => null),
+      get('/social/route').catch(() => null)]);
+    // the panel, the badges and the cards all draw from this one answer about the route
+    if (socialSig(social) !== socialShown) drawSocial(social);
+    const sig = JSON.stringify([rows, test, social && [social.state, social.networks, social.owned]]);
     if (!force && sig === last) return;
     last = sig;
     const real = rows.filter((d) => !d.test);
     const mine = real.filter((d) => chosen.includes(d.provider));
     const other = real.filter((d) => !chosen.includes(d.provider));
     redraw(list_, [testCard(rows.find((d) => d.test), test, load),
-      mine.length ? h('h2', { class: 'group-label' }, 'Picked during setup') : null, mine.map((d) => card(d, load)),
-      mine.length && other.length ? h('h2', { class: 'group-label' }, 'Other destinations') : null, other.map((d) => card(d, load))]);
-    clear(intents, await intentSwitch('post', { dests: rows }));
+      mine.length ? h('h2', { class: 'group-label' }, 'Picked during setup') : null, mine.map((d) => routed(d, social)),
+      mine.length && other.length ? h('h2', { class: 'group-label' }, 'Other destinations') : null, other.map((d) => routed(d, social))]);
+    swapIfChanged(intents, await intentSwitch('post', { dests: rows, social }));
     announceChanges(seen, real.map((d) => [d.label, `${statusOf(d)[0]}${d.status === 'connected' && d.account ? ` as ${d.account}` : ''}, posting ${d.enabled ? 'on' : 'off'}`]));
   }
   await Promise.all([loadMode().catch((e) => clear(modeBox, h('p', { class: 'error' }, e.message))),
-    loadSocial().catch((e) => clear(socialBox, h('p', { class: 'error' }, e.message))), load()]);
+    load()]);
   focusCard(params && params[0] ? `dest-${params[0]}` : null);
   return refreshOnReturn(list_, load);
 }

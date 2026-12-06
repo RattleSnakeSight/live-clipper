@@ -324,6 +324,11 @@ at the top of Destinations keeps four things apart:
 - *Connected*: only when the sender itself reports, every few minutes, that the provider showed your selected
   brand with your connected accounts. An old, future-dated or unverified report does not show Connected;
   networks already assigned to that sender stay assigned to it.
+- *The count beside "Post my clips"*: each platform counts once, whichever way it is connected right now:
+  its own account on its card, or the sender naming it as posted in a fresh, verified report. A network the
+  sender only keeps assigned, or posted to in the past, is not counted, and its card says so. When the
+  sender's state cannot be read, the count says the Metricool part is not known. Connected means the route
+  works; whether a clip is posted still depends on the posting mode, your rules and the clip.
 - *Who sends*: once the sender has reported the networks it posts, the direct Instagram and TikTok cards stay
   off, also when the sender is offline or not verified, its report is old or cannot be read, or the report is gone.
   The panel then says the sender is not reporting. A network never has two senders. Only choosing "Directly,

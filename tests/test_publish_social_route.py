@@ -375,3 +375,23 @@ def test_setup_needs_no_direct_instagram_or_tiktok_credentials_and_none_is_a_val
     q = qs["posting.destinations"]
     assert "none" in [o["value"] for o in q["options"]] and q["validation"].get("min_items") == 1
     assert "Metricool" in q["note"] and q["intent"] == "Post my clips"
+
+
+def test_what_the_sender_posts_now_is_its_networks_list_and_what_it_owns_is_only_a_reservation(app):
+    ctx, svc, c = app
+    ig = ig_ready(ctx, svc, c)
+    heartbeat(ctx)                                                      # it registers and posts both networks
+    assert route(c)["networks"] == ["instagram", "tiktok"]
+    heartbeat(ctx, networks=["instagram"], published={"tiktok": 20, "instagram": 20})   # owns both, posts one
+    r = route(c)
+    assert r["state"] == "connected" and r["networks"] == ["instagram"]
+    assert r["owned"] == ["instagram", "tiktok"]                        # the other stays off the direct route
+    assert r["confirmed"] == {"instagram": 20, "tiktok": 20}            # past posts are history, not coverage
+    heartbeat(ctx, networks=[])                                         # verified and fresh, but posting nothing
+    r = route(c)
+    assert r["state"] == "held" and r["networks"] == [] and r["owned"] == ["instagram", "tiktok"]
+    body = {"name": "metricool", "verified": True, "owns": ["instagram", "tiktok"], "at": time.time()}
+    (ctx.paths.state / "social-sender.json").write_text(json.dumps(body), encoding="utf-8")   # no networks list
+    r = route(c)
+    assert r["state"] == "held" and r["networks"] == []
+    assert "Metricool" in svc.pub.block_reason(ig)                      # the hold on the direct route is unchanged

@@ -90,9 +90,23 @@ export function signInNote(url) {
 // The two reasons to connect an account, shown on both pages so each connection is visible from the other.
 // known: rows the page already fetched ({sources} or {dests}).
 export async function intentSwitch(current, known = {}) {
-  const [sources, dests] = await Promise.all([
+  const [sources, dests, social] = await Promise.all([
     known.sources || get('/sources').then((d) => list(d, 'sources')).catch(() => null),
-    known.dests || get('/destinations').then((d) => list(d, 'destinations')).catch(() => null)]);
+    known.dests || get('/destinations').then((d) => list(d, 'destinations')).catch(() => null),
+    known.social !== undefined ? known.social : get('/social/route').catch(() => null)]);
+  // Posting is counted per platform, once, whichever way it is connected now: its own account on this page, or the
+  // Metricool sender naming it while running and verified. A network the sender only used to post is not counted.
+  const posting = () => {
+    if (!dests) return null;
+    const real = dests.filter((d) => !d.test);
+    const platforms = [...new Set(real.map((d) => d.provider))];
+    const via = new Set(social && social.state === 'connected' ? social.networks : []);
+    const n = platforms.filter((p) => via.has(p) || real.some((d) => d.provider === p && d.status === 'connected')).length;
+    // when the Metricool route cannot be read, its part is not known: that is said, never counted as absent
+    const unknown = social === null ? 'Metricool not known right now' : '';
+    return h('span', { class: `pill ${n ? 'pos' : 'neutral'}` },
+      n ? `${n} of ${platforms.length} platforms connected${unknown ? `, ${unknown}` : ''}` : unknown || 'Nothing connected yet');
+  };
   const count = (rows, ok) => {
     if (!rows) return null;
     const n = rows.filter(ok).length;
@@ -104,7 +118,7 @@ export async function intentSwitch(current, known = {}) {
     item('watch', '#/sources', 'Sources', 'Watch a stream', 'Twitch, Kick and YouTube Live. Works without an account; connecting one gives faster live detection and chat.',
       count(sources, (s) => s.connected)),
     item('post', '#/destinations', 'Destinations', 'Post my clips', 'YouTube Shorts, TikTok and Instagram Reels. Optional: without it, clips are kept as files.',
-      count(dests && dests.filter((d) => !d.test), (d) => d.status === 'connected')));
+      posting()));
 }
 
 // A route the customer picked is remembered in this browser, so coming back from a provider's site resumes there.
@@ -169,6 +183,12 @@ export function announceChanges(seen, now) {
 
 // Look again when the customer comes back to this tab (from a provider's site), unless something they typed or
 // chose is not saved yet. Picking a way to connect is not unsaved work.
+// Put a freshly built block in place only when it reads differently, so a look that found nothing new leaves the
+// links (and the keyboard focus on one of them) alone.
+export function swapIfChanged(box, fresh) {
+  if (box.textContent !== fresh.textContent) clear(box, fresh);
+}
+
 export function refreshOnReturn(root, load) {
   root.addEventListener('input', (e) => { if (!e.target.closest('.way')) e.target.dataset.dirty = '1'; });
   const onFocus = () => { if (root.isConnected && !root.querySelector('[data-dirty]')) load(false).catch(() => {}); };
