@@ -343,12 +343,16 @@ class Store:
     def clip(self, cid: int) -> dict | None:
         return self.q1(_CLIP_SELECT + " WHERE clip.id=?", cid)
 
-    def clips(self, channel_id: int | None = None, limit: int = 50, offset: int = 0) -> list[dict]:
-        if channel_id is None:
-            return self.q(_CLIP_SELECT + " ORDER BY clip.id DESC LIMIT ? OFFSET ?", limit, offset)
-        return self.q(
-            _CLIP_SELECT + " WHERE clip.channel_id=? ORDER BY clip.id DESC LIMIT ? OFFSET ?", channel_id, limit, offset
-        )
+    def clips(self, channel_id: int | None = None, limit: int = 50, offset: int = 0,
+              status: str | None = None) -> list[dict]:
+        """Newest first. Without `status`, clips whose files were removed (expired) are left out before the page is
+        cut, so a page and its length mean clips that can still be opened; `status` lists exactly that status."""
+        where, args = ["clip.status=?" if status else "clip.status<>'expired'"], [status] if status else []
+        if channel_id is not None:
+            where.append("clip.channel_id=?")
+            args.append(channel_id)
+        return self.q(_CLIP_SELECT + f" WHERE {' AND '.join(where)} ORDER BY clip.id DESC LIMIT ? OFFSET ?",
+                      *args, limit, offset)
 
     def mark(self, clip_id: int, key: str, ts: float | None = None) -> None:
         """Record a latency milestone (first write wins)."""

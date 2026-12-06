@@ -425,7 +425,10 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
                 "free_bytes": 400 * 1024**3 + freed,
                 "over_cap": False, "breakdown": {"clips": 30 * 1024**3 - freed, "trash": 1024**3,
                                                  "temporary": 2 * 1024**3, "other": 5 * 1024**3},
-                "protected_bytes": 4 * 1024**3, "retention_days": a["storage.retention_days"],
+                "protected_bytes": 4 * 1024**3, "kept_posted_bytes": 26 * 1024**3 - freed,
+                "automatic": {"every_s": 60, "checked_at": NOW, "last_removed_at": NOW - 3600 if freed else None,
+                              "next_due_at": NOW + 7200, "waiting": 3},
+                "retention_days": a["storage.retention_days"],
                 "clean_first": a["storage.clean_first"], "rules": a["storage.cleanup_rules"],
                 "health": {"state": "healthy", "reasons": []}, "next_cleanup": []}
 
@@ -456,7 +459,7 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
                  else "unposted" if i["reason"].startswith("never posted") else "other")
             cats[k]["items"] += 1
             cats[k]["bytes"] += i["bytes"]
-        return {**cats, "kept_bytes": 500 * 3 * mb}
+        return {**cats, "kept_bytes": 500 * 3 * mb, "kept_posted_bytes": 700 * mb}
 
     def cl_run(chosen: list[dict], left: list[dict], new: list[dict], plan_id=None) -> dict:
         results = list(left)
@@ -701,9 +704,26 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
     def clip(cid: int) -> dict:
         return db["clips"].get(cid) or nf("clip")
 
+    def usable(c: dict) -> dict:
+        if c["status"] == "expired":
+            raise HTTPException(409, "This clip's files were removed from this computer, so it cannot be rendered "
+                                     "or posted. The record of where it was posted is kept.")
+        return c
+
+    @app.put("/api/_mock/clips/{cid}/removed")
+    def clip_removed(cid: int, body: dict = Body(default={})):
+        """A cleanup removed this clip's files, marked the way maintenance.py marks it."""
+        c = clip(cid)
+        c["status"] = "expired"
+        c["trigger"]["media_removed"] = {"at": NOW, "why": body.get("why") or "posted more than 7 days ago",
+                                         "bytes": 5 * 1048576}
+        c["media"] = {"preview": None, "thumbnail": None, "final": {}}
+        return c
+
     @app.get("/api/clips")
-    def clips(channel_id: int | None = None, limit: int = 50, offset: int = 0):
+    def clips(channel_id: int | None = None, limit: int = 50, offset: int = 0, status: str | None = None):
         rows = sorted(db["clips"].values(), key=lambda c: -c["id"])
+        rows = [c for c in rows if (c["status"] == status if status else c["status"] != "expired")]
         if channel_id:
             rows = [c for c in rows if c["channel_id"] == channel_id]
         return rows[offset:offset + limit]
@@ -721,7 +741,7 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
 
     @app.post("/api/clips/{cid}/render")
     def render(cid: int, body: dict = Body(default={})):
-        c = clip(cid)
+        c = usable(clip(cid))
         if body.get("trim") is not None:
             a, b = body["trim"]
             if b - a < 2:
@@ -751,6 +771,8 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
         c = clip(cid)
         if not isinstance(body.get("approved"), bool):
             raise HTTPException(400, "approved must be true or false")
+        if body["approved"]:
+            usable(c)
         c["trigger"]["review"] = {"gameplay": {"state": "approved" if body["approved"] else "rejected"}}
         for s in c["trigger"]["selection"].values():
             s["decision"] = "qualified" if body["approved"] else "rejected"
@@ -760,7 +782,7 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
 
     @app.post("/api/clips/{cid}/publish")
     def publish(cid: int, body: dict = Body(default={})):
-        finals = list(clip(cid)["files"].get("final", {}))
+        finals = list(usable(clip(cid))["files"].get("final", {}))
         if not finals:
             raise HTTPException(409, "no ready final to publish")
         return {"published": finals}

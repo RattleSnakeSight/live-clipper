@@ -131,6 +131,7 @@ def test_reject_never_touches_a_folder_another_clip_shares_or_one_outside_the_st
 
 def test_cleanup_pressed_by_the_user_removes_posted_and_rejected_clips_at_once_and_keeps_the_rest(sb, tmp_path):
     r = Rig(sb, tmp_path)
+    r.w.ctx.settings.set("storage.cleanup_rules", ["clean_when_full"])   # no keep time
     posted = r.clip(mb=4)
     r.deliver(posted)
     r.w.drain(horizon=0)
@@ -249,6 +250,7 @@ def outside_claim(r, cid, network, pending, owner=None, at=None):
 
 def test_a_clip_the_outside_sender_may_still_post_is_not_cleaned_because_youtube_succeeded(sb, tmp_path):
     r = Rig(sb, tmp_path)
+    r.w.ctx.settings.set("storage.cleanup_rules", ["clean_when_full"])   # no keep time
     with_outside_sender(r)
     cid = r.clip()
     qualify(r, cid)
@@ -322,6 +324,7 @@ def test_a_delete_that_fails_part_way_reports_only_what_is_really_gone(sb, tmp_p
 
 def test_the_preview_says_which_kinds_of_clips_and_how_many_bytes_and_what_is_kept(sb, tmp_path):
     r = Rig(sb, tmp_path)
+    r.w.ctx.settings.set("storage.cleanup_rules", ["clean_when_full"])   # no keep time
     posted = r.clip(mb=4)
     r.deliver(posted)
     r.w.drain(horizon=0)

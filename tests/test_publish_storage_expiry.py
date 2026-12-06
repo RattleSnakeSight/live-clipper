@@ -4,6 +4,7 @@ when that rule is switched on, a clip that was never posted is deleted a day aft
 still needs it. The rows that show what was sent always stay.
 
 Real clip store, real publisher with the local sandbox as provider, real files; everything is synthetic."""
+import shutil
 import time
 
 from publish_util import no_keyring, sb  # noqa: F401
@@ -102,8 +103,10 @@ def test_a_failed_delivery_beside_a_real_post_does_not_make_the_clip_a_never_pos
     outside_claim(r, outside_only, "tiktok", pending=0, at=time.time() + 3600)
     assert abs(r.m.posted_at(str(outside_only)) - (time.time() + 3600)) < 5 and r.m.posted_at(str(both)) is not None
     at(r, UNPOSTED_KEEP_H * 3600 + 3600 + 60)                  # a day on: both were posted, both stay their week
-    button = r.m.cleanup(dry_run=True, manual=True)["summary"]     # Clean up now sees two posted clips as well
-    assert (button["posted"]["items"], button["unposted"]["items"]) == (2, 0)
+    button = r.m.cleanup(dry_run=True, manual=True)            # Clean up now sees two posted clips as well,
+    assert (button["summary"]["posted"]["items"], button["summary"]["unposted"]["items"]) == (0, 0)
+    assert button["actions"] == [] and sorted(button["held"], key=lambda h: int(h["clip_id"])) == [   # and keeps them
+        {"clip_id": str(c), "why": f"posted less than {KEEP_DAYS} days ago"} for c in sorted((both, outside_only))]
     assert r.m.cycle()["done"] == 0 and r.folder(outside_only).exists() and r.folder(both).exists()
     at(r, 3600 + KEEP_DAYS * DAY + 60)
     assert r.m.cycle()["done"] == 2 and not r.folder(outside_only).exists() and not r.folder(both).exists()
@@ -237,3 +240,114 @@ def test_the_preview_and_the_next_cleanup_list_only_what_would_really_go(sb, tmp
     assert [a["clip_id"] for a in r.m.report()["next_cleanup"]] == [str(going)]
     done = r.m.cleanup(dry_run=False, manual=True, plan_id=preview["plan_id"])
     assert done["done"] == 1 and not r.folder(going).exists() and r.folder(kept).exists()
+
+
+# ---- a clip whose files are gone says so, everywhere, and keeps its history
+
+def test_a_clip_deleted_by_the_rules_is_marked_and_leaves_the_lists_with_its_history_kept(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    cid, other = posted(r), posted(r)
+    at(r, KEEP_DAYS * DAY + 60)
+    r.db.execute("UPDATE publish_deliveries SET public_at=? WHERE clip_id=?", (time.time() + DAY, other))
+    assert r.m.cycle()["done"] == 1 and not r.folder(cid).exists() and r.folder(other).exists()
+    c = r.clips.clip(cid)
+    note = c["trigger"]["media_removed"]
+    assert c["status"] == "expired" and note["why"] == f"posted more than {KEEP_DAYS} days ago"
+    assert note["bytes"] > 0 and note["at"] == r.m.clock() and "missing" not in note
+    assert [x["id"] for x in r.clips.clips()] == [other]             # left out before the page is cut
+    assert [x["id"] for x in r.clips.clips(limit=1)] == [other]
+    assert [x["id"] for x in r.clips.clips(status="expired")] == [cid]
+    assert r.audit(cid) == {"clip": True, "deliveries": 1, "tracked": [("deleted",)]}
+    assert r.clips.clip(other)["status"] == "ready" and r.m.reconcile() == 0
+
+
+def test_a_clip_moved_to_the_trash_is_marked_too_because_the_app_cannot_play_it_from_there(sb, tmp_path):
+    r = Rig(sb, tmp_path)                                      # the defaults: a week in the trash first
+    r.w.ctx.settings.set("storage.retention_days", KEEP_DAYS)
+    cid = posted(r)
+    at(r, KEEP_DAYS * DAY + 60)
+    r.m.cycle()
+    c = r.clips.clip(cid)
+    assert c["status"] == "expired" and c["trigger"]["media_removed"]["why"].startswith("posted more than")
+    assert r.audit(cid)["deliveries"] == 1
+
+
+def test_removals_from_before_the_marker_are_brought_in_line_once(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    old, live = posted(r), posted(r)
+    shutil.rmtree(r.folder(old))                                # the way an earlier version left it:
+    r.db.execute("UPDATE maintenance_clip SET state='deleted' WHERE clip_id=?", (str(old),))   # files gone, row says
+    assert r.clips.clip(old)["status"] == "ready"               # so, and the clip still read as usable
+    assert r.m.reconcile() == 1
+    assert r.clips.clip(old)["status"] == "expired" and r.clips.clip(live)["status"] == "ready"
+    assert r.clips.clip(old)["trigger"]["media_removed"]["why"] == "a cleanup removed its files"
+    assert r.m.reconcile() == 0 and r.audit(old)["deliveries"] == 1 and r.folder(live).exists()
+
+
+def test_a_clip_with_a_kept_folder_is_never_marked_because_of_an_older_record(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    cid = posted(r)
+    r.db.execute("INSERT INTO maintenance_clip(clip_id, unit_path, created_at, state) VALUES(?,?,?,'deleted')",
+                 (str(cid), str(r.root / "clips" / "an-older-place"), 1.0))
+    assert r.m.reconcile() == 0
+    c = r.clips.clip(cid)
+    assert c["status"] == "ready" and "media_removed" not in c["trigger"] and r.folder(cid).exists()
+    assert [x["id"] for x in r.clips.clips()] == [cid]
+
+
+def test_a_folder_that_is_not_there_is_noted_as_missing_and_the_note_goes_when_it_is_back(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    tracked = posted(r)
+    cid, lost, fresh = r.clip(), r.clip(), r.clip()
+    r.db.execute("DELETE FROM maintenance_clip WHERE clip_id IN (?,?,?)", (str(cid), str(lost), str(fresh)))
+    shutil.rmtree(r.folder(fresh))                              # just made, its folder not written yet
+    assert r.m.reconcile() == 0 and r.clips.clip(fresh)["status"] == "ready"
+    r.clips.update("clips", fresh, created_at=time.time() + 2 * DAY)   # stays young in what follows
+    at(r, UNPOSTED_KEEP_H * 3600 + 60)
+    assert r.m.reconcile() == 0                                 # every folder is where it should be
+    home, other = r.m.media_dir, tmp_path / "another-drive"
+    r.m.media_dir = tmp_path / "unplugged"                      # the storage folder itself is away: say nothing
+    assert r.m.reconcile() == 0
+    (other / "clips").mkdir(parents=True)
+    shutil.rmtree(r.folder(lost))                               # one really did disappear
+    r.m.media_dir = other                                       # another media folder is active, with no clips
+    assert r.m.reconcile() == 2
+    for c in (r.clips.clip(cid), r.clips.clip(lost)):
+        assert c["status"] == "expired" and c["trigger"]["media_removed"]["missing"] is True
+        assert c["trigger"]["media_removed"]["why"] == "its files are not in the storage folder"
+    assert r.folder(cid).exists() and r.clips.clip(tracked)["status"] == "ready"    # nothing deleted, nothing else touched
+    r.m.media_dir = home
+    assert r.m.reconcile() == 1                                 # the folder is there again
+    c = r.clips.clip(cid)
+    assert c["status"] == "ready" and "media_removed" not in c["trigger"]
+    assert r.clips.clip(lost)["status"] == "expired" and r.m.reconcile() == 0
+
+
+def test_a_press_of_clean_up_runs_the_rules_now_and_never_cuts_the_keep_time_short(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    recent = posted(r)
+    pre = r.m.cleanup(dry_run=True, manual=True)
+    assert pre["actions"] == [] and pre["would_free_bytes"] == 0
+    assert pre["held"] == [{"clip_id": str(recent), "why": f"posted less than {KEEP_DAYS} days ago"}]
+    assert r.confirm()["done"] == 0 and r.folder(recent).exists() and r.clips.clip(recent)["status"] == "ready"
+    at(r, KEEP_DAYS * DAY + 60)
+    due = r.m.cleanup(dry_run=True, manual=True)
+    assert [(a["clip_id"], a["reason"]) for a in due["actions"]] == [
+        (str(recent), f"posted more than {KEEP_DAYS} days ago")] and due["held"] == []
+
+
+def test_the_storage_report_says_when_the_timer_looked_what_was_removed_last_and_what_is_due_next(sb, tmp_path):
+    r = rig(sb, tmp_path, "expire_unposted")
+    first = posted(r)
+    never = r.clip()
+    start = time.time()
+    rep = r.m.report()
+    a = rep["automatic"]
+    assert a["checked_at"] is None and a["last_removed_at"] is None and a["waiting"] == 2 and a["every_s"] == 60
+    assert abs(a["next_due_at"] - (start + UNPOSTED_KEEP_H * 3600)) < 60      # the never-posted clip goes first
+    assert rep["kept_posted_bytes"] > 0 and rep["protected_bytes"] > 0
+    at(r, UNPOSTED_KEEP_H * 3600 + 60)
+    assert r.m.cycle()["done"] == 1 and not r.folder(never).exists() and r.folder(first).exists()
+    a = r.m.report()["automatic"]
+    assert a["checked_at"] == r.m.clock() and a["last_removed_at"] == r.m.clock() and a["waiting"] == 1
+    assert abs(a["next_due_at"] - (start + KEEP_DAYS * DAY)) < 60

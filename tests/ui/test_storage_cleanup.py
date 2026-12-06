@@ -7,6 +7,7 @@ Between preview and confirmation the fixture can change a clip, add a hold, expi
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 from conftest import DONE, MockServer
@@ -134,3 +135,26 @@ def test_cancel_deletes_nothing(server, make_page):
     dialog.get_by_role("button", name="Cancel").click()
     expect(dialog).to_be_hidden()
     assert left(page, server) == before and [p.get("dry_run", True) for p in posted] == [True]
+
+
+def test_the_figures_say_what_is_kept_until_when_and_what_the_automatic_cleanup_did(server, make_page):
+    page = make_page()
+    page.goto(f"{server.url}/#/settings")
+    box = page.locator("#settings-storage")
+    figures = box.locator("dl").first
+    expect(figures).to_contain_text(re.compile(r"Posted clips, kept \d+ days after their last post"))
+    expect(figures).to_contain_text("Clips not posted, kept")
+    expect(figures).not_to_contain_text("Kept because not posted yet")
+    auto = box.locator("#cleanup-automatic")
+    expect(auto).to_contain_text("Automatic cleanup looks every minute. Last look:")
+    expect(auto).to_contain_text("Files last removed: never.")           # nothing was ever removed here
+    expect(auto).to_contain_text("3 clips are waiting for their time")
+    open_dialog(make_page, server)[1].get_by_role("button", name="Delete these files").click()
+    page.reload()                                                       # after a cleanup it names the time
+    expect(page.locator("#cleanup-automatic")).not_to_contain_text("Files last removed: never.")
+    preview = page.get_by_role("button", name="Preview cleanup")
+    preview.click()  # a preview with nothing in it says so
+    result = page.get_by_role("status", name="Cleanup result")
+    expect(result).to_contain_text("Kept:")
+    expect(result).to_contain_text("of posted clips")
+    assert not page.js_errors

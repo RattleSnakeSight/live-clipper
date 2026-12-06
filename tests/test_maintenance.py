@@ -13,6 +13,8 @@ from live_clipper.maintenance import GB, MB, PLAN_TTL_S, Action, Maintenance, Ma
 from live_clipper.store import Store as ClipStore
 
 DAY = 86400
+# no keep time for posted clips: a press of Clean up removes every fully posted clip at once
+NO_KEEP_TIME = {"storage.cleanup_rules": ["clean_when_full"]}
 NOW = 1_800_000_000.0
 
 
@@ -346,7 +348,7 @@ def test_publishings_own_table_decides_and_ignores_the_test_destination(tmp_path
 # ---- Clean up now runs exactly what the user confirmed in the preview
 
 def test_a_confirmation_runs_only_the_previewed_candidates(tmp_path):
-    e = Env(tmp_path, **{"storage.cap_gb": 50})
+    e = Env(tmp_path, **{"storage.cap_gb": 50, **NO_KEEP_TIME})
     a = e.clip(1, 2, posted_days_ago=1)
     pre = e.m.cleanup(dry_run=True, manual=True)
     assert [x["clip_id"] for x in pre["actions"]] == ["1"] and pre["plan_id"]
@@ -360,7 +362,7 @@ def test_a_confirmation_runs_only_the_previewed_candidates(tmp_path):
 
 
 def test_a_folder_or_file_replaced_after_the_preview_is_left_alone(tmp_path):
-    e = Env(tmp_path)
+    e = Env(tmp_path, **NO_KEEP_TIME)
     d = e.clip(1, 2, posted_days_ago=1)
     temp = _old(e.root / "tmp" / "hook_1.txt", b"old")
     pre = e.m.cleanup(dry_run=True, manual=True)
@@ -397,7 +399,7 @@ def test_a_confirmed_plan_that_frees_an_original_and_then_its_clip_runs_both(tmp
 
 
 def test_a_confirmed_item_that_gained_a_protection_is_kept_and_says_why(tmp_path):
-    e = Env(tmp_path)
+    e = Env(tmp_path, **NO_KEEP_TIME)
     a = e.clip(1, 2, posted_days_ago=1)
     b = e.clip(2, 2, posted_days_ago=1)
     pre = e.m.cleanup(dry_run=True, manual=True)
@@ -411,7 +413,7 @@ def test_a_confirmed_item_that_gained_a_protection_is_kept_and_says_why(tmp_path
 
 def test_the_execution_recheck_keeps_a_clip_held_after_the_fresh_plan(tmp_path, monkeypatch):
     """A hold that appears between the fresh plan and the removal itself still keeps the files."""
-    e = Env(tmp_path)
+    e = Env(tmp_path, **NO_KEEP_TIME)
     d = e.clip(1, 2, posted_days_ago=1)
     pre = e.m.cleanup(dry_run=True, manual=True)
     real_plan = Maintenance.plan
@@ -427,7 +429,7 @@ def test_the_execution_recheck_keeps_a_clip_held_after_the_fresh_plan(tmp_path, 
 
 
 def test_a_preview_is_confirmed_once_within_its_time_and_never_after_a_restart(tmp_path):
-    e = Env(tmp_path)
+    e = Env(tmp_path, **NO_KEEP_TIME)
     a = e.clip(1, 2, posted_days_ago=1)
     pid = e.m.cleanup(dry_run=True, manual=True)["plan_id"]
     assert e.m.cleanup(dry_run=False, manual=True, plan_id=pid)["done"] == 1 and not a.exists()
@@ -450,7 +452,7 @@ def test_a_preview_is_confirmed_once_within_its_time_and_never_after_a_restart(t
 
 
 def test_two_confirmations_at_once_run_the_plan_once(tmp_path):
-    e = Env(tmp_path)
+    e = Env(tmp_path, **NO_KEEP_TIME)
     for i in (1, 2, 3):
         e.clip(i, 1, posted_days_ago=1)
     pid = e.m.cleanup(dry_run=True, manual=True)["plan_id"]
@@ -475,6 +477,7 @@ def test_http_confirm_runs_the_preview_once_and_refuses_what_it_does_not_know(tm
     root = tmp_path / "s"
     ctx.settings.set("storage.dir", str(root))
     ctx.settings.set("storage.cap_gb", 50)
+    ctx.settings.set("storage.cleanup_rules", NO_KEEP_TIME["storage.cleanup_rules"])
     d = root / "clips" / "clip9"
     d.mkdir(parents=True)
     (d / "final_en.mp4").write_bytes(b"z" * MB)
@@ -572,7 +575,7 @@ def test_a_folder_another_kept_clip_shares_is_never_cleaned_by_any_pass(tmp_path
 
 @pytest.mark.parametrize("how", ["same folder", "file inside"])
 def test_a_clip_that_starts_sharing_after_the_preview_keeps_the_folder(tmp_path, how):
-    e = Env(tmp_path)
+    e = Env(tmp_path, **NO_KEEP_TIME)
     d = e.clip(1, 2, posted_days_ago=1, original_mb=1)
     other = e.clip(2, 2, posted_days_ago=1)
     pre = e.m.cleanup(dry_run=True, manual=True)
@@ -586,7 +589,7 @@ def test_a_clip_that_starts_sharing_after_the_preview_keeps_the_folder(tmp_path,
 
 def test_the_execution_recheck_keeps_a_folder_shared_after_the_fresh_plan(tmp_path, monkeypatch):
     """A clip that starts using the folder between the fresh plan and the removal itself still keeps it."""
-    e = Env(tmp_path)
+    e = Env(tmp_path, **NO_KEEP_TIME)
     d = e.clip(1, 2, posted_days_ago=1)
     pre = e.m.cleanup(dry_run=True, manual=True)
     real_plan = Maintenance.plan
@@ -693,7 +696,7 @@ def test_a_clip_being_rendered_is_never_listed_and_is_eligible_again_when_it_fin
 
 
 def test_a_render_that_starts_after_the_preview_keeps_the_confirmed_clips(tmp_path):
-    e = Env(tmp_path)
+    e = Env(tmp_path, **NO_KEEP_TIME)
     edit, monitor = engines(e)
     d = e.clip(11, 2, posted_days_ago=1, original_mb=1)
     rid, rejected = rejected_clip(e)

@@ -219,6 +219,7 @@ class Maintenance:
         self._plans_lock = threading.Lock()
         self._plans: dict[str, dict] = {}              # previews that may still be confirmed, in memory only
         self._used: dict[str, float] = {}              # confirmations already taken, to say so on a repeat
+        self.checked_at: float | None = None           # the timer's last pass (since this start)
 
     # --- config ---
     def config(self) -> dict:
@@ -512,11 +513,69 @@ class Maintenance:
         if self.ctx.db.execute("UPDATE maintenance_clip SET state='deleted' WHERE clip_id=?", (cid,)).rowcount == 0:
             self.ctx.db.execute("INSERT OR IGNORE INTO maintenance_clip(clip_id, unit_path, created_at, state) "
                                 "VALUES(?,?,?,'deleted')", (cid, str(p), self.clock()))
-        if cid.isdigit():
-            from .store import Store
-            Store(self.ctx.db).merge_json("clips", int(cid), "trigger", {"media_removed": {
-                "at": self.clock(), "why": why, "bytes": freed}})
+        self._expire(cid, why, freed)
         return {"removed": True, "freed_bytes": freed, "kept_because": ""}
+
+    def _expire(self, clip_id, why: str, freed: int = 0, missing: bool = False) -> None:
+        """This clip's files are gone from this computer: note when and why on its row and give it the status
+        `expired`, so no list, page or start-up pass treats it as a clip that can be played, rendered or posted.
+        Deliveries, receipts, claims and the moment ledger are other rows and are not touched. missing: nothing
+        here deleted them, the folder was simply not found; reconcile() takes the note back if it returns."""
+        cid = str(clip_id)
+        if not cid.isdigit():
+            return
+        from .store import Store
+        clips = Store(self.ctx.db)
+        c = clips.clip(int(cid))
+        if not c:
+            return
+        if not (c.get("trigger") or {}).get("media_removed"):
+            clips.merge_json("clips", int(cid), "trigger", {"media_removed": {
+                "at": self.clock(), "why": why, "bytes": freed,
+                **({"missing": True, "was": c["status"]} if missing else {})}})
+        if c["status"] in ("ready", "failed"):
+            clips.update("clips", int(cid), status="expired")
+
+    def reconcile(self) -> int:
+        """Bring the clip rows in line with the disk. Marks (see _expire) a clip whose files this app removed in a
+        pass from before the marker existed, and one whose folder is not in the storage folder; takes that second
+        mark back when the folder is there again (another media folder was active, a drive was away). A clip that
+        still has a kept folder on record is never marked, whatever older records say. Returns how many changed."""
+        root, now = self.config()["dir"], self.clock()
+        try:
+            removed = [r[0] for r in self.ctx.db.execute(
+                "SELECT DISTINCT c.id FROM monitor_clips c JOIN maintenance_clip m ON m.clip_id = CAST(c.id AS TEXT)"
+                " WHERE c.status IN ('ready','failed') AND m.state IN ('deleted','trash') AND NOT EXISTS (SELECT 1 "
+                "FROM maintenance_clip k WHERE k.clip_id = m.clip_id AND k.state='kept')")]
+            loose = [r[0] for r in self.ctx.db.execute(
+                "SELECT c.id FROM monitor_clips c WHERE c.status IN ('ready','failed') AND c.created_at < ? AND "
+                "NOT EXISTS (SELECT 1 FROM maintenance_clip m WHERE m.clip_id = CAST(c.id AS TEXT))",
+                (now - UNPOSTED_KEEP_H * 3600,))]
+            back = [(r[0], r[1]) for r in self.ctx.db.execute(
+                "SELECT c.id, json_extract(c.trigger, '$.media_removed.was') FROM monitor_clips c WHERE "
+                "c.status='expired' AND json_extract(c.trigger, '$.media_removed.missing')")]
+        except sqlite3.OperationalError:               # no clip table in this database
+            return 0
+        for cid in removed:
+            self._expire(cid, "a cleanup removed its files")
+        n = len(removed)
+        if not (root / "clips").is_dir():              # the storage folder itself is away: say nothing about its clips
+            return n
+        for cid in loose:
+            if not (root / "clips" / str(cid)).exists():
+                self._expire(cid, "its files are not in the storage folder", missing=True)
+                n += 1
+        if back:
+            from .store import Store
+            clips = Store(self.ctx.db)
+            for cid, was in back:
+                if (root / "clips" / str(cid)).is_dir():
+                    c = clips.clip(int(cid))
+                    trig = {k: v for k, v in (c["trigger"] or {}).items() if k != "media_removed"}
+                    clips.update("clips", int(cid), status=was if was in ("ready", "failed") else "ready",
+                                 trigger=trig)
+                    n += 1
+        return n
 
     def reject_clip(self, clip_id, *, rendering: bool = False) -> dict:
         """The user pressed Reject: what was only waiting is cancelled, then the clip's files are removed unless an
@@ -705,6 +764,12 @@ class Maintenance:
                         x.action == "delete_clip" and x.path == str(u["path"]) for x in acts):
                     continue
                 if self._removable(u["clip_id"]):
+                    if (u["posted_at"] is not None and "expire_posted" in cfg["rules"]
+                            and u["posted_at"] + cfg["retention_days"] * 86400 > now):
+                        # the keep time is the user's own setting: a press runs the rules now, it does not cut it
+                        held.append({"clip_id": u["clip_id"],
+                                     "why": f"posted less than {cfg['retention_days']:g} days ago"})
+                        continue
                     orig = str(u["original"][0]) if u["original"] else None
                     acts = [x for x in acts if not (x.action in ("trash_clip", "delete_original")
                                                     and x.path in (str(u["path"]), orig))]
@@ -833,6 +898,7 @@ class Maintenance:
                         note(a, "failed", "some files could not be deleted (they may be in use)", got)
                         continue
                     self.ctx.db.execute("UPDATE maintenance_clip SET state='deleted' WHERE trash_path=?", (str(p),))
+                    self._expire(a.clip_id, a.reason, got)
                 else:
                     if why := self._kept_reason(a):
                         note(a, "kept", why)  # protected now, whatever the plan said
@@ -854,6 +920,7 @@ class Maintenance:
                             continue
                         self.ctx.db.execute("UPDATE maintenance_clip SET state='deleted' WHERE clip_id=? AND unit_path=?",
                                             (a.clip_id, str(p)))
+                        self._expire(a.clip_id, a.reason, got)
                     elif a.action == "trash_clip":
                         trash_dir.mkdir(parents=True, exist_ok=True)
                         stamp, safe = int(now), SAFE_ID.sub("_", a.clip_id)[:64]
@@ -864,6 +931,7 @@ class Maintenance:
                             "UPDATE maintenance_clip SET state='trash', trash_path=?, trash_at=?, purge_after=? "
                             "WHERE clip_id=? AND unit_path=?",
                             (str(dest), now, now + cfg["trash_keep_h"] * 3600, a.clip_id, str(p)))
+                        self._expire(a.clip_id, a.reason)
                 done += 1
                 freed += got
                 note(a, "done", "", got)
@@ -882,7 +950,8 @@ class Maintenance:
                  else "unposted" if a.reason.startswith(UNPOSTED_REASON) else "other")
             cats[k][0] += 1
             cats[k][1] += a.bytes
-        return {**{k: {"items": n, "bytes": b} for k, (n, b) in cats.items()}, "kept_bytes": sc["protected_bytes"]}
+        return {**{k: {"items": n, "bytes": b} for k, (n, b) in cats.items()}, "kept_bytes": sc["protected_bytes"],
+                "kept_posted_bytes": max(0, sc["kept_bytes"] - sc["protected_bytes"])}
 
     def _report_run(self, out: dict, res: dict, left: list[dict], new: list[Action], sc: dict) -> dict:
         """The result of a deleting pass: the summary counts what was really removed and its measured bytes; `left`
@@ -976,7 +1045,28 @@ class Maintenance:
             return self._report_run(out, self.execute(acts), [], [], sc)
 
     def cycle(self) -> dict:
-        return self.cleanup(dry_run=False)
+        self.reconcile()
+        out = self.cleanup(dry_run=False)
+        self.checked_at = self.clock()
+        return out
+
+    def _automatic(self, sc: dict) -> dict:
+        """What the page says about the timer: when it last looked, when files were last removed (by the timer or
+        a press), and when the next clip's time is up under the ticked rules."""
+        cfg, now = sc["cfg"], self.clock()
+        due = [u["posted_at"] + cfg["retention_days"] * 86400 if u["posted_at"] is not None
+               else u["made"] + UNPOSTED_KEEP_H * 3600
+               for u in sc["units"] if not u.get("shared", True) and not u.get("busy", True)
+               and ("expire_posted" if u["posted_at"] is not None else "expire_unposted") in cfg["rules"]]
+        try:
+            last = self.ctx.db.execute("SELECT max(json_extract(trigger, '$.media_removed.at')) FROM monitor_clips "
+                                       "WHERE NOT COALESCE(json_extract(trigger, '$.media_removed.missing'), 0)"
+                                       ).fetchone()[0]
+        except sqlite3.OperationalError:
+            last = None
+        ahead = [d for d in due if d > now]
+        return {"every_s": CYCLE_S, "checked_at": self.checked_at, "last_removed_at": last,
+                "next_due_at": min(ahead, default=None), "waiting": len(ahead)}
 
     # --- backpressure ---
     def admit_clip(self, active_clips: int = 0) -> tuple[bool, str | None]:
@@ -1033,6 +1123,7 @@ class Maintenance:
             "breakdown": {"clips": sc["kept_bytes"], "trash": sc["trash_bytes"], "temporary": sc["temp_bytes"],
                           "other": other},
             "protected_bytes": sc["protected_bytes"],
+            "kept_posted_bytes": max(0, sc["kept_bytes"] - sc["protected_bytes"]), "automatic": self._automatic(sc),
             "retention_days": cfg["retention_days"], "clean_first": cfg["clean_first"],
             "rules": sorted(cfg["rules"]), "health": self.health(sc),
             "next_cleanup": [a.public(cfg["dir"]) for a in self.plan(sc)][:20],

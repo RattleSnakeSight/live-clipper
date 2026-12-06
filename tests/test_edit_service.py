@@ -226,3 +226,23 @@ def test_preset_schema_endpoint_describes_every_field(api):
     schema = c.get("/api/presets/schema").json()
     assert schema["$defs"]["Encode"]["properties"]["render_crf"]["description"]
     assert all(p.get("description") for d in schema["$defs"].values() for p in d["properties"].values())
+
+
+def test_a_clip_whose_files_were_removed_leaves_the_list_and_refuses_what_needs_them(api):
+    c, eng, _ = api
+    here, gone = make_clip(eng), make_clip(eng)                # the removed one is the newer of the two
+    eng.store.merge_json("clips", gone, "files", {"preview": "preview.mp4", "final": {"en": "final_en.mp4"}})
+    eng.store.merge_json("clips", gone, "trigger", {"media_removed": {
+        "at": 1.0, "why": "posted more than 7 days ago", "bytes": 5}})
+    eng.store.update("clips", gone, status="expired")
+    assert [x["id"] for x in c.get("/api/clips").json()] == [here]
+    assert [x["id"] for x in c.get("/api/clips?limit=1").json()] == [here]   # left out before the page is cut
+    assert [x["id"] for x in c.get("/api/clips?status=expired").json()] == [gone]
+    v = c.get(f"/api/clips/{gone}").json()                  # a link to it still opens, and says what happened
+    assert v["status"] == "expired" and v["media"] == {"preview": None, "thumbnail": None, "final": {}}
+    assert v["trigger"]["media_removed"]["why"] == "posted more than 7 days ago"
+    for path, body in ((f"/api/clips/{gone}/render", {"lang": "en"}), (f"/api/clips/{gone}/publish", {}),
+                       (f"/api/clips/{gone}/review", {"approved": True})):
+        r = c.post(path, json=body)                            # a page left open can still ask
+        assert r.status_code == 409 and "removed from this computer" in r.json()["detail"], path
+    assert eng.store.clip(gone)["status"] == "expired"

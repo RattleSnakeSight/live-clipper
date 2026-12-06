@@ -24,7 +24,7 @@ export async function render(main, params) {
   const names = Object.fromEntries(channels.map((c) => [c.id, channelName(c)]));
   const ch = selectField({ label: 'Channel', help: 'Show clips from one channel only.', value: '',
     options: [{ value: '', label: 'All channels' }, ...channels.map((c) => ({ value: c.id, label: channelName(c) }))] });
-  const st = selectField({ label: 'Status', help: 'Show clips in one state only.', value: '',
+  const st = selectField({ label: 'Status', help: 'Show clips in one state only. Clips whose files were removed from this computer are listed only under Files removed.', value: '',
     options: [{ value: '', label: 'Any status' }, ...Object.entries(CLIP_STATES).map(([v, [l]]) => ({ value: v, label: l }))] });
   const q = textField({ label: 'Title contains', type: 'search', help: 'Show clips whose title contains these words.' });
   const apply = h('button', { type: 'submit', class: 'btn', help: 'Apply the filters to the list below.' }, 'Filter');
@@ -69,6 +69,7 @@ export async function render(main, params) {
   async function loadLibrary() {
     const qs = new URLSearchParams({ limit: '200' });
     if (ch.input.value) qs.set('channel_id', ch.input.value);
+    if (st.input.value === 'expired') qs.set('status', 'expired');   // left out of every other list by the app
     let rows = list(await get(`/clips?${qs}`), 'clips');
     const words = q.input.value.trim().toLowerCase();
     if (st.input.value) rows = rows.filter((c) => clipStatus(c) === st.input.value);
@@ -288,6 +289,8 @@ async function renderClip(main, id) {
   });
   const decision = h('div');
   const rejected = () => clip.trigger?.review?.gameplay?.state === 'rejected';
+  // a cleanup removed the files: nothing here can be played, changed or posted any more, the history stays
+  const removed = () => clip.status === 'expired' || Boolean(clip.trigger?.media_removed);
   const reviewActions = h('div', { class: 'row', style: 'margin-top: 8px' }, review(true), review(false), postAnyway);
   function updateDecision() {
     const reasons = Object.entries(clip.trigger?.selection || {}).map(([lang, item]) =>
@@ -295,13 +298,17 @@ async function renderClip(main, id) {
     decision.replaceChildren(reasons.length ? h('ul', { class: 'small' }, reasons.map((r) => h('li', {}, r)))
       : h('p', { class: 'small muted' }, 'No posting decision yet.'));
     statusSlot.replaceChildren(pill(CLIP_STATES, clipStatus(clip)));
-    reviewActions.hidden = clip.status !== 'ready';
+    reviewActions.hidden = clip.status !== 'ready' || removed();
     postAnyway.hidden = rejected() || !Object.keys(clip.media?.final || {}).length;
-    if (clip.trigger?.media_removed) noVideo.textContent = 'The video files were removed from this computer.';
+    editor.hidden = removed();
+    if (removed()) {
+      const note = clip.trigger?.media_removed || {};
+      noVideo.textContent = `The video files were removed from this computer${note.at ? ` on ${fmtTime(note.at)}` : ''}${note.why ? ` (${note.why})` : ''}. It cannot be played, changed or posted any more. The record of where it was posted is kept below.`;
+    }
   }
 
   async function loadHistory() {
-    if (!finalUrl() || clip.rendering) {
+    if (!removed()) {                            // also while it is ready: a cleanup can remove it while this page is open
       const fresh = await get(`/clips/${enc}`);
       const finished = clip.rendering && !fresh.rendering && fresh.status === 'ready';
       Object.assign(clip, fresh);
@@ -311,7 +318,7 @@ async function renderClip(main, id) {
     const rows = list(await get(`/publish/deliveries?clip_id=${enc}`), 'deliveries');
     const used = new Set(rows.map((d) => d.destination_id));
     // posting needs the finished video in the clip's language
-    const allowed = !rejected() && clip.status === 'ready' && finalUrl() ? dests.filter((d) => !used.has(d.id) && (d.enabled || d.test) && d.status === 'connected') : [];
+    const allowed = !rejected() && !removed() && clip.status === 'ready' && finalUrl() ? dests.filter((d) => !used.has(d.id) && (d.enabled || d.test) && d.status === 'connected') : [];
     patch(history, [
       rows.length ? h('div', { class: 'table-wrap' }, h('table', {},
         // three columns fit beside the editor and on a phone: the time sits under the name, the result under the state
@@ -321,7 +328,7 @@ async function renderClip(main, id) {
           h('td', {}, pill(DELIVERY_STATES, d.status),
             d.url ? h('div', {}, h('a', { class: 'act', href: d.url, target: '_blank', rel: 'noopener noreferrer', help: 'Open the post on the site in a new tab.' }, 'Open post'))
               : d.last_error ? h('div', { class: 'error' }, d.last_error) : null),
-          h('td', {}, h('div', { class: 'row' }, deliveryActions(d, loadHistory, rejected()))))))))
+          h('td', {}, h('div', { class: 'row' }, deliveryActions(d, loadHistory, rejected() || removed()))))))))
         : h('p', { class: 'muted' }, 'Not posted anywhere yet.'),
       allowed.length ? h('div', { class: 'row', style: 'margin-top: 12px' }, h('span', { class: 'small muted' }, 'Also post to:'),
         allowed.map((d) => postNewButton(clip, d, loadHistory))) : null]);

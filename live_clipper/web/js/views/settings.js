@@ -4,7 +4,7 @@
 import { ApiError, api, get, post, put } from '../api.js';
 import { checkValue, effective, isVisible, questionField } from '../questions.js';
 import { startTour } from '../tour.js';
-import { busy, choiceGroup, clear, confirmDialog, fmtBytes, h, selectField, titleRow, toast } from '../ui.js';
+import { busy, choiceGroup, clear, confirmDialog, fmtBytes, fmtTime, h, selectField, titleRow, toast } from '../ui.js';
 import { agentOverview, agentPanel } from '../agent.js';
 import { mountWheel } from '../accent.js';
 import { THEMES, currentTheme, saveTheme } from '../theme.js';
@@ -135,6 +135,8 @@ async function storageBlock() {
   const facts = h('div', { style: 'display: contents' });
   const draw = (st) => {
     const pct = st.cap_bytes ? Math.min(100, Math.round((st.usage_bytes / st.cap_bytes) * 100)) : 0;
+    const rules = st.rules || [];
+    const auto = st.automatic;
     facts.replaceChildren(...[   // replaceChildren would print a missing part as the word "null"
       h('dl', { class: 'kv' },
         h('dt', {}, 'Active folder'), h('dd', {}, st.dir),
@@ -142,7 +144,17 @@ async function storageBlock() {
           ? [h('dt', {}, 'After restart'), h('dd', {}, st.configured_dir)] : null,
         h('dt', {}, 'Used'), h('dd', {}, `${fmtBytes(st.usage_bytes)} of ${fmtBytes(st.cap_bytes)} (${pct}%)`),
         h('dt', {}, 'Free on disk'), h('dd', {}, fmtBytes(st.free_bytes)),
-        h('dt', {}, 'Kept because not posted yet'), h('dd', {}, fmtBytes(st.protected_bytes))),
+        // what stays and until when, in the words of the rules that are ticked
+        h('dt', {}, rules.includes('expire_posted') ? `Posted clips, kept ${st.retention_days} days after their last post` : 'Posted clips, kept until you clean up'),
+        h('dd', {}, fmtBytes(st.kept_posted_bytes || 0)),
+        h('dt', {}, rules.includes('expire_unposted') ? 'Clips not posted, kept 24 hours' : 'Clips not posted, kept'),
+        h('dd', {}, fmtBytes(st.protected_bytes))),
+      auto ? h('p', { class: 'small muted', id: 'cleanup-automatic' },
+        `Automatic cleanup looks every ${auto.every_s === 60 ? 'minute' : `${auto.every_s} seconds`}. `
+        + `Last look: ${auto.checked_at ? fmtTime(auto.checked_at) : 'not yet since Live Clipper started'}. `
+        + `Files last removed: ${auto.last_removed_at ? fmtTime(auto.last_removed_at) : 'never'}. `
+        + (auto.next_due_at ? `Next: ${fmtTime(auto.next_due_at)} (${auto.waiting} clip${auto.waiting === 1 ? ' is' : 's are'} waiting for ${auto.waiting === 1 ? 'its' : 'their'} time).`
+          : 'Nothing is waiting for its time.')) : null,
       h('div', { class: 'progress', role: 'img', 'aria-label': `Storage cap ${pct}% used` },
         h('span', { style: `transform: scaleX(${pct / 100})` })),
       st.health && st.health.state !== 'healthy' ? h('p', { class: 'note' }, (st.health.reasons || []).join(' ') || 'Storage needs attention.') : null,
@@ -151,7 +163,7 @@ async function storageBlock() {
   const refresh = async () => { try { draw(await get('/storage')); } catch { /* keep the last figures */ } };
   draw(s);
   const preview = h('button', { type: 'button', class: 'btn small', help: 'Show which clips and how many bytes a cleanup would delete now, without deleting anything.' }, 'Preview cleanup');
-  const run = h('button', { type: 'button', class: 'btn small danger', help: 'Delete from this computer, now, every clip that is finished with: fully posted clips and clips you rejected, plus old trash and temporary files. Clips that are waiting, approved, being posted, shared or not decided are kept.' }, 'Clean up now');
+  const run = h('button', { type: 'button', class: 'btn small danger', help: 'Delete from this computer, now, what your cleanup rules are finished with: clips you rejected, posted clips past their keep time (every fully posted clip when no keep time is ticked), old trash and temporary files. Posted clips still inside their keep time and clips that are waiting, approved, being posted, shared or not decided are kept.' }, 'Clean up now');
   // what a cleanup removes, by category, and what stays: the same words in the preview, the confirmation and the result
   const lines = (r) => {
     const s = r.summary || {};
@@ -160,7 +172,7 @@ async function storageBlock() {
       part('rejected', `rejected clip${s.rejected && s.rejected.items === 1 ? '' : 's'}`),
       part('unposted', s.unposted && s.unposted.items === 1 ? 'clip that was never posted' : 'clips that were never posted'),
       part('other', `other item${s.other && s.other.items === 1 ? '' : 's'} (old trash, temporary files, clips past your keep time)`)].filter(Boolean);
-    return { parts, kept: `Kept: ${fmtBytes(s.kept_bytes || 0)} of clips that are waiting, approved, being posted, shared or not decided yet.` };
+    return { parts, kept: `Kept: ${fmtBytes(s.kept_posted_bytes || 0)} of posted clips, and ${fmtBytes(s.kept_bytes || 0)} of clips that are not posted, waiting, being posted, shared or not decided yet.` };
   };
   const items = (n) => `${n} item${n === 1 ? '' : 's'}`;
   // after a run: what was left of what you confirmed and why, what failed, and what was new and not touched
@@ -198,6 +210,7 @@ async function storageBlock() {
   const fail = (e) => clear(out, h('p', { class: 'error' }, e.message));
   preview.addEventListener('click', busy(preview, async () => {
     try { show(await post('/storage/cleanup', { dry_run: true })); } catch (e) { fail(e); }
+    await refresh();                                      // the timer may have removed something since the page opened
   }));
   run.addEventListener('click', busy(run, async () => {
     let plan;

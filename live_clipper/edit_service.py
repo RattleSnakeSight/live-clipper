@@ -442,6 +442,15 @@ class EditService:
             raise HTTPException(404, "clip not found")
         return c
 
+    def _usable(self, cid: int) -> dict:
+        """The clip, for an action that needs its files. A page left open can still offer the action after a
+        cleanup removed them."""
+        c = self._clip(cid)
+        if c["status"] == "expired" or (c.get("trigger") or {}).get("media_removed"):
+            raise HTTPException(409, "This clip's files were removed from this computer, so it cannot be "
+                                     "rendered or posted. The record of where it was posted is kept.")
+        return c
+
     def _router(self) -> APIRouter:
         r = APIRouter()
 
@@ -526,10 +535,13 @@ class EditService:
                 raise bad(e) from None
 
         @r.get("/api/clips")
-        def list_clips(channel_id: int | None = None, limit: int = 50, offset: int = 0):
+        def list_clips(channel_id: int | None = None, limit: int = 50, offset: int = 0,
+                       status: str | None = None):
+            """Newest first. Clips whose files were removed from this computer are left out unless asked for
+            with status=expired."""
             return [
                 self._view(c)
-                for c in self._e().store.clips(channel_id, max(1, min(limit, 500)), max(0, offset))
+                for c in self._e().store.clips(channel_id, max(1, min(limit, 500)), max(0, offset), status)
             ]
 
         @r.get("/api/clips/{cid}")
@@ -582,7 +594,7 @@ class EditService:
             from .postprocess import EditError, validate_edit
 
             e = self._e()
-            c = self._clip(cid)
+            c = self._usable(cid)
             body = dict(body or {})
             preset_id, overrides, lang = (
                 body.pop("preset_id", None),
@@ -667,6 +679,8 @@ class EditService:
             self._clip(cid)
             if not isinstance(body.get("approved"), bool):
                 raise HTTPException(400, "approved must be true or false")
+            if body["approved"]:
+                self._usable(cid)
             with e.review_lock:
                 approved = body["approved"]
                 ev = gameplay.review(e.store, cid, approved, str(body.get("note") or ""))
@@ -692,7 +706,7 @@ class EditService:
         def publish_clip(cid: int, body: dict = Body(default={})):
             """Hand ready finals to publishing whatever selection decided (the user's explicit choice)."""
             e = self._e()
-            c = self._clip(cid)
+            c = self._usable(cid)
             if e.store.channel(c["channel_id"]) is None:
                 raise HTTPException(
                     409, "The original channel is unknown; its posting permissions cannot be verified."

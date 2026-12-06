@@ -84,10 +84,18 @@ unposted clips, post or reject some, tick that cleanup, or raise the cap. The St
 cleaned next.
 
 You can also free space yourself. **Reject** on a clip deletes its video files at once. **Clean up now** in
-Settings deletes, at once and without the keep time, every fully posted clip and every rejected clip, and old
-trash and temporary files. **Preview cleanup** shows the same list with the bytes first: posted clips,
-rejected clips, clips that were never posted, other items, and what is kept. Kept: clips that are waiting,
-approved, being posted, shared by another clip, or not decided yet. A clip that a separate sender program (such
+Settings runs your cleanup rules at once: it deletes every rejected clip, every posted clip whose keep time is
+over, and old trash and temporary files. It never deletes a posted clip that is still inside the keep time you
+set. If "delete posted clips after the keep time" is not ticked, there is no keep time and it deletes every
+fully posted clip. **Preview cleanup** shows the same list with the bytes first: posted clips,
+rejected clips, clips that were never posted, other items, and what is kept. Kept: posted clips inside their
+keep time, and clips that are waiting, approved, being posted, shared by another clip, or not decided yet.
+Under the storage figures, Settings also says when the automatic cleanup last looked, when files were last
+removed and when the next clip's time is up.
+
+A clip whose files were removed stays on record with the state **Files removed**. It leaves the library and
+the dashboard; choose Files removed in the library's state filter to see it. Its page still shows where it
+was posted, and it can no longer be played, changed or posted. A clip that a separate sender program (such
 as the Metricool sender) may still post is kept until its retention period ends, and the preview names it with
 the reason. Nothing is posted or re-posted by cleaning up, and the record of what was sent stays.
 
