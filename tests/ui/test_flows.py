@@ -250,7 +250,8 @@ def test_settings_keeps_replay_tutorial_and_spaces_the_section_chooser_like_a_se
     expect(page.locator("#settings-help")).to_contain_text("Updating page in Help")
     gaps = page.evaluate("""() => {
         const box = (s) => document.querySelector(s).getBoundingClientRect();
-        const chooser = box('.field.jump'), look = box('#settings-appearance'), store = box('#settings-storage');
+        const chooser = box('.field.jump'), look = box('#settings-appearance');
+        const store = box('#settings-storage');
         return [Math.round(look.top - chooser.bottom), Math.round(store.top - look.bottom)];
     }""")
     assert gaps[0] == gaps[1] and gaps[0] > 0, gaps
