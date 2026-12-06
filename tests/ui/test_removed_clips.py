@@ -87,3 +87,37 @@ def test_a_clip_removed_while_its_page_is_open_refuses_a_press_then_loses_its_bu
     expect(page.locator(".title-row")).to_contain_text("Files removed")
     expect(page.locator("#clip-editor .stage")).to_contain_text(REFUSED)
     assert not page.js_errors
+
+
+def test_an_older_answer_that_arrives_late_cannot_bring_a_removed_clip_back(seeded_server, make_page):
+    page = make_page()
+    page.clock.install()
+    gets, held = [], []
+
+    def clip_get(route):
+        gets.append(route)
+        if len(gets) == 3:                                     # the first regular look: answered now, while
+            held.append((route, route.fetch()))  # the clip still has its files, delivered much later
+        else:
+            route.continue_()
+
+    page.route("**/api/clips/2", clip_get)
+    page.goto(seeded_server.url + "/#/clips/2")
+    history = page.locator("section").filter(has=page.get_by_role("heading", name="Where it was posted"))
+    expect(history.locator("tbody tr")).to_have_count(1)  # the page has loaded and looks again by itself
+    page.clock.run_for(8500)
+    for _ in range(50):                                         # that look's request is on its way
+        if held:
+            break
+        page.wait_for_timeout(100)
+    assert held
+    expect(page.get_by_role("button", name="Render again")).to_be_visible()
+    remove(page, seeded_server, 2)
+    page.clock.run_for(8500)                                    # the next look finds the files removed
+    expect(page.locator(".title-row")).to_contain_text("Files removed")
+    held[0][0].fulfill(response=held[0][1])                     # and only now the older answer comes in
+    page.wait_for_timeout(500)
+    expect(page.locator(".title-row")).to_contain_text("Files removed")
+    expect(page.get_by_role("button", name="Render again")).to_be_hidden()
+    expect(page.get_by_role("button", name="Post anyway")).to_be_hidden()
+    assert not page.js_errors

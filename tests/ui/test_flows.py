@@ -101,6 +101,34 @@ def test_reject_refreshes_the_decision_and_post_controls(seeded_server, make_pag
     assert not page.js_errors
 
 
+def test_an_older_answer_that_arrives_after_reject_does_not_undo_it(seeded_server, make_page):
+    page = make_page()
+    gets, held = [], []
+
+    def clip_get(route):
+        gets.append(route)
+        if len(gets) == 2:                                     # the page's own first refresh: answered now,
+            held.append((route, route.fetch()))  # as the clip is before the rejection, delivered later
+        else:
+            route.continue_()
+
+    page.route("**/api/clips/1", clip_get)
+    page.goto(seeded_server.url + "/#/clips/1")
+    page.evaluate("() => { window.loaded = 0; "
+                  "document.addEventListener('view:rendered', () => { loaded += 1; }); }")
+    decision = page.locator("section").filter(has=page.get_by_role("heading", name="Decision", exact=True))
+    decision.get_by_role("button", name="Reject", exact=True).press("Enter")
+    expect(decision.locator("li").first).to_contain_text("rejected")
+    expect(decision.get_by_role("button", name="Post anyway")).to_be_hidden()
+    assert held and page.evaluate("loaded") == 0
+    held[0][0].fulfill(response=held[0][1])                    # the answer from before the rejection arrives
+    page.wait_for_function("loaded > 0")
+    expect(decision.locator("li").first).to_contain_text("rejected")
+    expect(decision.get_by_role("button", name="Post anyway")).to_be_hidden()
+    expect(page.locator("#clip-editor [data-key^=post-]")).to_have_count(0)
+    assert not page.js_errors
+
+
 def test_clip_override_editor_renders_again(seeded_server, make_page):
     page = make_page()
     page.goto(seeded_server.url + "/#/clips/2")

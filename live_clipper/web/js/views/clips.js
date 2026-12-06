@@ -39,10 +39,14 @@ export async function render(main, params) {
     h('section', { id: 'clip-library', class: 'panel', 'aria-labelledby': 'lib-title' },
       h('h2', { id: 'lib-title' }, 'Library'), filters, results));
 
+  let queueTurn = 0;                              // as on the clip page: only the latest look is drawn
+  let libraryTurn = 0;
   async function loadQueue() {
+    const mine = ++queueTurn;
     const [held, clips] = await Promise.all([
       get('/publish/deliveries?status=held').then((d) => list(d, 'deliveries')).catch(() => []),
       get('/clips?limit=200').then((d) => list(d, 'clips')).catch(() => [])]);
+    if (mine !== queueTurn) return;
     const byId = Object.fromEntries(clips.map((c) => [c.id, c]));
     const entries = new Map();
     for (const d of held) {
@@ -70,7 +74,9 @@ export async function render(main, params) {
   async function loadLibrary() {
     const qs = new URLSearchParams({ limit: '200' });
     if (ch.input.value) qs.set('channel_id', ch.input.value);
+    const mine = ++libraryTurn;
     let rows = list(await get(`/clips?${qs}`), 'clips');
+    if (mine !== libraryTurn) return;
     const words = q.input.value.trim().toLowerCase();
     if (st.input.value) rows = rows.filter((c) => clipStatus(c) === st.input.value);
     if (words) rows = rows.filter((c) => clipTitle(c).toLowerCase().includes(words));
@@ -158,6 +164,10 @@ async function renderClip(main, id) {
   const chName = clip.channel_name || (current && channelName(current)) || '';
   const status = clipStatus(clip);
   const history = h('div');
+  // Every look at this clip's state takes a turn (an action looks again when its own answer is in), and an answer
+  // is applied only while its turn is still the latest. So one that was already on its way cannot undo what a
+  // later action or a later look found (a rejection, a removal).
+  let turn = 0;
   const video = h('video', { controls: true, preload: 'metadata', hidden: true, 'aria-label': `Preview of ${clipTitle(clip)}` });
   const noVideo = h('p', {}, 'The video is not ready yet. It appears here when rendering finishes.');
   // the finished video in the clip's language, if one exists; nothing is requested before it does
@@ -261,6 +271,7 @@ async function renderClip(main, id) {
     if (!Object.keys(body).length) { err.textContent = 'Nothing changed yet.'; return; }
     try {
       const r = await post(`/clips/${enc}/render`, body);
+      turn += 1;                                 // no new look follows here: an older answer must not undo "Rendering"
       toast(r.status === 'already_rendered' ? 'Already up to date.' : 'Rendering again. This takes a minute or two.');
       clip.rendering = r.status !== 'already_rendered';
       statusSlot.replaceChildren(pill(CLIP_STATES, clipStatus(clip)));
@@ -316,14 +327,17 @@ async function renderClip(main, id) {
   }
 
   async function loadHistory() {
+    const mine = ++turn;
     if (!removed()) {                            // also while it is ready: a cleanup can remove it while this page is open
       const fresh = await get(`/clips/${enc}`);
+      if (mine !== turn) return;
       const finished = clip.rendering && !fresh.rendering && fresh.status === 'ready';
       Object.assign(clip, fresh);
       showMedia(finished);
       updateDecision();
     }
     const rows = list(await get(`/publish/deliveries?clip_id=${enc}`), 'deliveries');
+    if (mine !== turn) return;
     const used = new Set(rows.map((d) => d.destination_id));
     // posting needs the finished video in the clip's language
     const allowed = !rejected() && !removed() && clip.status === 'ready' && finalUrl() ? dests.filter((d) => !used.has(d.id) && (d.enabled || d.test) && d.status === 'connected') : [];
