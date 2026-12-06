@@ -1,10 +1,12 @@
 """Speech recognition: faster-whisper wrapper, loaded once, thread-safe."""
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from pathlib import Path
 
+log = logging.getLogger(__name__)
 LANGS = ("en", "es")
 GTA_PROMPT = {
     "en": "GTA, Los Santos, LSPD, heist, Zentorno, Oppressor, wanted level, Maze Bank, Vinewood, Sandy Shores.",
@@ -57,6 +59,8 @@ class Transcriber:
         self.download_root = str(download_root)
         self.beam_size = beam_size
         self.device = self._resolve_device(device)
+        if self.device == "cpu" and compute_type == "float16":     # the precision that belongs to the graphics card
+            compute_type = None
         self.compute_type = compute_type or ("float16" if self.device == "cuda" else "int8")
         self._model = None
         self._lock = threading.Lock()
@@ -64,7 +68,9 @@ class Transcriber:
 
     @staticmethod
     def _resolve_device(device: str) -> str:
-        if device != "auto":
+        """"cuda" only when the engine finds a card it can use on this computer; otherwise the processor, also
+        for a saved "cuda" from another computer or from before the setting stopped offering it everywhere."""
+        if device not in ("auto", "cuda"):
             return device
         try:
             import ctranslate2
@@ -72,6 +78,9 @@ class Transcriber:
                 return "cuda"
         except Exception:
             pass
+        if device == "cuda":
+            log.warning("speech recognition is set to the graphics card, but none this engine can use was found; "
+                        "using the processor")
         return "cpu"
 
     def load(self):

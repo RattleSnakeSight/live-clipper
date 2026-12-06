@@ -40,9 +40,11 @@ The setup cannot be skipped: the other pages open once it is finished. To change
 
 **Speech recognition** (it writes the captions)
 
-- *Where should speech recognition run?* The processor, or an NVIDIA graphics card if one is found.
-- *How accurate should it be?* Bigger models hear better but need more memory and time. Default with an
-  NVIDIA card: large from 10 GB of video memory, medium from 6 GB, small below. Without one: small with
+- *Where should speech recognition run?* The processor, or the graphics card of this computer when it is one
+  the speech engine can use. Today that is an NVIDIA card; on other cards and on Macs the processor does the
+  work, and the setting then offers only the processor.
+- *How accurate should it be?* Bigger models hear better but need more memory and time. Default with a
+  supported card: large from 10 GB of video memory, medium from 6 GB, small below. Without one: small with
   16 GB of RAM and 8 cores or more, tiny under 6 GB of RAM, base otherwise.
 - *Which number precision?* A technical setting: float16 on a graphics card, int8 on a processor.
 - *How many streams may be recorded at the same time?* Default: half your processor cores or one per 4 GB of

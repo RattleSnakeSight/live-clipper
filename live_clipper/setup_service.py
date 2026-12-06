@@ -175,8 +175,13 @@ WEBHOOK_METHODS = ["webhook", "both"]
 
 def build_questions(hw: dict, default_dir: str) -> list[dict]:
     d = hardware_defaults(hw)
-    gpu_note = {"nvidia": f"Found an NVIDIA GPU ({hw['gpu']['name']}).", "apple": "Found Apple Silicon."}.get(
-        hw["gpu"]["kind"], "No supported GPU found, so the processor does the work.")
+    # The speech engine (CTranslate2) can use one kind of graphics card, found by _gpu as "nvidia". The setting
+    # offers the card this computer has, by its own name, and only when it is one the engine can use.
+    card = hw["gpu"]["name"] if hw["gpu"]["kind"] == "nvidia" else None
+    gpu_note = (f"Found a supported graphics card ({card})." if card else
+                "Found Apple Silicon. On a Mac the processor does the work: the speech engine cannot use its "
+                "graphics." if hw["gpu"]["kind"] == "apple" else
+                "No supported graphics card found, so the processor does the work.")
     webhook_on = {"id": "notify.method", "in": WEBHOOK_METHODS}
 
     def q(id, title, help, type, default=None, options=None, validation=None, show_if=None, intent="", note=""):
@@ -227,7 +232,7 @@ def build_questions(hw: dict, default_dir: str) -> list[dict]:
                 ("skip_trash", "Delete for good at once, instead of keeping deleted clips in the trash for a week"))),
         q("processing.asr_device", "Where should speech recognition run?", gpu_note, "select",
           d["processing.asr_device"],
-          _opts(("cpu", "Processor"), ("cuda", "NVIDIA GPU"))),
+          _opts(("cpu", "Processor"), *([("cuda", f"Graphics card ({card})")] if card else []))),
         q("processing.asr_model", "How accurate should speech recognition be?",
           "Bigger models hear better but need more memory and time.", "select", d["processing.asr_model"],
           _opts(("tiny", "Tiny (fastest)"), ("base", "Base"), ("small", "Small"), ("medium", "Medium"),

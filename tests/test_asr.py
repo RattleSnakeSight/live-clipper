@@ -88,3 +88,18 @@ def test_real_faster_whisper_transcribes_synthetic_speech(tmp_path):
     assert t["segments"][0]["words"] and t["timing"]["load_s"] is not None
     cues = subs.build_cues(t["segments"])
     assert cues and all(len(line) <= 32 for c in cues for line in c["text"].split("\n"))
+
+
+def test_a_saved_graphics_card_setting_falls_back_to_the_processor_when_no_usable_card_is_there(monkeypatch):
+    import ctranslate2
+
+    from live_clipper.captions.asr import Transcriber
+
+    monkeypatch.setattr(ctranslate2, "get_cuda_device_count", lambda: 0)
+    tr = Transcriber("base", "cuda", 2, compute_type="float16")
+    assert (tr.device, tr.compute_type) == ("cpu", "int8")       # and not the card's precision on a processor
+    assert Transcriber("base", "auto", 2).device == "cpu"
+    monkeypatch.setattr(ctranslate2, "get_cuda_device_count", lambda: 1)
+    tr = Transcriber("base", "cuda", 2, compute_type="float16")
+    assert (tr.device, tr.compute_type) == ("cuda", "float16")
+    assert Transcriber("base", "cpu", 2).device == "cpu"         # the processor when the user chose it

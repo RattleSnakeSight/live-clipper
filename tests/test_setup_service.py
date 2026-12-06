@@ -300,3 +300,20 @@ def test_storage_consumers_switch_together_after_restart(tmp_path):
             assert storage["dir"] == str(expected)
             assert monitor.engine.settings.data_dir == expected
             assert edit.engine.clips_dir.parent == expected
+
+
+def test_speech_recognition_offers_the_card_this_computer_has_only_when_the_engine_can_use_it():
+    def device(kind, name):
+        h = hw(kind)
+        h["gpu"]["name"] = name
+        q = next(q for q in build_questions(h, "/data") if q["id"] == "processing.asr_device")
+        return [(o["value"], o["label"]) for o in q["options"]], q["help"]
+
+    options, note = device("nvidia", "Example RTX 4070")
+    assert options == [("cpu", "Processor"), ("cuda", "Graphics card (Example RTX 4070)")]
+    assert note == "Found a supported graphics card (Example RTX 4070)."
+    for kind, name in (("none", None), ("apple", "Apple Silicon")):   # nothing the engine can use
+        options, note = device(kind, name)
+        assert options == [("cpu", "Processor")], kind
+        assert "the processor does the work" in note and "NVIDIA" not in note
+    assert device("none", None)[1] == "No supported graphics card found, so the processor does the work."
