@@ -88,10 +88,24 @@ UNPOSTED_KEEP_H = 24      # rule expire_unposted: how long a clip that was never
 UNPOSTED_REASON = "never posted, made more than"
 CYCLE_S = 60
 ORIGINAL_NAME = "source.ts"
-# every name this app writes into a clip's folder; a folder holding anything else is not treated as a clip's own
-OWN_FILES = ("source.ts", "preview.mp4", "audio.wav", "final_*.mp4", "transcript.json", "thumbnail.jpg",
-             "captions/*.srt", "captions/*.vtt", "captions/*.ass", ".edit/*", *TEMP_PATTERNS)
+# every name this app writes into a clip's folder, by place; a folder holding anything else is not treated as a
+# clip's own. Each pattern is for one path component, so none can reach into a folder of another name.
+OWN_TOP = ("source.ts", "preview.mp4", "audio.wav", "final_*.mp4", "transcript.json", "thumbnail.jpg",
+           *TEMP_PATTERNS)
+OWN_CAPTIONS = ("*.srt", "*.vtt", "*.ass")            # in captions/
+OWN_EDIT = ("COMMIT.json", "COMMIT.json.tmp", "*.in.srt")   # in .edit/, beside staged copies of the names above
 FOREIGN = "its folder holds a file that is not this clip's"   # such a folder is never removed as a whole
+UNREAD = "a part of its folder could not be read, so it is left alone"
+
+
+def own_name(rel: str, staged: bool = False) -> bool:
+    """Is this path, relative to a clip's folder, one the app writes there itself?"""
+    parts = rel.split("/")
+    if len(parts) == 1:
+        return any(fnmatch.fnmatch(parts[0], pat) for pat in OWN_TOP + (OWN_EDIT if staged else ()))
+    if len(parts) == 2 and parts[0] == "captions":
+        return any(fnmatch.fnmatch(parts[1], pat) for pat in OWN_CAPTIONS)
+    return parts[0] == ".edit" and not staged and own_name("/".join(parts[1:]), staged=True)
 TERMINAL = {"published", "failed", "cancelled", "canceled", "skipped"}
 SENT = ("published", "private", "draft")             # a delivery that reached the platform and is settled
 UNSENT = ("queued", "held", "paused", "blocked", "waiting_language")   # the provider was never asked
@@ -508,8 +522,8 @@ class Maintenance:
             return {"removed": False, "freed_bytes": 0, "kept_because": "it is being rendered now"}
         if self._shared_with(p, cid):
             return {"removed": False, "freed_bytes": 0, "kept_because": "the folder is shared with another clip"}
-        if name := self._foreign(cid, p):
-            return {"removed": False, "freed_bytes": 0, "kept_because": f"{FOREIGN}: {name}"}
+        if theirs := self._foreign(cid, p):
+            return {"removed": False, "freed_bytes": 0, "kept_because": theirs}
         before = _size(p) if p.exists() else 0
         self._rm(p)
         left = _size(p) if p.exists() else 0
@@ -567,9 +581,9 @@ class Maintenance:
         return bool(media) and all((folder / n).is_file() for n in media) and not self._foreign(cid, folder)
 
     def _foreign(self, clip_id, folder: Path) -> str:
-        """The first file in a clip's folder that this app did not put there ("" = none): a name that is neither
-        one the app writes into a clip folder (OWN_FILES) nor on the clip's record. A folder with such a file is
-        never deleted, trashed or purged as a whole; the file may be the user's own."""
+        """Why this clip's folder must not be removed as a whole ("" = it may): it holds a file this app did not
+        put there (a name that is neither one the app writes into a clip folder, see own_name, nor on the clip's
+        record), which may be the user's own, or a part of it could not be read, so nobody knows what is in it."""
         if is_link(folder) or not folder.is_dir():
             return ""
         known, cid = set(), str(clip_id)
@@ -578,12 +592,13 @@ class Maintenance:
             f = (Store(self.ctx.db).clip(int(cid)) or {}).get("files") or {}
             known = {n for n in (f.get("source"), f.get("preview"), f.get("audio"), *(f.get("final") or {}).values())
                      if isinstance(n, str)}
-        for dirpath, _, names in os.walk(folder):
+        unread: list = []
+        for dirpath, _, names in os.walk(folder, onerror=unread.append):
             for n in sorted(names):
                 rel = Path(dirpath, n).relative_to(folder).as_posix()
-                if rel not in known and not any(fnmatch.fnmatch(rel, pat) for pat in OWN_FILES):
-                    return rel
-        return ""
+                if rel not in known and not own_name(rel):
+                    return f"{FOREIGN}: {rel}"
+        return UNREAD if unread else ""
 
     def reconcile(self) -> int:
         """Bring the clip rows in line with the disk. Marks (see _expire) a clip whose files this app removed in a
@@ -757,9 +772,8 @@ class Maintenance:
             whole. Asked when its turn comes and before its bytes count as freed, and again at the removal."""
             key = ("folder", str(path))
             if key not in holds:
-                name = self._foreign(clip_id, Path(path))
-                holds[key] = f"{FOREIGN}: {name}" if name else ""
-                if name and clip_id is not None:
+                holds[key] = self._foreign(clip_id, Path(path))
+                if holds[key] and clip_id is not None:
                     held.append({"clip_id": clip_id, "why": holds[key]})
             return bool(holds[key])
 
@@ -931,8 +945,8 @@ class Maintenance:
         if a.reason.startswith("posted more than") and (      # a cross-post since the plan restarts the keep time
                 self.posted_at(a.clip_id) or 0) + self.config()["retention_days"] * 86400 > self.clock():
             return "it was posted again since this cleanup was planned"
-        if a.action != "delete_original" and (name := self._foreign(a.clip_id, p)):
-            return f"{FOREIGN}: {name}"                # put there since the plan, or before this check existed
+        if a.action != "delete_original" and (why := self._foreign(a.clip_id, p)):
+            return why                                 # put there since the plan, or before this check existed
         return ""
 
     def execute(self, acts: list[Action], expect: dict | None = None) -> dict:
@@ -971,8 +985,8 @@ class Maintenance:
                         log.warning("refusing to purge unexpected trash path %s", p.name)
                         note(a, "kept", "it is not an entry of the app's trash")
                         continue
-                    if name := self._foreign(a.clip_id, p):
-                        note(a, "kept", f"{FOREIGN}: {name}")
+                    if why := self._foreign(a.clip_id, p):
+                        note(a, "kept", why)
                         continue
                     before = _size(p)
                     self._rm(p)
@@ -1099,9 +1113,9 @@ class Maintenance:
                 a = fresh.get(tuple(i["key"]))
                 if a is None:
                     pub = i["public"]                  # say so when a file of someone's arrived since the preview
-                    name = self._foreign(pub.get("clip_id"), root / pub["path"]) if pub.get("clip_id") else ""
+                    why = self._foreign(pub.get("clip_id"), root / pub["path"]) if pub.get("clip_id") else ""
                     left.append({**pub, "outcome": "kept", "freed_bytes": 0,
-                                 "why": f"{FOREIGN}: {name}" if name else "it is no longer eligible"})
+                                 "why": why or "it is no longer eligible"})
                 else:
                     run.append(a)
             res = self.execute(run, expect={tuple(i["key"]): i["identity"] for i in entry["items"]})

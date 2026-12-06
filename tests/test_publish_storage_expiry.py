@@ -6,12 +6,14 @@ still needs it. The rows that show what was sent always stay.
 Real clip store, real publisher with the local sandbox as provider, real files; everything is synthetic."""
 import shutil
 import time
+from pathlib import Path
 
 import pytest
 from publish_util import no_keyring, sb  # noqa: F401
 from test_publish_storage_reject import Rig, outside_claim, qualify, with_outside_sender
 
-from live_clipper.maintenance import FOREIGN, UNPOSTED_KEEP_H
+from live_clipper import maintenance
+from live_clipper.maintenance import FOREIGN, UNPOSTED_KEEP_H, UNREAD, own_name
 
 DAY = 86400.0
 KEEP_DAYS = 7
@@ -592,8 +594,15 @@ def test_reject_and_the_trash_leave_such_a_folder_alone_too(sb, tmp_path):
     assert not r.folder(clean).exists() and (r.folder(mine) / DOC).exists()
     parked = list((r.root / "trash").iterdir())
     assert len(parked) == 1
-    (parked[0] / DOC).write_text("put into the trash folder by hand")
     at(r, (KEEP_DAYS + 30) * DAY)                              # long past the trash's own week
+    purge = [a for a in r.m.plan() if a.action == "purge_trash"]
+    assert len(purge) == 1                                     # planned while that trash folder was clean
+    (parked[0] / DOC).write_text("put into the trash folder by hand")
+    res = r.m.execute(purge)                                   # the removal itself looks again
+    assert res["done"] == 0 and [x["why"] for x in res["results"]] == [THEIRS["why"]]
+    pre = r.m.cleanup(dry_run=True, manual=False)              # and no later plan lists it; it says why
+    assert not [a for a in pre["actions"] if a["action"] == "purge_trash"]
+    assert {"clip_id": str(clean), **THEIRS} in pre["held"]
     assert r.m.cycle()["done"] == 0 and (parked[0] / DOC).exists()
     (parked[0] / DOC).unlink()
     assert r.m.cycle()["done"] == 1 and not parked[0].exists()
@@ -604,9 +613,11 @@ def test_the_apps_own_files_never_count_as_someone_elses(sb, tmp_path):
     cid = posted(r)
     d = r.folder(cid)
     for name in ("audio.wav", "transcript.json", "thumbnail.jpg", "final_es.mp4", "captions/en.srt",
-                 "captions/en.vtt", "captions/es.ass", ".edit/COMMIT.json", ".edit/final_en.mp4",
-                 "final_en.123.456.part.mp4", "hook_en.txt", "audio_pre.wav", "audio_tail.wav"):
-        (d / name).parent.mkdir(exist_ok=True)
+                 "captions/en.vtt", "captions/es.ass", "final_en.123.456.part.mp4", "hook_en.txt", "audio_pre.wav",
+                 "audio_tail.wav", ".edit/COMMIT.json", ".edit/COMMIT.json.tmp", ".edit/en.in.srt",
+                 ".edit/final_en.mp4", ".edit/preview.mp4", ".edit/captions/en.ass", ".edit/captions/en.srt"):
+        assert own_name(name), name                            # an edit in progress stages copies in .edit
+        (d / name).parent.mkdir(parents=True, exist_ok=True)
         (d / name).write_bytes(b"x")
     assert r.m._foreign(cid, d) == ""
     at(r, KEEP_DAYS * DAY + 60)
@@ -623,3 +634,46 @@ def test_a_file_that_arrives_between_the_plan_and_the_removal_itself_stops_it_to
     res = r.m.execute(acts)
     assert res["done"] == 0 and [(x["outcome"], x["why"]) for x in res["results"]] == [("kept", THEIRS["why"])]
     assert (r.folder(cid) / DOC).exists() and r.clips.clip(cid)["status"] == "ready"
+
+
+NESTED = ["final_family/holiday.mp4", "captions/backup/family.srt", "captions/notes.txt", ".edit/notes/mine.txt",
+          ".edit/.edit/final_en.mp4", "sub/source.ts"]
+
+
+@pytest.mark.parametrize("name", NESTED)
+def test_a_file_in_a_folder_of_its_own_is_someone_elses_whatever_its_name_looks_like(sb, tmp_path, name):
+    assert not own_name(name)
+    r = rig(sb, tmp_path)
+    before, after = posted(r), posted(r)
+    at(r, KEEP_DAYS * DAY + 60)
+    (r.folder(before) / name).parent.mkdir(parents=True)
+    (r.folder(before) / name).write_text("a family video, kept here by hand")      # there before any plan
+    pre = r.m.cleanup(dry_run=True, manual=False)
+    assert [a["clip_id"] for a in pre["actions"]] == [str(after)]
+    assert pre["held"] == [{"clip_id": str(before), "why": f"{FOREIGN}: {name}"}]
+    acts = r.m.plan()
+    (r.folder(after) / name).parent.mkdir(parents=True)
+    (r.folder(after) / name).write_text("saved after the pass planned")            # and one that arrives after it
+    res = r.m.execute(acts)
+    assert res["done"] == 0 and [(x["outcome"], x["why"]) for x in res["results"]] == [("kept", f"{FOREIGN}: {name}")]
+    assert r.m.cleanup(dry_run=True, manual=True)["actions"] == [] and r.m.cycle()["done"] == 0
+    assert (r.folder(before) / name).exists() and (r.folder(after) / name).exists()
+
+
+def test_a_folder_that_cannot_be_read_completely_is_left_alone(sb, tmp_path, monkeypatch):
+    r = rig(sb, tmp_path)
+    cid = posted(r)
+    at(r, KEEP_DAYS * DAY + 60)
+    real = maintenance.os.walk
+
+    def walk(top, onerror=None, **kw):                         # one subfolder of it refuses to be listed
+        if onerror is not None and Path(top) == r.folder(cid):
+            onerror(PermissionError(13, "Access is denied", str(Path(top) / "locked")))
+        return real(top, onerror=onerror, **kw)
+
+    monkeypatch.setattr(maintenance.os, "walk", walk)
+    pre = r.m.cleanup(dry_run=True, manual=True)
+    assert pre["actions"] == [] and pre["held"] == [{"clip_id": str(cid), "why": UNREAD}]
+    assert r.m.cycle()["done"] == 0 and r.folder(cid).exists()
+    monkeypatch.setattr(maintenance.os, "walk", real)
+    assert r.m.cycle()["done"] == 1

@@ -143,6 +143,7 @@ def test_the_figures_say_what_is_kept_until_when_and_what_the_automatic_cleanup_
     box = page.locator("#settings-storage")
     figures = box.locator("dl").first
     expect(figures).to_contain_text(re.compile(r"Posted clips, kept \d+ days after their last post"))
+    expect(figures).to_contain_text("(may be deleted sooner if the disk limit is reached)")   # both ticked
     expect(figures).to_contain_text("Clips not posted, kept")
     expect(figures).not_to_contain_text("Kept because not posted yet")
     auto = box.locator("#cleanup-automatic")
@@ -157,6 +158,15 @@ def test_the_figures_say_what_is_kept_until_when_and_what_the_automatic_cleanup_
     result = page.get_by_role("status", name="Cleanup result")
     expect(result).to_contain_text("Kept:")
     expect(result).to_contain_text("of posted clips")
+    posted = "Posted clips, kept "
+    for rules, says in ((["clean_when_full"], posted + "until you clean up or the disk limit is reached"),
+                        (["expire_posted"], re.compile(posted + r"\d+ days after their last post$")),
+                        ([], re.compile(posted + "until you clean up$"))):
+        saved = page.request.put(f"{server.url}/api/setup/answers",
+                                 data={"answers": {"storage.cleanup_rules": rules}})
+        assert saved.ok
+        page.reload()
+        expect(page.locator("#settings-storage dl").first.locator("dt").nth(3)).to_have_text(says)
     assert not page.js_errors
 
 

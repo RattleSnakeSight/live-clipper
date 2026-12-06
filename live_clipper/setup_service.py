@@ -222,7 +222,7 @@ def build_questions(hw: dict, default_dir: str) -> list[dict]:
           "Temporary files are always cleaned. Clips waiting to be posted are always kept.", "multiselect",
           ["expire_posted", "clean_when_full"],
           _opts(("expire_posted", "Delete posted clips after the retention period"),
-                ("clean_when_full", "Delete oldest posted clips when the disk cap is reached"),
+                ("clean_when_full", "Delete oldest posted clips when the disk cap is reached, even inside the retention period"),
                 ("expire_unposted", "Delete clips that were never posted, 24 hours after they were made"),
                 ("skip_trash", "Delete for good at once, instead of keeping deleted clips in the trash for a week"))),
         q("processing.asr_device", "Where should speech recognition run?", gpu_note, "select",

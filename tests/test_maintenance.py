@@ -744,3 +744,16 @@ def test_an_engine_that_cannot_be_asked_keeps_every_clip(tmp_path):
     engine = types.SimpleNamespace(clip_tasks={11: Task()})
     e.ctx.services.append(types.SimpleNamespace(name="edit", engine=engine))
     assert e.m.plan(manual=True) == [] and confirm(e.m)["done"] == 0 and d.exists() and temp.exists()
+
+
+def test_the_keep_time_holds_at_the_disk_limit_unless_the_disk_limit_rule_is_ticked_too(tmp_path):
+    for n, (rules, planned) in enumerate((
+            (["expire_posted", "skip_trash"], []),              # over the limit, but the clip keeps its week
+            (["expire_posted", "skip_trash", "clean_when_full"],
+             [("delete_clip", "1", "disk cap reached")]))):
+        (tmp_path / str(n)).mkdir()
+        e = Env(tmp_path / str(n), **{"storage.cap_gb": 0.01, "storage.retention_days": 7,
+                                       "storage.cleanup_rules": rules})
+        d = e.clip(1, 40, posted_days_ago=1)
+        assert [(a.action, a.clip_id, a.reason) for a in e.m.plan()] == planned
+        assert e.m.cycle()["done"] == len(planned) and d.exists() is not bool(planned)

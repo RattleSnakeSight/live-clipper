@@ -141,6 +141,7 @@ async function storageBlock() {
   const draw = (st) => {
     const pct = st.cap_bytes ? Math.min(100, Math.round((st.usage_bytes / st.cap_bytes) * 100)) : 0;
     const rules = st.rules || [];
+    const atLimit = rules.includes('clean_when_full');
     const auto = st.automatic;
     facts.replaceChildren(...[   // replaceChildren would print a missing part as the word "null"
       h('dl', { class: 'kv' },
@@ -150,7 +151,10 @@ async function storageBlock() {
         h('dt', {}, 'Used'), h('dd', {}, `${fmtBytes(st.usage_bytes)} of ${fmtBytes(st.cap_bytes)} (${pct}%)`),
         h('dt', {}, 'Free on disk'), h('dd', {}, fmtBytes(st.free_bytes)),
         // what stays and until when, in the words of the rules that are ticked
-        h('dt', {}, rules.includes('expire_posted') ? `Posted clips, kept ${st.retention_days} days after their last post` : 'Posted clips, kept until you clean up'),
+        // with the disk-limit rule ticked, neither the keep time nor "until you clean up" is a promise: say so
+        h('dt', {}, rules.includes('expire_posted')
+          ? `Posted clips, kept ${st.retention_days} days after their last post${atLimit ? ' (may be deleted sooner if the disk limit is reached)' : ''}`
+          : `Posted clips, kept until you clean up${atLimit ? ' or the disk limit is reached' : ''}`),
         h('dd', {}, fmtBytes(st.kept_posted_bytes || 0)),
         h('dt', {}, rules.includes('expire_unposted') ? 'Clips not posted, kept 24 hours' : 'Clips not posted, kept'),
         h('dd', {}, fmtBytes(st.protected_bytes))),
