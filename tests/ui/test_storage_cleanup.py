@@ -142,9 +142,9 @@ def test_the_figures_say_what_is_kept_until_when_and_what_the_automatic_cleanup_
     page.goto(f"{server.url}/#/settings")
     box = page.locator("#settings-storage")
     figures = box.locator("dl").first
-    expect(figures).to_contain_text(re.compile(r"Posted clips, kept \d+ days after their last post"))
+    expect(figures).to_contain_text(re.compile(r"Kept \d+ days after their last post"))
     expect(figures).to_contain_text("(may be deleted sooner if the disk limit is reached)")   # both ticked
-    expect(figures).to_contain_text("Clips not posted, kept")
+    expect(figures).to_contain_text("Clips not posted")
     expect(figures).not_to_contain_text("Kept because not posted yet")
     auto = box.locator("#cleanup-automatic")
     expect(auto).to_contain_text("Automatic cleanup looks every minute. Last look:")
@@ -158,17 +158,61 @@ def test_the_figures_say_what_is_kept_until_when_and_what_the_automatic_cleanup_
     result = page.get_by_role("status", name="Cleanup result")
     expect(result).to_contain_text("Kept:")
     expect(result).to_contain_text("of posted clips")
-    posted = "Posted clips, kept "
-    for rules, says in ((["clean_when_full"], posted + "until you clean up or the disk limit is reached"),
-                        (["expire_posted"], re.compile(posted + r"\d+ days after their last post$")),
-                        ([], re.compile(posted + "until you clean up$"))):
+    for rules, says in ((["clean_when_full"], "Kept until you clean up or the disk limit is reached"),
+                        (["expire_posted"], re.compile(r"^Kept \d+ days after their last post$")),
+                        ([], re.compile("^Kept until you clean up$"))):
         saved = page.request.put(f"{server.url}/api/setup/answers",
                                  data={"answers": {"storage.cleanup_rules": rules}})
         assert saved.ok
         page.reload()
-        expect(page.locator("#settings-storage dl").first.locator("dt").nth(3)).to_have_text(says)
+        figures = page.locator("#settings-storage dl").first
+        expect(figures.locator("dt").nth(3)).to_have_text("Posted clips")
+        expect(figures.locator("dd").nth(3).locator(".rule")).to_have_text(says)
     assert not page.js_errors
 
+
+
+RULES = {"expire_posted": "Delete posted clips after the retention period",
+         "clean_when_full": "Delete oldest posted clips when the disk cap is reached",
+         "expire_unposted": "Delete clips that were never posted"}
+
+
+@pytest.mark.parametrize("width", [1280, 768, 390, 320])
+def test_the_storage_figures_stay_readable_rows_after_saving_a_rule(server, make_page, width):
+    """With every rule ticked the policy wording is long; a label column sized to it squeezed the values into
+    a column a few pixels wide after Save. Labels stay short, values keep their room, nothing overflows."""
+    page = make_page(width=width)
+    page.goto(f"{server.url}/#/settings")
+    box = page.locator("#settings-storage")
+    figures = box.locator("dl").first
+
+    def readable():
+        sizes = figures.evaluate(
+            "dl => [...dl.querySelectorAll('dd')].map((d) => d.getBoundingClientRect().width)")
+        assert min(sizes) >= 120, sizes                       # a value is a row, never a sliver
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "page overflows"
+
+    for ticked in (set(RULES), {"expire_posted"}, set(RULES)):    # repeated saves, both ways
+        for rule, label in RULES.items():
+            check = box.get_by_label(re.compile(label))
+            if check.is_checked() != (rule in ticked):
+                check.click()
+        box.get_by_role("button", name="Save").click()
+        expect(box.get_by_role("status").filter(has_text="Saved")).to_be_visible()
+        expect(figures.locator("dt").nth(3)).to_have_text("Posted clips")
+        readable()
+    folder = box.get_by_label("Where should clips and recordings be stored?")
+    folder.fill("/data/" + "/".join(f"a-rather-long-folder-name-{n}" for n in range(4)))
+    box.get_by_role("button", name="Save").click()
+    expect(box.get_by_role("status").filter(has_text="Restart Live Clipper")).to_be_visible()
+    expect(figures.locator("dt").nth(1)).to_have_text("After restart")
+    readable()
+    page.reload()                                             # and after a refresh
+    expect(figures).to_contain_text("may be deleted sooner if the disk limit is reached")
+    expect(figures).to_contain_text("Kept 24 hours")
+    expect(figures).to_contain_text("a-rather-long-folder-name-3")
+    readable()
+    assert not page.js_errors
 
 
 def test_open_settings_follows_the_disk_and_never_touches_what_the_user_is_typing(server, make_page):

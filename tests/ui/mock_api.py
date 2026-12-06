@@ -426,7 +426,10 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
         a = {q["id"]: store["answers"].get(q["id"], q["default"]) for q in QUESTIONS}
         cap = a["storage.cap_gb"] * 1024**3
         freed = store.get("cleanup_freed", 0)
-        return {"dir": a["storage.dir"], "usage_bytes": 38 * 1024**3 - freed, "cap_bytes": cap,
+        # the folder in use is the one the app started with; a newly saved one applies after a restart
+        active = next(q["default"] for q in QUESTIONS if q["id"] == "storage.dir")
+        return {"dir": active, "configured_dir": a["storage.dir"], "usage_bytes": 38 * 1024**3 - freed,
+                "cap_bytes": cap,
                 "free_bytes": 400 * 1024**3 + freed,
                 "over_cap": False, "breakdown": {"clips": 30 * 1024**3 - freed, "trash": 1024**3,
                                                  "temporary": 2 * 1024**3, "other": 5 * 1024**3},

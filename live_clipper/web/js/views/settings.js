@@ -145,20 +145,23 @@ async function storageBlock() {
     const atLimit = rules.includes('clean_when_full');
     const auto = st.automatic;
     facts.replaceChildren(...[   // replaceChildren would print a missing part as the word "null"
-      h('dl', { class: 'kv' },
+      // short labels: the label column is as wide as its longest label. On a phone each label stands above its value
+      h('dl', { class: 'kv long' },
         h('dt', {}, 'Active folder'), h('dd', {}, st.dir),
         st.configured_dir && st.configured_dir !== st.dir
           ? [h('dt', {}, 'After restart'), h('dd', {}, st.configured_dir)] : null,
         h('dt', {}, 'Used'), h('dd', {}, `${fmtBytes(st.usage_bytes)} of ${fmtBytes(st.cap_bytes)} (${pct}%)`),
         h('dt', {}, 'Free on disk'), h('dd', {}, fmtBytes(st.free_bytes)),
-        // what stays and until when, in the words of the rules that are ticked
-        // with the disk-limit rule ticked, neither the keep time nor "until you clean up" is a promise: say so
-        h('dt', {}, rules.includes('expire_posted')
-          ? `Posted clips, kept ${st.retention_days} days after their last post${atLimit ? ' (may be deleted sooner if the disk limit is reached)' : ''}`
-          : `Posted clips, kept until you clean up${atLimit ? ' or the disk limit is reached' : ''}`),
-        h('dd', {}, fmtBytes(st.kept_posted_bytes || 0)),
-        h('dt', {}, rules.includes('expire_unposted') ? 'Clips not posted, kept 24 hours' : 'Clips not posted, kept'),
-        h('dd', {}, fmtBytes(st.protected_bytes))),
+        // what stays and until when, in the words of the rules that are ticked, beside the size: a label stays short
+        // so the values keep their room. With the disk-limit rule ticked, neither the keep time nor "until you clean
+        // up" is a promise: say so
+        h('dt', {}, 'Posted clips'),
+        h('dd', {}, fmtBytes(st.kept_posted_bytes || 0), h('span', { class: 'small muted rule' }, rules.includes('expire_posted')
+          ? `Kept ${st.retention_days} days after their last post${atLimit ? ' (may be deleted sooner if the disk limit is reached)' : ''}`
+          : `Kept until you clean up${atLimit ? ' or the disk limit is reached' : ''}`)),
+        h('dt', {}, 'Clips not posted'),
+        h('dd', {}, fmtBytes(st.protected_bytes),
+          rules.includes('expire_unposted') ? h('span', { class: 'small muted rule' }, 'Kept 24 hours') : null)),
       auto ? h('p', { class: 'small muted', id: 'cleanup-automatic' },
         `Automatic cleanup looks every ${auto.every_s === 60 ? 'minute' : `${auto.every_s} seconds`}. `
         + `Last look: ${auto.checked_at ? fmtTime(auto.checked_at) : 'not yet since Live Clipper started'}. `

@@ -437,6 +437,7 @@ summary::-webkit-details-marker { display: none; }
 .steps-list > li p + p { margin-top: 2px; }
 .log { background: var(--raised); padding: 12px; border-radius: var(--radius-control); max-height: 360px; overflow: auto; font-family: var(--mono); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
+.kv dd .rule { display: block; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
