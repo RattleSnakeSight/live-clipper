@@ -33,8 +33,9 @@ def test_kept_clip_names_original_creator_in_library_detail_and_dashboard(tmp_pa
         page.route(f"**/api/clips/{clip}", api_get)
         page.goto(seeded_server.url + "/#/clips")
         library = page.locator("#clip-library")
-        expect(library.get_by_role("cell", name="Original Creator")).to_be_visible()
-        library.get_by_role("link", name="Historical clip").press("Enter")
+        expect(library.get_by_role("cell", name="Original Creator", exact=True)).to_be_visible()
+        expect(library.locator("tbody tr")).to_contain_text("Historical clip")    # the title is still shown
+        library.get_by_role("link", name=f"Original Creator #{clip}").press("Enter")
         expect(page.locator("main .title-row")).to_contain_text("Original Creator")
         expect(page.locator("main")).to_be_focused()   # it takes the focus when it has finished loading
         page.locator("#sidebar a[data-route='dashboard']").press("Enter")

@@ -2,11 +2,12 @@
 // POST /api/clips/{id}/render|review|publish, /api/publish/*).
 
 import { ApiError, get, list, post } from '../api.js';
-import { CLIP_STATES, DELIVERY_STATES, channelName, clipStatus, clipTitle, pill } from '../labels.js';
+import { CLIP_STATES, DELIVERY_STATES, channelName, clipName, clipStatus, clipTitle, pill } from '../labels.js';
 import { ago, busy, confirmDialog, fmtDuration, fmtTime, h, inputDialog, poll, patch, selectField, switchField, textField, titleRow, toast } from '../ui.js';
 import { schemaHelp } from './docs.js';
 
 const LANG_NAMES = { en: 'English', es: 'Spanish' };
+const PAGE = 500;                                 // the most clips GET /api/clips returns at once
 const LAYOUTS = [['', 'Keep the current framing'], ['auto', 'Auto (facecam above gameplay when found)'], ['fit', 'Fit the whole frame'],
   ['crop', 'Crop the centre'], ['stack', 'Stack'], ['split', 'Split (needs facecam coordinates)']];
 const duration = (c) => (c.files || {}).duration;
@@ -26,7 +27,7 @@ export async function render(main, params) {
     options: [{ value: '', label: 'All channels' }, ...channels.map((c) => ({ value: c.id, label: channelName(c) }))] });
   const st = selectField({ label: 'Status', help: 'Show clips in one state only.', value: '',
     options: [{ value: '', label: 'Any status' }, ...Object.entries(CLIP_STATES).filter(([v]) => v !== 'expired').map(([v, [l]]) => ({ value: v, label: l }))] });
-  const q = textField({ label: 'Title contains', type: 'search', help: 'Show clips whose title contains these words.' });
+  const q = textField({ label: 'Name or title contains', type: 'search', help: 'Show clips whose name (streamer, category, number) or title contains these words.' });
   const apply = h('button', { type: 'submit', class: 'btn', help: 'Apply the filters to the list below.' }, 'Filter');
   const filters = h('form', { class: 'inline-fields filters', role: 'search', 'aria-label': 'Filter clips' },
     ch.el, st.el, q.el, h('div', {}, apply));
@@ -55,8 +56,8 @@ export async function render(main, params) {
       entries.get(d.clip_id).push(d);
     }
     for (const c of clips) if (clipStatus(c) === 'held' && !entries.has(c.id)) entries.set(c.id, []);
-    const label = (id) => (byId[id] ? clipTitle(byId[id]) : `Clip ${id}`);
-    const meta = (c) => (c ? [c.channel_name || names[c.channel_id], ago(c.created_at), fmtDuration(duration(c))].filter(Boolean).join(' · ') : '');
+    const label = (id) => (byId[id] ? clipName(byId[id], names[byId[id].channel_id]) : `Clip #${id}`);
+    const meta = (c) => (c ? [clipTitle(c), ago(c.created_at), fmtDuration(duration(c))].filter(Boolean).join(' · ') : '');
     patch(queue, [
       h('header', {}, h('h2', { id: 'rq-title' }, 'Waiting for your approval'),
         h('a', { class: 'end small act', href: '#/destinations', help: 'Switch between automatic and manual posting.' }, 'Change posting mode')),
@@ -75,13 +76,23 @@ export async function render(main, params) {
     const qs = new URLSearchParams({ limit: '200' });
     if (ch.input.value) qs.set('channel_id', ch.input.value);
     const mine = ++libraryTurn;
-    let rows = list(await get(`/clips?${qs}`), 'clips');
-    if (mine !== libraryTurn) return;
     const words = q.input.value.trim().toLowerCase();
+    // Browsing shows the newest clips. A search or a state filter looks through every clip that still has its
+    // files, a page of the API at a time, so a match is not missed because it is older than the first page.
+    const all = Boolean(words || st.input.value);
+    let rows = [];
+    for (let offset = 0; ; offset += PAGE) {
+      if (all) { qs.set('limit', String(PAGE)); qs.set('offset', String(offset)); }
+      const page = list(await get(`/clips?${qs}`), 'clips');
+      if (mine !== libraryTurn) return;
+      rows = rows.concat(page);
+      if (!all || page.length < PAGE) break;
+    }
     if (st.input.value) rows = rows.filter((c) => clipStatus(c) === st.input.value);
-    if (words) rows = rows.filter((c) => clipTitle(c).toLowerCase().includes(words));
+    const named = (c) => clipName(c, names[c.channel_id]);
+    if (words) rows = rows.filter((c) => `${named(c)} ${clipTitle(c)}`.toLowerCase().includes(words));
     const filtered = Boolean(ch.input.value || st.input.value || words);
-    const now = JSON.stringify([filtered, rows.map((c) => [c.id, clipStatus(c), clipTitle(c), duration(c)])]);
+    const now = JSON.stringify([filtered, rows.map((c) => [c.id, clipStatus(c), named(c), clipTitle(c), duration(c)])]);
     if (now === shown) return;
     shown = now;
     patch(results, rows.length ? h('div', { class: 'table-wrap' }, h('table', {},
@@ -89,7 +100,8 @@ export async function render(main, params) {
       h('thead', {}, h('tr', {}, ['Clip', 'Channel', 'Made', 'Length', 'Status'].map((t, i) => h('th',
         { scope: 'col', class: [i === 3 ? 'n' : '', i > 0 && i < 4 ? 'sm-hide' : ''].join(' ').trim() || null }, t)))),
       h('tbody', {}, rows.map((c) => h('tr', {},
-        h('td', {}, h('a', { class: 'rowlink', href: `#/clips/${c.id}`, dataset: { key: `clip-${c.id}` }, help: 'Open this clip to preview, edit or post it.' }, clipTitle(c)),
+        h('td', {}, h('a', { class: 'rowlink', href: `#/clips/${c.id}`, dataset: { key: `clip-${c.id}` }, help: 'Open this clip to preview, edit or post it.' }, named(c)),
+          h('div', { class: 'small muted' }, clipTitle(c)),
           h('div', { class: 'sm-only small muted' }, [c.channel_name || names[c.channel_id], ago(c.created_at), fmtDuration(duration(c))].filter(Boolean).join(' · '))),
         h('td', { class: 'sm-hide' }, c.channel_name || names[c.channel_id] || '-'), h('td', { class: 'sm-hide' }, ago(c.created_at)),
         h('td', { class: 'n sm-hide' }, fmtDuration(duration(c))),
@@ -168,7 +180,7 @@ async function renderClip(main, id) {
   // is applied only while its turn is still the latest. So one that was already on its way cannot undo what a
   // later action or a later look found (a rejection, a removal).
   let turn = 0;
-  const video = h('video', { controls: true, preload: 'metadata', hidden: true, 'aria-label': `Preview of ${clipTitle(clip)}` });
+  const video = h('video', { controls: true, preload: 'metadata', hidden: true, 'aria-label': `Preview of ${clipName(clip, chName)}` });
   const noVideo = h('p', {}, 'The video is not ready yet. It appears here when rendering finishes.');
   // the finished video in the clip's language, if one exists; nothing is requested before it does
   const finalUrl = () => ((clip.media && clip.media.final) || {})[langOf(clip)] || null;
@@ -359,7 +371,7 @@ async function renderClip(main, id) {
   const statusSlot = h('span', {}, pill(CLIP_STATES, status));
   updateDecision();
   main.append(
-    titleRow(clipTitle(clip), h('p', {}, `${chName} · ${fmtTime(clip.created_at)} · ${fmtDuration(len)} · `, statusSlot),
+    titleRow(clipName(clip, chName), h('p', {}, `${clipTitle(clip)} · ${fmtTime(clip.created_at)} · ${fmtDuration(len)} · `, statusSlot),
       h('a', { class: 'btn ghost', href: '#/clips', help: 'Back to the clip library.' }, 'All clips')),
     h('div', { id: 'clip-editor', class: 'grid-main wide-side' },
       h('div', { class: 'stack' }, h('div', { class: 'stage' }, video, noVideo),

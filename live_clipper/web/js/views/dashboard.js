@@ -2,7 +2,7 @@
 
 import { get, list, post } from '../api.js';
 import {
-  CHANNEL_STATES, CLIP_STATES, channelName, clipStatus, clipTitle, pendingWatch, pill, platformName, runsTopicMode, statusSource, svcError,
+  CHANNEL_STATES, CLIP_STATES, channelName, clipName, clipStatus, clipTitle, pendingWatch, pill, platformName, runsTopicMode, statusSource, svcError,
 } from '../labels.js';
 import { ago, busy, h, patch, poll, sentence, titleRow, toast } from '../ui.js';
 
@@ -141,8 +141,8 @@ export async function render(main) {
     patch(clipsBox, clips === null ? h('p', { class: 'muted' }, 'Clips are not available yet.')
       : clips.length ? h('ul', { class: 'rows' }, clips.slice(0, 5).map((c) => h('li', {},
         h('div', { class: 'grow' }, h('a', { class: 'truncate rowlink', href: `#/clips/${c.id}`,
-          help: 'Open this clip to preview, edit or post it.' }, clipTitle(c)),
-        h('div', { class: 'small muted' }, `${c.channel_name || names[c.channel_id] || ''} · ${ago(c.created_at)}`)),
+          help: 'Open this clip to preview, edit or post it.' }, clipName(c, names[c.channel_id])),
+        h('div', { class: 'small muted' }, `${clipTitle(c)} · ${ago(c.created_at)}`)),
         pill(CLIP_STATES, clipStatus(c)))))
         : h('p', { class: 'muted' }, 'No clips yet. They appear here a minute or two after a moment is found.'));
     if (dels === null) {

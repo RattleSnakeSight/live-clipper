@@ -178,6 +178,9 @@ def _watch(c: dict) -> dict:
 SRT = "1\n00:00:00,000 --> 00:00:02,500\nNo way he made that jump\n"
 
 
+CATEGORIES = {1: "GTA VI", 2: "GTA VI", 3: "GTA VI", 5: "IRL", 6: "Marvel Rivals"}
+
+
 def _seed_clips() -> tuple[dict, dict]:
     """edit_service clip views: the shared store row plus `media` and `rendering`."""
     kinds = [("ready", "held"), ("ready", "qualified"), ("ready", "qualified"), ("failed", None), ("rendering", None),
@@ -194,7 +197,9 @@ def _seed_clips() -> tuple[dict, dict]:
         clips[i] = {"id": i, "channel_id": (i % 3) + 1, "dedupe_key": f"k{i}", "created_at": NOW - i * 900,
                     "updated_at": NOW - i * 800, "status": status, "kind": "chat_spike",
                     "trigger": {"reason": "Chat rate jumped to 4 times its usual level.", "format_id": "gta-vi",
-                                "selection": sel},
+                                "selection": sel,       # what the stream was then; clip 4 is from before this was kept
+                                **({"topic": {"state": "live_off_topic", "category": CATEGORIES[i]}}
+                                   if i in CATEGORIES else {})},
                     "title": "", "source_lang": "en",
                     "captions": {"en": {"status": "ready", "title": title, "title_base": title, "srt": "captions/en.srt",
                                         "final_status": "ready" if status == "ready" else "pending"}},
@@ -725,8 +730,17 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
         c["media"] = {"preview": None, "thumbnail": None, "final": {}}
         return c
 
+    @app.put("/api/_mock/clips/many")
+    def clips_many(body: dict = Body(...)):
+        """Newer copies of clip 3, so the seeded clips are no longer among the newest."""
+        for n in range(int(body["count"])):
+            cid = 1000 + n
+            db["clips"][cid] = {**json.loads(json.dumps(db["clips"][3])), "id": cid, "created_at": NOW + n}
+        return {"clips": len(db["clips"])}
+
     @app.get("/api/clips")
     def clips(channel_id: int | None = None, limit: int = 50, offset: int = 0, status: str | None = None):
+        limit = max(1, min(limit, 500))                # the real cap
         rows = sorted(db["clips"].values(), key=lambda c: -c["id"])
         rows = [c for c in rows if (c["status"] == status if status else c["status"] != "expired")]
         if channel_id:

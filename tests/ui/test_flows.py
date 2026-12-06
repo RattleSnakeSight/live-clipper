@@ -129,6 +129,60 @@ def test_an_older_answer_that_arrives_after_reject_does_not_undo_it(seeded_serve
     assert not page.js_errors
 
 
+@pytest.mark.parametrize("width", [1280, 390])
+def test_a_clip_goes_by_streamer_category_and_number_and_search_finds_name_or_title(seeded_server,
+                                                                                  make_page, width):
+    page = make_page(width=width)
+    page.goto(seeded_server.url + "/#/clips")
+    lib = page.locator("#clip-library")
+    named = lib.locator('a[href="#/clips/6"]')
+    expect(named).to_have_text(re.compile(r"^\S.* - Marvel Rivals #6$"))  # who, what the stream was, number
+    expect(lib.locator('a[href="#/clips/4"]')).to_have_text(re.compile(r"^[^-]+ #4$"))  # no category on recor
+    row = lib.locator("tbody tr").filter(has=page.locator('a[href="#/clips/6"]'))
+    expect(row).to_contain_text("Chase ends in a harbour crash 6")     # the title viewers see is still shown
+    search = lib.get_by_label("Name or title contains")
+    for words, only in (("marvel", 6), ("harbour crash 5", 5), ("#4", 4), ("irl", 5)):
+        search.fill(words)
+        search.press("Enter")
+        expect(lib.locator("tbody tr")).to_have_count(1)
+        expect(lib.locator(f'a[href="#/clips/{only}"]')).to_be_visible()
+    named_text = "Marvel Rivals #6"
+    page.goto(seeded_server.url + "/#/clips/6")
+    expect(page.locator("main h1")).to_contain_text(named_text)
+    expect(page.locator("main .title-row")).to_contain_text("Chase ends in a harbour crash 6")
+    expect(page.locator("#clip-editor video")).to_have_attribute("aria-label", re.compile(named_text))
+    page.goto(seeded_server.url + "/#/")
+    recent = page.locator("section").filter(has=page.get_by_role("heading", name="Recent clips"))
+    expect(recent.locator('a[href="#/clips/6"]')).to_contain_text(named_text)
+    expect(recent).to_contain_text("Chase ends in a harbour crash 6")
+    assert not page.js_errors
+
+
+def test_a_search_looks_through_every_kept_clip_not_only_the_newest_page(seeded_server, make_page):
+    page = make_page()
+    page.goto(seeded_server.url + "/#/clips")
+    assert page.request.put(seeded_server.url + "/api/_mock/clips/many", data={"count": 520}).ok
+    page.request.put(seeded_server.url + "/api/_mock/clips/1005/removed", data={})
+    lib = page.locator("#clip-library")
+    search = lib.get_by_label("Name or title contains")
+    search.fill("marvel rivals #6")                            # the oldest clip, far beyond the newest page
+    search.press("Enter")
+    expect(lib.locator("tbody tr")).to_have_count(1)
+    expect(lib.locator('a[href="#/clips/6"]')).to_be_visible()
+    search.fill("#1005")                                       # a clip whose files were removed stays out
+    search.press("Enter")
+    expect(lib).to_contain_text("No clips match these filters.")
+    lib.get_by_label("Status").select_option(label="Failed")    # a state filter looks through all of them too
+    search.fill("")
+    search.press("Enter")
+    expect(lib.locator("tbody tr")).to_have_count(1)
+    expect(lib.locator('a[href="#/clips/4"]')).to_be_visible()
+    lib.get_by_label("Status").select_option(label="Any status")     # back to browsing: the newest page only
+    expect(lib.locator("tbody tr")).to_have_count(200)
+    expect(lib.locator('a[href="#/clips/6"]')).to_have_count(0)
+    assert not page.js_errors
+
+
 def test_clip_override_editor_renders_again(seeded_server, make_page):
     page = make_page()
     page.goto(seeded_server.url + "/#/clips/2")

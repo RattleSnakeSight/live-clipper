@@ -38,6 +38,15 @@ export function clipStatus(c) {
   return d.includes('held') ? 'held' : 'rejected';
 }
 
+// The name a clip goes by inside the app: who streamed it, what the stream was when the moment happened, and its
+// number. The category is the one the platform reported then (trigger.topic.category); when none was recorded the
+// name does without, it is never guessed. The hook title (clipTitle) stays what viewers see and what is posted.
+export function clipName(c, channel = '') {
+  const who = c.channel_name || channel || '';
+  const what = ((c.trigger || {}).topic || {}).category || '';
+  return `${[who, what].filter(Boolean).join(' - ') || 'Clip'} #${c.id}`;
+}
+
 export function clipTitle(c) {
   const caps = c.captions || {};
   const t = c.title || (caps[c.source_lang] || {}).title || Object.values(caps).map((x) => x && x.title).find(Boolean);
