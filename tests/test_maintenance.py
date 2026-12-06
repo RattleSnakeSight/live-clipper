@@ -80,7 +80,7 @@ def test_unposted_clips_are_never_planned_or_deleted_even_far_over_cap(tmp_path)
 
 def test_cap_enforcement_order(tmp_path):
     e = Env(tmp_path, **{"storage.cap_gb": 1, "storage.retention_days": 365})
-    tmp_old = e.root / "clips" / "run1" / "x.part.mp4"
+    tmp_old = e.root / "tmp" / "final_en.1.2.part.mp4"
     tmp_old.parent.mkdir(parents=True, exist_ok=True)
     tmp_old.write_bytes(b"t" * (50 * MB))
     os.utime(tmp_old, (NOW - 7200, NOW - 7200))
@@ -254,9 +254,10 @@ def _old(p, payload=b"t"):
 
 def test_temp_sweep_only_touches_app_subfolders(tmp_path):
     e = Env(tmp_path)
-    unrelated = [_old(e.root / "hook_en_1_2.txt"), _old(e.root / "a.part.mp4"),
-                 _old(e.root / "Documents" / "hook_en_3_4.txt"), _old(e.root / "other" / "audio_pre.wav")]
-    mine = [_old(e.root / "clips" / "run1" / "b.part.mp4"), _old(e.root / "tmp" / "hook_en_1_2.txt")]
+    unrelated = [_old(e.root / "hook_en_1_2.txt"), _old(e.root / "final_en.1.2.part.mp4"),
+                 _old(e.root / "Documents" / "hook_en_3_4.txt"), _old(e.root / "other" / "audio_pre.wav"),
+                 _old(e.root / "clips" / "run1" / "final_en.1.2.part.mp4")]     # a folder that is no clip's
+    mine = [_old(e.clip(1, 1) / "final_en.1.2.part.mp4"), _old(e.root / "tmp" / "hook_en_1_2.txt")]
     result = e.m.cleanup(dry_run=False)
     assert result["done"] == 2
     assert all(p.exists() for p in unrelated) and not any(p.exists() for p in mine)
@@ -265,7 +266,7 @@ def test_temp_sweep_only_touches_app_subfolders(tmp_path):
 def test_delete_temp_refuses_paths_outside_sweep_dirs(tmp_path):
     e = Env(tmp_path)
     victim = _old(e.root / "hook_en_1_2.txt")
-    outside = _old(tmp_path / "elsewhere" / "a.part.mp4")
+    outside = _old(tmp_path / "elsewhere" / "final_en.1.2.part.mp4")
     not_temp = _old(e.root / "clips" / "precious.docx")
     e.m.execute([Action("delete_temp", str(p), None, 1, "x") for p in (victim, outside, not_temp)])
     assert victim.exists() and outside.exists() and not_temp.exists()
@@ -781,10 +782,29 @@ def test_the_temp_sweep_takes_only_the_names_and_places_the_app_uses(tmp_path):
              _old(d / "audio_tail.wav"), _old(d / ".edit" / "preview.3.4.part.mp4"),
              _old(e.root / "tmp" / "hook_x_1_2.txt")]
     left = [_old(d / "sub" / "final_en.1.2.part.mp4"), _old(d / "hook_ideas.txt"),
-            _old(d / ".edit" / "deep" / "x.part.mp4"), _old(e.root / "tmp" / "deep" / "x.part.mp4"),
-            _old(e.root / "clips" / "x.part.mp4"), _old(e.root / "clips" / "hook_en_1_2.txt")]
+            _old(d / "holiday.part.mp4"),
+            _old(d / ".edit" / "deep" / "final_en.1.2.part.mp4"),
+            _old(e.root / "tmp" / "deep" / "final_en.1.2.part.mp4"),
+            _old(e.root / "tmp" / "holiday.part.mp4"),
+            _old(e.root / "clips" / "final_en.1.2.part.mp4"), _old(e.root / "clips" / "hook_en_1_2.txt"),
+            _old(e.root / "clips" / "family" / "audio_tail.wav"),          # no clip owns these two folders
+            _old(e.root / "clips" / "999999" / "audio_pre.wav")]
     assert sorted(a.path for a in e.m.plan() if a.action == "delete_temp") == sorted(str(p) for p in swept)
     asked = e.m.execute([Action("delete_temp", str(p), None, 1, "x") for p in left])   # asked outright
     assert asked["done"] == 0 and all(p.exists() for p in left)
     assert e.m.cleanup(dry_run=False)["done"] == len(swept)
     assert not any(p.exists() for p in swept) and all(p.exists() for p in left) and d.exists()
+
+
+def test_a_fresh_file_at_a_planned_temp_path_is_not_removed_by_the_older_plan(tmp_path):
+    e = Env(tmp_path)
+    d = e.clip(1, 2, posted_days_ago=1)
+    wav = _old(d / "audio_pre.wav")                                # left behind by an interrupted render
+    saved = e.m.plan()
+    assert [(a.action, a.path) for a in saved] == [("delete_temp", str(wav))]
+    wav.write_bytes(b"a new render writing its early audio")       # the same path, written just now
+    os.utime(wav, (NOW, NOW))
+    assert e.m.plan() == []
+    res = e.m.execute(saved)
+    assert res["done"] == 0 and wav.read_bytes() == b"a new render writing its early audio"
+    assert res["results"][0]["outcome"] == "kept"

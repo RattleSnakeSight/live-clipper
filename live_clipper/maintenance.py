@@ -83,10 +83,13 @@ MAX_ACTIVE_CLIPS = 6
 HOOK_RE = re.compile(r"hook_[A-Za-z]{1,8}_\d+_\d+\.txt")
 
 
+PART_RE = re.compile(r"(?:preview|final_[A-Za-z]{1,8})[.][0-9]+[.][0-9]+[.]part[.]mp4")
+
+
 def temp_name(name: str) -> bool:
-    """A file name the app gives one of its temporary files. A note called hook_ideas.txt is not one."""
-    return bool(HOOK_RE.fullmatch(name)) or name in ("audio_pre.wav", "audio_tail.wav") or fnmatch.fnmatch(
-        name, "*.part.mp4")
+    """A file name the app gives one of its temporary files. A note called hook_ideas.txt or a video called
+    holiday.part.mp4 is not one."""
+    return bool(HOOK_RE.fullmatch(name) or PART_RE.fullmatch(name)) or name in ("audio_pre.wav", "audio_tail.wav")
 
 
 def temp_place(below: tuple, sub: str) -> bool:
@@ -736,6 +739,7 @@ class Maintenance:
                     total += f.stat().st_size
                 except OSError:
                     continue
+        owned = self._clip_folders(root)
         for sub in TEMP_DIRS:
             top = root / sub
             if is_link(top) or not top.is_dir():
@@ -744,8 +748,11 @@ class Maintenance:
                 dirs[:] = [d for d in dirs if not is_link(Path(dirpath, d))]
                 for n in names:
                     f = Path(dirpath, n)
-                    if is_link(f) or not temp_name(n) or not temp_place(f.relative_to(top).parts, sub):
+                    below = f.relative_to(top).parts
+                    if is_link(f) or not temp_name(n) or not temp_place(below, sub):
                         continue                               # only the app's own names, where it writes them
+                    if sub == "clips" and _norm(top / below[0]) not in owned:
+                        continue                               # and under clips only in a folder that is a clip's
                     if self._in_use(f, None, busy):                # a running render's own temporary file
                         continue
                     try:
@@ -893,6 +900,17 @@ class Maintenance:
         except OSError:
             return False
 
+    def _clip_folders(self, root: Path) -> set:
+        """The folders under clips/ that are a clip's own now: the folder of a kept record, and the folder named
+        after a clip whose files were not removed. A folder of any other name, or of a clip that is gone, is not."""
+        own = {_norm(r[0]) for r in self.ctx.db.execute("SELECT unit_path FROM maintenance_clip WHERE state='kept'")}
+        try:
+            own |= {_norm(root / "clips" / str(r[0]))
+                    for r in self.ctx.db.execute("SELECT id FROM monitor_clips WHERE status<>'expired'")}
+        except sqlite3.OperationalError:               # no clip table in this database
+            pass
+        return own
+
     def _temp_ok(self, p: Path, root: Path) -> bool:
         """A temp file to delete must be a plain file with a temp name inside one of the app's own subfolders."""
         if not temp_name(p.name) or is_link(p):
@@ -909,7 +927,10 @@ class Maintenance:
                     q = q.parent
                 if q != top:
                     return False
-                return temp_place(p.relative_to(top).parts, sub) and p.is_file()
+                below = p.relative_to(top).parts           # the place, the clip's folder and the age, all again:
+                return (temp_place(below, sub) and p.is_file()             # the file may not be the planned one
+                        and (sub != "clips" or _norm(top / below[0]) in self._clip_folders(root))
+                        and self.clock() - p.stat().st_mtime >= TEMP_MIN_AGE_S)
         except OSError:
             return False
         return False

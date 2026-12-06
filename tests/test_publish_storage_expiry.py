@@ -4,6 +4,7 @@ when that rule is switched on, a clip that was never posted is deleted a day aft
 still needs it. The rows that show what was sent always stay.
 
 Real clip store, real publisher with the local sandbox as provider, real files; everything is synthetic."""
+import os
 import shutil
 import time
 from pathlib import Path
@@ -677,3 +678,24 @@ def test_a_folder_that_cannot_be_read_completely_is_left_alone(sb, tmp_path, mon
     assert r.m.cycle()["done"] == 0 and r.folder(cid).exists()
     monkeypatch.setattr(maintenance.os, "walk", real)
     assert r.m.cycle()["done"] == 1
+
+
+def test_a_temp_named_file_is_swept_only_in_the_folder_of_a_clip_that_still_has_its_files(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    gone, live = posted(r), posted(r)
+    at(r, KEEP_DAYS * DAY + 60)
+    r.db.execute("UPDATE publish_deliveries SET public_at=? WHERE clip_id=?", (r.m.clock(), live))
+    assert r.m.cycle()["done"] == 1 and not r.folder(gone).exists() and r.folder(live).exists()
+
+    def leftover(folder):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "audio_pre.wav").write_bytes(b"x")
+        os.utime(folder / "audio_pre.wav", (r.m.clock() - 7200, r.m.clock() - 7200))
+        return folder / "audio_pre.wav"
+
+    reused = leftover(r.folder(gone))                          # the path of a clip the app removed, made again
+    nobody = leftover(r.root / "clips" / "999999")             # a number no clip has
+    mine = leftover(r.folder(live))                            # a real leftover of an interrupted render
+    assert [a.path for a in r.m.plan() if a.action == "delete_temp"] == [str(mine)]
+    r.m.cycle()
+    assert reused.exists() and nobody.exists() and not mine.exists() and r.folder(live).exists()
