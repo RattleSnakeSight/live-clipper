@@ -39,15 +39,18 @@ class FakeAutostart:
 
 
 def hw(gpu="none", cores=8, ram=16, free=500):
-    g = {"kind": gpu, "name": "X", "vram_mb": 12288 if gpu == "nvidia" else None}
+    g = {"kind": gpu, "name": "X", "vram_mb": 12288 if gpu == "nvidia" else None, "usable": gpu == "nvidia"}
     return {"cpu": {"model": "m", "cores": cores}, "ram_bytes": ram * GB, "gpu": g,
             "disk": {"path": "/", "free_bytes": free * GB}}
 
 
 def test_hardware_detection_with_fake_tools(tmp_path, monkeypatch):
     monkeypatch.setattr(setup_service.shutil, "which", lambda n: f"/bin/{n}")
+    monkeypatch.setattr(setup_service, "_engine_gpus", lambda: 1)
     h = detect_hardware(tmp_path / "not" / "yet", fake_run)
-    assert h["gpu"] == {"kind": "nvidia", "name": "NVIDIA GeForce Example", "vram_mb": 12288}
+    assert h["gpu"] == {"kind": "nvidia", "name": "NVIDIA GeForce Example", "vram_mb": 12288, "usable": True}
+    monkeypatch.setattr(setup_service, "_engine_gpus", lambda: 0)      # the card is there, its runtime is not
+    assert detect_hardware(tmp_path, fake_run)["gpu"]["usable"] is False
     assert h["ffmpeg"]["found"] and h["ffmpeg"]["version"] == "7.1"
     assert h["disk"]["free_bytes"] > 0 and h["cpu"]["cores"] >= 1 and h["ram_bytes"] > 0
 
@@ -303,10 +306,13 @@ def test_storage_consumers_switch_together_after_restart(tmp_path):
 
 
 def test_speech_recognition_offers_the_card_this_computer_has_only_when_the_engine_can_use_it():
-    def device(kind, name):
+    def device(kind, name, usable=None):
         h = hw(kind)
         h["gpu"]["name"] = name
+        if usable is not None:
+            h["gpu"]["usable"] = usable
         q = next(q for q in build_questions(h, "/data") if q["id"] == "processing.asr_device")
+        assert q["default"] == ("cuda" if h["gpu"]["usable"] else "cpu")   # the default: the same evidence
         return [(o["value"], o["label"]) for o in q["options"]], q["help"]
 
     options, note = device("nvidia", "Example RTX 4070")
@@ -317,3 +323,6 @@ def test_speech_recognition_offers_the_card_this_computer_has_only_when_the_engi
         assert options == [("cpu", "Processor")], kind
         assert "the processor does the work" in note and "NVIDIA" not in note
     assert device("none", None)[1] == "No supported graphics card found, so the processor does the work."
+    options, note = device("nvidia", "Example RTX 4070", usable=False)     # a card the engine cannot use here
+    assert options == [("cpu", "Processor")]
+    assert note.startswith("Found a graphics card (Example RTX 4070), but the speech engine cannot use it")

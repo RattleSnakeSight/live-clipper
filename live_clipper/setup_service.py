@@ -99,16 +99,28 @@ def _tool(name: str, run: Callable, configured: str | None = None) -> dict:
     return {"found": True, "path": path, "version": m.group(1) if m else (out.split("\n")[0] or None)}
 
 
+def _engine_gpus() -> int:
+    """How many graphics cards the speech engine itself can use here: its own answer, the same one the
+    transcriber acts on. A card the driver tool lists is not usable when the engine's GPU runtime is missing."""
+    try:
+        import ctranslate2
+        return int(ctranslate2.get_cuda_device_count())
+    except Exception:  # noqa: BLE001  (the engine, or its GPU runtime, is not there)
+        return 0
+
+
 def _gpu(run: Callable) -> dict:
+    """The graphics hardware found, and `usable`: whether speech recognition can really run on it."""
     out = run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"]) if shutil.which(
         "nvidia-smi") else None
     if out and out.strip():
         name, _, mem = out.strip().splitlines()[0].partition(",")
         m = re.search(r"(\d+)", mem)
-        return {"kind": "nvidia", "name": name.strip(), "vram_mb": int(m.group(1)) if m else None}
+        return {"kind": "nvidia", "name": name.strip(), "vram_mb": int(m.group(1)) if m else None,
+                "usable": _engine_gpus() > 0}
     if sys.platform == "darwin" and platform.machine() == "arm64":
-        return {"kind": "apple", "name": "Apple Silicon", "vram_mb": None}
-    return {"kind": "none", "name": None, "vram_mb": None}
+        return {"kind": "apple", "name": "Apple Silicon", "vram_mb": None, "usable": False}
+    return {"kind": "none", "name": None, "vram_mb": None, "usable": False}
 
 
 def detect_hardware(storage_dir: Path | str, run: Callable = _run, ffmpeg_path: str | None = None) -> dict:
@@ -138,7 +150,7 @@ def detect_hardware(storage_dir: Path | str, run: Callable = _run, ffmpeg_path: 
 def hardware_defaults(hw: dict) -> dict:
     cores, ram_gb = hw["cpu"]["cores"], hw["ram_bytes"] / GB
     gpu = hw["gpu"]
-    if gpu["kind"] == "nvidia":
+    if gpu.get("usable"):
         vram = (gpu.get("vram_mb") or 0) / 1024
         device, compute = "cuda", "float16"
         model = "large-v3" if vram >= 10 else "medium" if vram >= 6 else "small"
@@ -175,10 +187,13 @@ WEBHOOK_METHODS = ["webhook", "both"]
 
 def build_questions(hw: dict, default_dir: str) -> list[dict]:
     d = hardware_defaults(hw)
-    # The speech engine (CTranslate2) can use one kind of graphics card, found by _gpu as "nvidia". The setting
-    # offers the card this computer has, by its own name, and only when it is one the engine can use.
-    card = hw["gpu"]["name"] if hw["gpu"]["kind"] == "nvidia" else None
+    # The setting offers the card this computer has, by its own name, and only when the speech engine says it can
+    # run on it (_gpu's `usable`): the same evidence the transcriber acts on, so nothing is offered that would
+    # quietly run on the processor.
+    card = hw["gpu"]["name"] if hw["gpu"].get("usable") else None
     gpu_note = (f"Found a supported graphics card ({card})." if card else
+                f"Found a graphics card ({hw['gpu']['name']}), but the speech engine cannot use it on this "
+                "computer as it is set up, so the processor does the work." if hw["gpu"]["kind"] == "nvidia" else
                 "Found Apple Silicon. On a Mac the processor does the work: the speech engine cannot use its "
                 "graphics." if hw["gpu"]["kind"] == "apple" else
                 "No supported graphics card found, so the processor does the work.")
