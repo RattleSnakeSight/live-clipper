@@ -355,3 +355,75 @@ def test_the_storage_report_says_when_the_timer_looked_what_was_removed_last_and
     a = r.m.report()["automatic"]
     assert a["checked_at"] == r.m.clock() and a["last_removed_at"] == r.m.clock() and a["waiting"] == 1
     assert abs(a["next_due_at"] - (start + KEEP_DAYS * DAY)) < 60
+
+
+# ---- a tracked folder that is only away: nothing here deleted it, so it comes back as it was
+
+def test_a_tracked_folder_that_is_away_for_a_while_comes_back_as_it_was(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    cid, other = posted(r), posted(r)
+    away = tmp_path / "moved-away"
+    shutil.move(r.folder(cid), away)                           # a drive away, a sync tool, a restore in progress
+    r.m.cycle()
+    r.m.cycle()                                                # the timer looked twice meanwhile
+    note = r.clips.clip(cid)["trigger"]["media_removed"]
+    assert r.clips.clip(cid)["status"] == "expired" and note["missing"] is True and "at" not in note
+    assert note["why"] == "its files are not in the storage folder" and note["was"] == "ready"
+    assert r.audit(cid) == {"clip": True, "deliveries": 1, "tracked": [("missing",)]}
+    assert [x["id"] for x in r.clips.clips()] == [other] and r.clips.clip(other)["status"] == "ready"
+    assert r.m.report()["automatic"]["last_removed_at"] is None   # nothing was removed, and nothing says so
+    shutil.move(away, r.folder(cid))
+    r.m.cycle()
+    c = r.clips.clip(cid)
+    assert c["status"] == "ready" and "media_removed" not in c["trigger"]
+    assert r.audit(cid)["tracked"] == [("kept",)] and sorted(x["id"] for x in r.clips.clips()) == [cid, other]
+    at(r, KEEP_DAYS * DAY + 60)                                # and its keep time counts again
+    assert r.m.cycle()["done"] == 2 and not r.folder(cid).exists()
+    assert r.clips.clip(cid)["trigger"]["media_removed"]["at"] == r.m.clock()    # this time the app deleted it
+
+
+def test_with_the_whole_storage_folder_away_no_record_and_no_clip_is_changed(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    cid = posted(r)
+    away = tmp_path / "unplugged"
+    shutil.move(r.root, away)                                  # the drive is gone; the app makes an empty folder
+    r.m.cycle()
+    r.m.cycle()
+    assert r.clips.clip(cid)["status"] == "ready" and "media_removed" not in r.clips.clip(cid)["trigger"]
+    assert r.audit(cid)["tracked"] == [("kept",)]
+    shutil.rmtree(r.root)
+    shutil.move(away, r.root)
+    assert r.m.cycle()["done"] == 0 and r.clips.clip(cid)["status"] == "ready" and r.folder(cid).exists()
+
+
+def test_a_record_that_wrongly_says_deleted_is_put_right_when_the_folder_is_there(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    cid, gone = posted(r), posted(r)
+    for c in (cid, gone):                                      # what an earlier pass wrote while a folder was away
+        r.db.execute("UPDATE maintenance_clip SET state='deleted' WHERE clip_id=?", (str(c),))
+        r.clips.update("clips", c, status="expired")
+        r.clips.merge_json("clips", c, "trigger", {"media_removed": {
+            "found_at": 1.0, "why": "a cleanup removed its files", "bytes": 0}})
+    shutil.rmtree(r.folder(gone))                              # this one really is gone
+    r.m.cycle()
+    c = r.clips.clip(cid)
+    assert c["status"] == "ready" and "media_removed" not in c["trigger"] and r.audit(cid)["tracked"] == [("kept",)]
+    assert r.clips.clip(gone)["status"] == "expired" and r.audit(gone)["tracked"] == [("deleted",)]
+    assert r.folder(cid).exists() and r.audit(cid)["deliveries"] == 1
+
+
+def test_a_clip_with_another_kept_folder_is_not_marked_when_one_of_its_folders_goes(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    cid = posted(r)
+    second = r.root / "clips" / f"{cid}-second"
+    second.mkdir()
+    (second / "final_en.mp4").write_bytes(b"x" * 2048)
+    r.db.execute("INSERT INTO maintenance_clip(clip_id, unit_path, created_at) VALUES(?,?,?)",
+                 (str(cid), str(second), time.time()))
+    shutil.rmtree(second)                                      # one of its two folders disappears
+    r.m.cycle()
+    r.m.cycle()
+    assert r.clips.clip(cid)["status"] == "ready" and "media_removed" not in r.clips.clip(cid)["trigger"]
+    assert sorted(r.audit(cid)["tracked"]) == [("kept",), ("missing",)]
+    r.m._expire(cid, "posted more than 7 days ago", 5)         # and a per-folder removal cannot mark it either
+    assert r.clips.clip(cid)["status"] == "ready" and r.folder(cid).exists()

@@ -529,8 +529,9 @@ class Maintenance:
         from .store import Store
         clips = Store(self.ctx.db)
         c = clips.clip(int(cid))
-        if not c:
-            return
+        if not c or self.ctx.db.execute("SELECT 1 FROM maintenance_clip WHERE clip_id=? AND state='kept'",
+                                        (cid,)).fetchone():
+            return                                     # another folder of this clip is still kept: it has its files
         if not (c.get("trigger") or {}).get("media_removed"):
             clips.merge_json("clips", int(cid), "trigger", {"media_removed": {
                 "at" if known else "found_at": self.clock(), "why": why, "bytes": freed,
@@ -543,40 +544,52 @@ class Maintenance:
         pass from before the marker existed, and one whose folder is not in the storage folder; takes that second
         mark back when the folder is there again (another media folder was active, a drive was away). A clip that
         still has a kept folder on record is never marked, whatever older records say. Returns how many changed."""
-        root, now = self.config()["dir"], self.clock()
+        root, now, db = self.config()["dir"], self.clock(), self.ctx.db
+        # a record that says missing or deleted while its folder is in the storage folder is put right first
+        for cid, unit in db.execute("SELECT clip_id, unit_path FROM maintenance_clip WHERE state IN "
+                                    "('missing','deleted')").fetchall():
+            p = Path(unit)
+            if self._inside(p, root) and p.is_dir() and not is_link(p):
+                db.execute("UPDATE maintenance_clip SET state='kept' WHERE clip_id=? AND unit_path=?", (cid, unit))
+        has = "EXISTS (SELECT 1 FROM maintenance_clip m WHERE m.clip_id = CAST(c.id AS TEXT) AND m.state"
         try:
-            removed = [r[0] for r in self.ctx.db.execute(
-                "SELECT DISTINCT c.id FROM monitor_clips c JOIN maintenance_clip m ON m.clip_id = CAST(c.id AS TEXT)"
-                " WHERE c.status IN ('ready','failed') AND m.state IN ('deleted','trash') AND NOT EXISTS (SELECT 1 "
-                "FROM maintenance_clip k WHERE k.clip_id = m.clip_id AND k.state='kept')")]
-            loose = [r[0] for r in self.ctx.db.execute(
+            live = db.execute(                         # (id, a record says missing, a record says removed)
+                f"SELECT c.id, {has}='missing'), {has} IN ('deleted','trash')) FROM monitor_clips c WHERE c.status "
+                f"IN ('ready','failed') AND NOT {has}='kept')").fetchall()
+            loose = [r[0] for r in db.execute(
                 "SELECT c.id FROM monitor_clips c WHERE c.status IN ('ready','failed') AND c.created_at < ? AND "
                 "NOT EXISTS (SELECT 1 FROM maintenance_clip m WHERE m.clip_id = CAST(c.id AS TEXT))",
                 (now - UNPOSTED_KEEP_H * 3600,))]
-            back = [(r[0], r[1]) for r in self.ctx.db.execute(
-                "SELECT c.id, json_extract(c.trigger, '$.media_removed.was') FROM monitor_clips c WHERE "
-                "c.status='expired' AND json_extract(c.trigger, '$.media_removed.missing')")]
+            back = db.execute(                         # marked without a removal time: (id, status before, kept, any)
+                f"SELECT c.id, json_extract(c.trigger, '$.media_removed.was'), {has}='kept'), {has} IS NOT NULL) "
+                "FROM monitor_clips c WHERE c.status='expired' AND json_extract(c.trigger, '$.media_removed') IS "
+                "NOT NULL AND json_extract(c.trigger, '$.media_removed.at') IS NULL").fetchall()
         except sqlite3.OperationalError:               # no clip table in this database
             return 0
-        for cid in removed:
-            self._expire(cid, "a cleanup removed its files", known=False)
-        n = len(removed)
-        if not (root / "clips").is_dir():              # the storage folder itself is away: say nothing about its clips
+        there = (root / "clips").is_dir()              # false: the storage folder itself is away, say nothing of it
+        n = 0
+        for cid, missing, removed in live:
+            if missing and there:
+                self._expire(cid, "its files are not in the storage folder", missing=True, known=False)
+            elif removed and not missing:
+                self._expire(cid, "a cleanup removed its files", known=False)
+            else:
+                continue
+            n += 1
+        if not there:
             return n
         for cid in loose:
             if not (root / "clips" / str(cid)).exists():
                 self._expire(cid, "its files are not in the storage folder", missing=True, known=False)
                 n += 1
-        if back:
-            from .store import Store
-            clips = Store(self.ctx.db)
-            for cid, was in back:
-                if (root / "clips" / str(cid)).is_dir():
-                    c = clips.clip(int(cid))
-                    trig = {k: v for k, v in (c["trigger"] or {}).items() if k != "media_removed"}
-                    clips.update("clips", int(cid), status=was if was in ("ready", "failed") else "ready",
-                                 trigger=trig)
-                    n += 1
+        from .store import Store
+        clips = Store(db)
+        for cid, was, kept, tracked in back:
+            if kept or (not tracked and (root / "clips" / str(cid)).is_dir()):
+                c = clips.clip(int(cid))
+                trig = {k: v for k, v in (c["trigger"] or {}).items() if k != "media_removed"}
+                clips.update("clips", int(cid), status=was if was in ("ready", "failed") else "ready", trigger=trig)
+                n += 1
         return n
 
     def reject_clip(self, clip_id, *, rendering: bool = False) -> dict:
@@ -608,6 +621,7 @@ class Maintenance:
         units, trash, temp, seen = [], [], [], set()
         rows = self.ctx.db.execute("SELECT clip_id, unit_path, created_at, state, trash_path, purge_after "
                                    "FROM maintenance_clip WHERE state IN ('kept','trash')").fetchall()
+        present = (root / "clips").is_dir()            # false: the storage folder itself is away or empty
         claims = self._claims()
         busy = self._rendering()
         try:
@@ -619,8 +633,11 @@ class Maintenance:
             if not self._inside(p, root):
                 continue  # Keep other media folders' records when switching drives, including offline drives.
             if not (p.exists() or p.is_symlink()):
-                self.ctx.db.execute("UPDATE maintenance_clip SET state='deleted' WHERE clip_id=? AND unit_path=?",
-                                    (cid, unit))
+                # a kept folder that is not found was not deleted by anyone here: it may come back (a drive, a
+                # restore), so it is recorded as missing and reconcile() puts it back. Purged trash is gone.
+                if state == "trash" or present:
+                    self.ctx.db.execute("UPDATE maintenance_clip SET state=? WHERE clip_id=? AND unit_path=?",
+                                        ("deleted" if state == "trash" else "missing", cid, unit))
                 continue
             seen.add(p)
             entry = {"clip_id": cid, "path": p, "bytes": _size(p), "created": created}
