@@ -111,7 +111,6 @@ export async function render(main, params) {
     skipped: 'Skipped. Instagram and TikTok are posted directly (see their cards below), or not at all.' };
   let socialShown = null;                         // what the panel shows, so a look redraws it only on a change
   const socialSig = (s) => JSON.stringify(s && [s.preference, s.state, s.networks, s.owned, s.confirmed, s.unconfirmed]);
-  async function loadSocial() { drawSocial(await get('/social/route').catch(() => null)); }
   function drawSocial(s) {
     socialShown = socialSig(s);
     // a redraw keeps the customer's place: the keyboard focus stays in the panel and an opened section stays open
@@ -128,7 +127,8 @@ export async function render(main, params) {
       { value: 'metricool', label: 'Through Metricool (preferred)', hint: 'Needs a Metricool account and its local sender. Optional.' },
       { value: 'direct', label: 'Directly, or not at all (skip Metricool)', hint: 'Use your own Meta and TikTok developer apps on the cards below, or leave them off.' }] });
     group.inputs.forEach((i) => i.addEventListener('change', async () => {
-      try { await put('/social/route', { route: i.value }); await loadSocial(); await load(true); } catch (e) { toast(e.message, true); await loadSocial(); }
+      try { await put('/social/route', { route: i.value }); } catch (e) { toast(e.message, true); }
+      await load(true).catch((e) => toast(e.message, true));   // the same look draws the panel, so a refusal shows the saved choice again
     }));
     const done = Object.entries(s.confirmed || {}).map(([n, c]) => `${n}: ${c} confirmed`).join(', ');
     const open = Object.entries(s.unconfirmed || {}).map(([n, c]) => `${n}: ${c} not confirmed yet`).join(', ');
@@ -176,15 +176,26 @@ export async function render(main, params) {
     return el;
   }
 
+  let turn = 0;
+  let drawn = 0;
+  let owed = false;                               // a forced draw that a newer look overtook is still owed
   async function load(force = true) {
+    const look = ++turn;
+    owed = owed || force;
     const [rows, test, social] = await Promise.all([
       get('/destinations').then((d) => list(d, 'destinations')),
       get('/publish/test-mode').catch(() => null),
       get('/social/route').catch(() => null)]);
-    // the panel, the badges and the cards all draw from this one answer about the route
-    if (socialSig(social) !== socialShown) drawSocial(social);
+    const badges = await intentSwitch('post', { dests: rows, social });
+    // The panel, the badges and the cards are drawn together from one look, and never from a look older than
+    // the one already shown: an answer that arrives late changes nothing.
+    if (look < drawn) return;
+    drawn = look;
+    if (owed || socialSig(social) !== socialShown) drawSocial(social);
+    swapIfChanged(intents, badges);
     const sig = JSON.stringify([rows, test, social && [social.state, social.networks, social.owned]]);
-    if (!force && sig === last) return;
+    if (!owed && sig === last) return;
+    owed = false;
     last = sig;
     const real = rows.filter((d) => !d.test);
     const mine = real.filter((d) => chosen.includes(d.provider));
@@ -192,7 +203,6 @@ export async function render(main, params) {
     redraw(list_, [testCard(rows.find((d) => d.test), test, load),
       mine.length ? h('h2', { class: 'group-label' }, 'Picked during setup') : null, mine.map((d) => routed(d, social)),
       mine.length && other.length ? h('h2', { class: 'group-label' }, 'Other destinations') : null, other.map((d) => routed(d, social))]);
-    swapIfChanged(intents, await intentSwitch('post', { dests: rows, social }));
     announceChanges(seen, real.map((d) => [d.label, `${statusOf(d)[0]}${d.status === 'connected' && d.account ? ` as ${d.account}` : ''}, posting ${d.enabled ? 'on' : 'off'}`]));
   }
   await Promise.all([loadMode().catch((e) => clear(modeBox, h('p', { class: 'error' }, e.message))),

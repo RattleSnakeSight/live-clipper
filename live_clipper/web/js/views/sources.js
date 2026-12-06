@@ -29,14 +29,24 @@ export async function render(main, params) {
 
   // force: the customer did something, so draw again. Otherwise only when the answer changed, so nothing they
   // opened or focused is disturbed by a look that found nothing new.
+  let turn = 0;
+  let drawn = 0;
+  let owed = false;                               // a forced draw that a newer look overtook is still owed
   async function load(force = true) {
+    const look = ++turn;
+    owed = owed || force;
     const rows = list(await get('/sources'), 'sources');
+    // the two badges above also count the posting side, which can change while the sources did not
+    const badges = await intentSwitch('watch', { sources: rows });
+    // Nothing is drawn from a look older than the one already shown: an answer that arrives late changes nothing.
+    if (look < drawn) return;
+    drawn = look;
     clearTimeout(timer);
     if (rows.some((s) => s.pending && s.pending.state === 'waiting')) timer = setTimeout(() => load(false).catch(() => {}), 4000);
-    // the two badges above also count the posting side, which can change while the sources did not
-    swapIfChanged(intents, await intentSwitch('watch', { sources: rows }));
+    swapIfChanged(intents, badges);
     const sig = JSON.stringify(rows);
-    if (!force && sig === last) return;
+    if (!owed && sig === last) return;
+    owed = false;
     last = sig;
     const mine = rows.filter((s) => chosen.includes(s.platform));
     const other = rows.filter((s) => !chosen.includes(s.platform));

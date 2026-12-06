@@ -581,6 +581,75 @@ def test_an_open_page_follows_the_route_from_connected_to_held_and_says_unknown_
     assert not page.js_errors
 
 
+@pytest.mark.parametrize("where, late", [("destinations", "social/route"), ("destinations", "sources"),
+                                         ("sources", "social/route")])
+def test_an_older_connected_answer_that_arrives_late_does_not_undo_a_newer_held_state(
+        server, make_page, where, late):
+    srv = server(seed=True, social_sender={"networks": ["instagram", "tiktok"]})
+    page = open_page(make_page, srv, where)
+    post = page.get_by_role("navigation", name="Account pages").get_by_role(
+        "link", name=re.compile("Post my clips"))
+    expect(post).to_contain_text("3 of 3 platforms connected")
+    held = []
+
+    def answer(route):
+        if held:
+            route.continue_()
+        else:                                                        # answered now, while the sender is
+            held.append((route, route.fetch()))                      # connected, and delivered later
+
+    page.route(f"**/api/{late}", answer)
+    back = "() => window.dispatchEvent(new Event('focus'))"
+    page.evaluate(back)                                              # a look that will be answered late
+    for _ in range(100):
+        if held:
+            break
+        page.wait_for_timeout(50)
+    assert held
+    gone = {"sender": {"networks": [], "owned": ["instagram", "tiktok"]}}
+    assert page.request.put(f"{srv.url}/api/_mock/social", data=gone).ok
+    page.evaluate(back)                                              # a newer look: the sender has stopped
+    expect(post).to_contain_text("1 of 3 platforms connected")
+    held[0][0].fulfill(response=held[0][1])                          # the older, connected answer arrives
+    page.wait_for_timeout(400)
+    expect(post).to_contain_text("1 of 3 platforms connected")
+    if where == "destinations":
+        expect(page.locator("#social-route")).to_contain_text("not reporting that it can post right now")
+        expect(page.locator("#dest-tiktok [data-via]")).to_contain_text("not counted as connected")
+    assert not page.js_errors
+
+
+def test_a_refused_route_choice_shows_the_saved_choice_again_also_when_a_newer_look_overtakes_it(
+        server, make_page):
+    srv = server(seed=True)
+    page = open_page(make_page, srv, "destinations")
+    panel, held = page.locator("#social-route"), []
+    saved = panel.get_by_label("Through Metricool (preferred)")
+
+    def answer(route):
+        if route.request.method == "PUT":                            # the choice cannot be saved
+            route.fulfill(status=500, json={"detail": "The choice could not be saved."})
+        elif held:
+            route.continue_()
+        else:                                                        # the look after the refusal is slow
+            held.append((route, route.fetch()))
+
+    page.route("**/api/social/route", answer)
+    panel.get_by_label("Directly, or not at all (skip Metricool)").check()
+    expect(page.get_by_text("The choice could not be saved.")).to_be_visible()
+    for _ in range(100):
+        if held:
+            break
+        page.wait_for_timeout(50)
+    assert held
+    page.evaluate("() => window.dispatchEvent(new Event('focus'))")   # a newer look finishes first
+    expect(saved).to_be_checked()                                    # the redraw the refusal asked for
+    held[0][0].fulfill(response=held[0][1])
+    page.wait_for_timeout(400)
+    expect(saved).to_be_checked()
+    assert json.loads((srv.state_file).read_text()).get("social_route", "metricool") == "metricool"
+
+
 def test_clean_up_now_says_what_it_deletes_first_and_reject_help_says_so(server, make_page):
     srv = server()
     page = open_page(make_page, srv, "settings")
