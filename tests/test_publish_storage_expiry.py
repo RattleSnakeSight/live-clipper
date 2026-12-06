@@ -11,7 +11,7 @@ import pytest
 from publish_util import no_keyring, sb  # noqa: F401
 from test_publish_storage_reject import Rig, outside_claim, qualify, with_outside_sender
 
-from live_clipper.maintenance import UNPOSTED_KEEP_H
+from live_clipper.maintenance import FOREIGN, UNPOSTED_KEEP_H
 
 DAY = 86400.0
 KEEP_DAYS = 7
@@ -539,3 +539,87 @@ def test_a_file_with_a_clips_file_name_does_not_make_a_folder_that_clip(sb, tmp_
     assert r.m.cleanup(dry_run=True, manual=True)["actions"] == [] and r.m.cycle()["done"] == 0
     assert r.clips.clip(old)["status"] == "expired" and r.audit(old)["tracked"] == [("deleted",)]
     assert (r.folder(old) / "preview.mp4").read_bytes() == b"a different video"
+
+
+# ---- a tracked clip folder with a file of someone else's in it is never removed as a whole
+
+DOC = "unrelated-new-document.txt"
+THEIRS = {"why": f"{FOREIGN}: {DOC}"}
+
+
+def test_a_tracked_folder_with_someone_elses_file_in_it_is_kept_by_every_pass_and_says_why(sb, tmp_path):
+    r = rig(sb, tmp_path, "expire_unposted")
+    was_posted, never_posted = posted(r), r.clip()
+    at(r, KEEP_DAYS * DAY + 60)                                # both are long due
+    for c in (was_posted, never_posted):
+        (r.folder(c) / DOC).write_text("mine, not the app's")
+    theirs = [{"clip_id": str(c), **THEIRS} for c in sorted((was_posted, never_posted))]
+    for manual in (False, True):                               # the timer's plan and Clean up now
+        pre = r.m.cleanup(dry_run=True, manual=manual)
+        assert pre["actions"] == [] and sorted(pre["held"], key=lambda h: int(h["clip_id"])) == theirs
+    assert r.m.cycle()["done"] == 0
+    for c in (was_posted, never_posted):
+        assert (r.folder(c) / DOC).exists() and r.clips.clip(c)["status"] == "ready"
+        (r.folder(c) / DOC).unlink()                           # the file is moved out: the cleanup carries on
+    assert r.m.cycle()["done"] == 2 and not r.folder(was_posted).exists() and not r.folder(never_posted).exists()
+
+
+def test_a_file_that_arrives_after_the_preview_stops_the_confirmed_removal(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    cid, other = posted(r), posted(r)
+    at(r, KEEP_DAYS * DAY + 60)
+    pre = r.m.cleanup(dry_run=True, manual=True)
+    assert sorted(a["clip_id"] for a in pre["actions"]) == sorted((str(cid), str(other)))
+    (r.folder(cid) / DOC).write_text("saved here a moment ago")
+    out = r.m.cleanup(dry_run=False, manual=True, plan_id=pre["plan_id"])
+    kept = [x for x in out["results"] if x["outcome"] == "kept"]
+    assert out["done"] == 1 and [(x["clip_id"], x["why"]) for x in kept] == [(str(cid), THEIRS["why"])]
+    assert r.m.cleanup(dry_run=True, manual=True)["held"] == [{"clip_id": str(cid), **THEIRS}]
+    assert (r.folder(cid) / DOC).exists() and not r.folder(other).exists()
+    assert r.clips.clip(cid)["status"] == "ready" and r.clips.clip(other)["status"] == "expired"
+
+
+def test_reject_and_the_trash_leave_such_a_folder_alone_too(sb, tmp_path):
+    r = Rig(sb, tmp_path)                                      # the defaults: a week in the trash first
+    r.w.ctx.settings.set("storage.retention_days", KEEP_DAYS)
+    asked, clean, mine = r.clip(), posted(r), posted(r)
+    (r.folder(asked) / DOC).write_text("mine")
+    out = r.m.reject_clip(asked)                               # the Reject button
+    assert out["removed"] is False and out["kept_because"] == THEIRS["why"] and (r.folder(asked) / DOC).exists()
+    (r.folder(mine) / DOC).write_text("mine")
+    at(r, KEEP_DAYS * DAY + 60)
+    r.m.cycle()                                                # only the clean one moves to the trash
+    assert not r.folder(clean).exists() and (r.folder(mine) / DOC).exists()
+    parked = list((r.root / "trash").iterdir())
+    assert len(parked) == 1
+    (parked[0] / DOC).write_text("put into the trash folder by hand")
+    at(r, (KEEP_DAYS + 30) * DAY)                              # long past the trash's own week
+    assert r.m.cycle()["done"] == 0 and (parked[0] / DOC).exists()
+    (parked[0] / DOC).unlink()
+    assert r.m.cycle()["done"] == 1 and not parked[0].exists()
+
+
+def test_the_apps_own_files_never_count_as_someone_elses(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    cid = posted(r)
+    d = r.folder(cid)
+    for name in ("audio.wav", "transcript.json", "thumbnail.jpg", "final_es.mp4", "captions/en.srt",
+                 "captions/en.vtt", "captions/es.ass", ".edit/COMMIT.json", ".edit/final_en.mp4",
+                 "final_en.123.456.part.mp4", "hook_en.txt", "audio_pre.wav", "audio_tail.wav"):
+        (d / name).parent.mkdir(exist_ok=True)
+        (d / name).write_bytes(b"x")
+    assert r.m._foreign(cid, d) == ""
+    at(r, KEEP_DAYS * DAY + 60)
+    assert r.m.cycle()["done"] >= 1 and not d.exists()
+
+
+def test_a_file_that_arrives_between_the_plan_and_the_removal_itself_stops_it_too(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    cid = posted(r)
+    at(r, KEEP_DAYS * DAY + 60)
+    acts = r.m.plan()
+    assert [a.clip_id for a in acts] == [str(cid)]
+    (r.folder(cid) / DOC).write_text("saved here just now")    # after the pass planned, before it deletes
+    res = r.m.execute(acts)
+    assert res["done"] == 0 and [(x["outcome"], x["why"]) for x in res["results"]] == [("kept", THEIRS["why"])]
+    assert (r.folder(cid) / DOC).exists() and r.clips.clip(cid)["status"] == "ready"

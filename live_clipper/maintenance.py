@@ -91,6 +91,7 @@ ORIGINAL_NAME = "source.ts"
 # every name this app writes into a clip's folder; a folder holding anything else is not treated as a clip's own
 OWN_FILES = ("source.ts", "preview.mp4", "audio.wav", "final_*.mp4", "transcript.json", "thumbnail.jpg",
              "captions/*.srt", "captions/*.vtt", "captions/*.ass", ".edit/*", *TEMP_PATTERNS)
+FOREIGN = "its folder holds a file that is not this clip's"   # such a folder is never removed as a whole
 TERMINAL = {"published", "failed", "cancelled", "canceled", "skipped"}
 SENT = ("published", "private", "draft")             # a delivery that reached the platform and is settled
 UNSENT = ("queued", "held", "paused", "blocked", "waiting_language")   # the provider was never asked
@@ -507,6 +508,8 @@ class Maintenance:
             return {"removed": False, "freed_bytes": 0, "kept_because": "it is being rendered now"}
         if self._shared_with(p, cid):
             return {"removed": False, "freed_bytes": 0, "kept_because": "the folder is shared with another clip"}
+        if name := self._foreign(cid, p):
+            return {"removed": False, "freed_bytes": 0, "kept_because": f"{FOREIGN}: {name}"}
         before = _size(p) if p.exists() else 0
         self._rm(p)
         left = _size(p) if p.exists() else 0
@@ -561,14 +564,26 @@ class Maintenance:
         f = c.get("files") or {}
         media = [n for n in (f.get("source"), f.get("preview"), *(f.get("final") or {}).values())
                  if isinstance(n, str) and n]
-        if not media or not all((folder / n).is_file() for n in media):
-            return False
+        return bool(media) and all((folder / n).is_file() for n in media) and not self._foreign(cid, folder)
+
+    def _foreign(self, clip_id, folder: Path) -> str:
+        """The first file in a clip's folder that this app did not put there ("" = none): a name that is neither
+        one the app writes into a clip folder (OWN_FILES) nor on the clip's record. A folder with such a file is
+        never deleted, trashed or purged as a whole; the file may be the user's own."""
+        if is_link(folder) or not folder.is_dir():
+            return ""
+        known, cid = set(), str(clip_id)
+        if cid.isdigit():
+            from .store import Store
+            f = (Store(self.ctx.db).clip(int(cid)) or {}).get("files") or {}
+            known = {n for n in (f.get("source"), f.get("preview"), f.get("audio"), *(f.get("final") or {}).values())
+                     if isinstance(n, str)}
         for dirpath, _, names in os.walk(folder):
-            for n in names:
+            for n in sorted(names):
                 rel = Path(dirpath, n).relative_to(folder).as_posix()
-                if rel not in media and not any(fnmatch.fnmatch(rel, pat) for pat in OWN_FILES):
-                    return False
-        return True
+                if rel not in known and not any(fnmatch.fnmatch(rel, pat) for pat in OWN_FILES):
+                    return rel
+        return ""
 
     def reconcile(self) -> int:
         """Bring the clip rows in line with the disk. Marks (see _expire) a clip whose files this app removed in a
@@ -734,20 +749,31 @@ class Maintenance:
         cfg, now = sc["cfg"], self.clock()
         acts: list[Action] = []
         freed = 0
+        held: list[dict] = []                          # clips whose turn came but that stay for now, with why
+        holds: dict = {}
+
+        def alien(clip_id, path) -> bool:
+            """Is there a file in this folder that the app did not put there? Then the folder is not removed as a
+            whole. Asked when its turn comes and before its bytes count as freed, and again at the removal."""
+            key = ("folder", str(path))
+            if key not in holds:
+                name = self._foreign(clip_id, Path(path))
+                holds[key] = f"{FOREIGN}: {name}" if name else ""
+                if name and clip_id is not None:
+                    held.append({"clip_id": clip_id, "why": holds[key]})
+            return bool(holds[key])
+
         for t in sorted(sc["temp"], key=lambda t: str(t["path"])):
             acts.append(Action("delete_temp", str(t["path"]), None, t["bytes"], "temporary render file"))
             freed += t["bytes"]
         planned_trash = set()
         for t in sorted(sc["trash"], key=lambda t: t["purge_after"]):
-            if t["purge_after"] <= now or not cfg["trash_keep_h"]:   # no trash time (any more): it goes at once
+            if (t["purge_after"] <= now or not cfg["trash_keep_h"]) and not alien(t["clip_id"], t["path"]):
                 acts.append(Action("purge_trash", str(t["path"]), t["clip_id"], t["bytes"], "trash keep time passed"))
                 planned_trash.add(t["path"])
                 freed += t["bytes"]
         posted = sorted((u for u in sc["units"] if u["posted_at"] is not None and not u.get("shared", True)
                          and not u.get("busy", True)), key=lambda u: u["posted_at"])
-        held: list[dict] = []                          # clips whose turn came but that are still needed, with why
-        holds: dict = {}
-
         def hold(u: dict) -> str:
             """Why an upload or an outside sender still needs this clip ("" = nothing does). Asked when its turn
             comes and before its bytes are counted as freed, so the pass takes the next clip instead; asked again
@@ -763,7 +789,8 @@ class Maintenance:
         gone = set()                                   # folders an age rule already deletes in this pass
         if "expire_posted" in cfg["rules"]:
             for u in posted:
-                if u["posted_at"] + cfg["retention_days"] * 86400 <= now and not hold(u):
+                if (u["posted_at"] + cfg["retention_days"] * 86400 <= now and not hold(u)
+                        and not alien(u["clip_id"], u["path"])):
                     why = f"posted more than {cfg['retention_days']:g} days ago"
                     if cfg["trash_keep_h"]:
                         acts.append(Action("trash_clip", str(u["path"]), u["clip_id"], 0, why))
@@ -773,7 +800,8 @@ class Maintenance:
         if "expire_unposted" in cfg["rules"]:
             for u in sc["units"]:
                 if (u["posted_at"] is None and not u.get("shared", True) and not u.get("busy", True)
-                        and u["made"] + UNPOSTED_KEEP_H * 3600 <= now and self._unposted_done(u["clip_id"])):
+                        and u["made"] + UNPOSTED_KEEP_H * 3600 <= now and self._unposted_done(u["clip_id"])
+                        and not alien(u["clip_id"], u["path"])):
                     acts.append(Action("delete_clip", str(u["path"]), u["clip_id"], u["bytes"],
                                        f"{UNPOSTED_REASON} {UNPOSTED_KEEP_H} hours"))
                     gone.add(u["path"])
@@ -787,7 +815,7 @@ class Maintenance:
         freed_extra = [0]
         if need > 0:
             for t in sorted(sc["trash"], key=lambda t: t["created"]):
-                if short() and t["path"] not in planned_trash:
+                if short() and t["path"] not in planned_trash and not alien(t["clip_id"], t["path"]):
                     acts.append(Action("purge_trash", str(t["path"]), t["clip_id"], t["bytes"], "disk cap reached"))
                     freed_extra[0] += t["bytes"]
             if "clean_when_full" in cfg["rules"]:
@@ -802,7 +830,7 @@ class Maintenance:
                 for u in posted:
                     if not short():
                         break
-                    if hold(u):
+                    if hold(u) or alien(u["clip_id"], u["path"]):
                         continue
                     acts = [x for x in acts if not (x.action == "trash_clip" and x.path == str(u["path"]))]
                     acts.append(Action("delete_clip", str(u["path"]), u["clip_id"], remaining[u["path"]],
@@ -819,6 +847,8 @@ class Maintenance:
                         # the keep time is the user's own setting: a press runs the rules now, it does not cut it
                         held.append({"clip_id": u["clip_id"],
                                      "why": f"posted less than {cfg['retention_days']:g} days ago"})
+                        continue
+                    if alien(u["clip_id"], u["path"]):
                         continue
                     orig = str(u["original"][0]) if u["original"] else None
                     acts = [x for x in acts if not (x.action in ("trash_clip", "delete_original")
@@ -901,6 +931,8 @@ class Maintenance:
         if a.reason.startswith("posted more than") and (      # a cross-post since the plan restarts the keep time
                 self.posted_at(a.clip_id) or 0) + self.config()["retention_days"] * 86400 > self.clock():
             return "it was posted again since this cleanup was planned"
+        if a.action != "delete_original" and (name := self._foreign(a.clip_id, p)):
+            return f"{FOREIGN}: {name}"                # put there since the plan, or before this check existed
         return ""
 
     def execute(self, acts: list[Action], expect: dict | None = None) -> dict:
@@ -938,6 +970,9 @@ class Maintenance:
                     if not (p.parent == trash_dir and TRASH_RE.match(p.name) and not p.is_symlink()):
                         log.warning("refusing to purge unexpected trash path %s", p.name)
                         note(a, "kept", "it is not an entry of the app's trash")
+                        continue
+                    if name := self._foreign(a.clip_id, p):
+                        note(a, "kept", f"{FOREIGN}: {name}")
                         continue
                     before = _size(p)
                     self._rm(p)
@@ -1063,7 +1098,10 @@ class Maintenance:
             for i in entry["items"]:
                 a = fresh.get(tuple(i["key"]))
                 if a is None:
-                    left.append({**i["public"], "outcome": "kept", "why": "it is no longer eligible", "freed_bytes": 0})
+                    pub = i["public"]                  # say so when a file of someone's arrived since the preview
+                    name = self._foreign(pub.get("clip_id"), root / pub["path"]) if pub.get("clip_id") else ""
+                    left.append({**pub, "outcome": "kept", "freed_bytes": 0,
+                                 "why": f"{FOREIGN}: {name}" if name else "it is no longer eligible"})
                 else:
                     run.append(a)
             res = self.execute(run, expect={tuple(i["key"]): i["identity"] for i in entry["items"]})

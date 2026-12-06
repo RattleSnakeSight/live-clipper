@@ -200,6 +200,17 @@ def test_storage_cleanup_asks_publishing_before_deleting(tmp_path):
     assert e.m.plan() == []                                # under the cap now: nothing waits on the held clip
 
 
+def test_at_the_disk_limit_a_folder_with_someone_elses_file_is_skipped_for_the_next_clip(tmp_path):
+    e = Env(tmp_path, **{"storage.cap_gb": 1, "storage.retention_days": 365})
+    clips = [e.clip(i, 400, posted_days_ago=10 - i) for i in (1, 2, 3)]
+    (clips[0] / "unrelated-new-document.txt").write_text("mine")
+    acts, held = e.m._plan()
+    assert [(a.action, a.clip_id) for a in acts] == [("delete_clip", "2")]      # not counted as freed, so the
+    assert [h["clip_id"] for h in held] == ["1"] and "not this clip's" in held[0]["why"]   # next one is taken
+    e.m.execute(acts)
+    assert clips[0].exists() and not clips[1].exists() and e.m.plan() == []
+
+
 def test_a_hold_that_starts_after_the_plan_is_still_respected_when_the_plan_runs(tmp_path):
     e = Env(tmp_path, **{"storage.cap_gb": 1, "storage.retention_days": 365})
     clips = [e.clip(i, 400, posted_days_ago=10 - i) for i in (1, 2, 3)]

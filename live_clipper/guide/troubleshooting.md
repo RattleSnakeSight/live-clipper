@@ -93,6 +93,10 @@ keep time, and clips that are waiting, approved, being posted, shared by another
 Under the storage figures, Settings also says when the automatic cleanup last looked, when files were last
 removed and when the next clip's time is up.
 
+A clip folder that holds a file Live Clipper did not put there is never deleted, by a rule, by Clean up now
+or by Reject: the file may be yours. The preview names the clip and the file. Move the file out of the folder
+and the cleanup carries on.
+
 A clip whose files were removed stays on record with the state **Files removed**, so the app still knows
 where it was posted and does not post it twice. It leaves the library and the dashboard for good. A link to
 its page still opens and shows where it was posted; it can no longer be played, changed or posted. A clip that a separate sender program (such
