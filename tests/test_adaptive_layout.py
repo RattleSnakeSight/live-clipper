@@ -224,3 +224,47 @@ def test_a_stream_overlay_along_the_bottom_is_kept_out_when_the_face_allows():
     seg = A.plan(clip(6, lambda t: [close]), FPS, W, H, overlay_top=top)[0]
     x, y, cw, ch = A.crop(seg, W, H)
     assert y + ch <= top * H + 1 and y <= close["y"] * H and not seg["flags"]
+
+
+# ---------------------------------------------------------------- the crop following people smoothly
+def _pan(who, seconds=8, fps=8):
+    seg = A.plan(clip_at(seconds, who, fps), fps, W, H)[0]
+    x0, _, cw, _ = A.crop(seg, W, H)
+    return seg, cw, A.pan(seg, W, H)
+
+
+def clip_at(seconds, who, fps):
+    return [list(who(i / fps)) for i in range(int(seconds * fps))]
+
+
+def test_the_crop_keeps_still_while_the_person_only_shifts_a_little():
+    jitter = 0.004  # detection noise of a person sitting still
+    _, cw, xs = _pan(lambda t: [{**HOST, "x": HOST["x"] + jitter * ((int(t * 8) % 3) - 1)}])
+    assert max(x for _, x in xs) - min(x for _, x in xs) <= 1
+
+
+def test_a_single_odd_sighting_does_not_move_the_crop():
+    _, cw, xs = _pan(lambda t: [{**HOST, "x": 0.6} if abs(t - 4) < 0.06 else HOST])
+    assert max(x for _, x in xs) - min(x for _, x in xs) <= 1
+
+
+def test_the_crop_follows_a_move_at_once_and_smoothly_and_keeps_the_person_whole():
+    def at(t):  # sits still, walks right over one second from 3 s, then sits still again
+        return {**HOST, "x": 0.30 + 0.25 * min(max(t - 3, 0), 1)}
+
+    seg, cw, xs = _pan(lambda t: [at(t)])
+    for t, x in xs:
+        f = at(t)
+        assert x <= f["x"] * W and x + cw >= (f["x"] + f["w"]) * W, (t, x)  # whole at every moment
+        if 3.4 <= t <= 3.6:  # mid-move: the crop is already moving with them, not waiting for the end
+            assert abs(x + cw / 2 - (f["x"] + f["w"] / 2) * W) <= A.DEADBAND * cw + 0.06 * W
+    steps = [abs(b - a) for (_, a), (_, b) in zip(xs, xs[1:], strict=False)]
+    assert max(steps) <= 0.25 * W / 8 * 1.6  # never a jump bigger than the walk itself covers per sample
+    assert xs[0][1] == xs[5][1] and xs[-1][1] == xs[-6][1]  # still before and after
+
+
+def test_samples_are_timed_at_the_moment_they_show():
+    seg, _, xs = _pan(lambda t: [HOST], seconds=2, fps=4)
+    assert xs[0][0] == 0.125 and seg["extents"][0][0] == 0.125  # sample i shows (i + 0.5) / fps
+    exact = A.plan(clip_at(2, lambda t: [HOST], 4), 4, W, H, times=[i / 4 for i in range(8)])[0]
+    assert A.pan(exact, W, H)[1][0] == 0.25 and exact["extents"][1][0] == 0.25  # or the times given

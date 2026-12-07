@@ -17,12 +17,18 @@ the remaining person is followed; when nobody is left, the whole picture is show
 
 from __future__ import annotations
 
+import math
+
 MIN_HOLD = 2.0  # seconds a layout is kept at least
+MIN_PART = 0.5  # seconds: a shorter part (a missed sighting at a cut in the stream) joins the next one
 DROPOUT = 1.0  # a two-person layout hides an absence only up to this long (a missed detection, a glance away)
 PRESENT = 0.6  # a person counts as present in a moment when seen in this share of the frames around it
 WINDOW = 1.0  # seconds around each moment used to judge who is present
 SMALL_FACE = 0.1  # a face under this share of the picture height sits in a small camera window
 LINK = 0.15  # how far (share of the picture) a face may move between sightings and still be the same person
+DEADBAND = 0.05  # share of the crop width the people may move before the crop follows (no jitter at rest)
+MARGIN = 0.12  # share of the crop width kept between a group's outermost face and the crop's edge
+EASE = 0.2  # seconds over which a crop movement starts and stops (centred, so it adds no delay)
 OUT_W, OUT_H = 1080, 1920
 
 
@@ -61,9 +67,16 @@ def _apart(a: dict, b: dict, src_w: int, src_h: int) -> bool:
 
 
 def plan(
-    faces: list[list[dict]], fps: float, src_w: int, src_h: int, overlay_top: float | None = None
+    faces: list[list[dict]],
+    fps: float,
+    src_w: int,
+    src_h: int,
+    overlay_top: float | None = None,
+    times: list[float] | None = None,
 ) -> list[dict]:
-    """Segments [{start, end, kind, people: [box...], cam, flags, why}] covering the clip, in seconds."""
+    """Segments [{start, end, kind, people: [box...], cam, flags, why}] covering the clip, in seconds.
+    Sample i covers i/fps to (i+1)/fps; `times` gives the moment each sample shows (seconds from the clip's
+    start), by default (i + 0.5)/fps as framing.frames reports them."""
     n = len(faces)
     if not n:
         return []
@@ -105,6 +118,17 @@ def plan(
     if len(merged) > 1 and merged[0][1] - merged[0][0] + 1 < hold and set(merged[1][2]) <= set(merged[0][2]):
         merged[1][0] = merged[0][0]  # a brief opening with someone extra: start with the next layout
         merged.pop(0)
+    flash = max(1, int(round(MIN_PART * fps)))
+    k = 0
+    while len(merged) > 1 and k < len(merged):  # too short to see as a layout (a missed sighting at a cut)
+        if merged[k][1] - merged[k][0] + 1 >= flash:
+            k += 1
+        elif k + 1 < len(merged):
+            merged[k + 1][0] = merged[k][0]  # the next layout starts a moment early
+            merged.pop(k)
+        else:
+            merged[k - 1][1] = merged[k][1]
+            merged.pop(k)
     by_id = {id(t): t for t in T}
     out = []
     for a, b, who in merged:
@@ -123,10 +147,16 @@ def plan(
                     }
                 )
         extents = []  # (time, top, bottom) of the people's faces, frame by frame, for placing each phrase
+        path, last = [], {}  # (time, left, right) of the people shown, a missed sighting kept where it was
         for i in range(a, b + 1):
+            at = round(times[i] if times else (i + 0.5) / fps, 3)
             fs = [by_id[tid][i] for tid in who if i in by_id[tid]]
             if fs:
-                extents.append((round(i / fps, 3), min(f["y"] for f in fs), max(f["y"] + f["h"] for f in fs)))
+                extents.append((at, min(f["y"] for f in fs), max(f["y"] + f["h"] for f in fs)))
+            last.update({tid: by_id[tid][i] for tid in who if i in by_id[tid]})
+            if last:
+                seen = last.values()
+                path.append((at, min(f["x"] for f in seen), max(f["x"] + f["w"] for f in seen)))
         others = []  # people on camera in this part but not shown on purpose (a third person, a passer-by)
         for t in T:
             if id(t) not in who:
@@ -142,6 +172,7 @@ def plan(
             "people": people,
             "flags": [],
             "extents": extents,
+            "path": path,
             "others": others,
             "overlay_top": overlay_top,
         }
@@ -239,6 +270,50 @@ def _crop(seg: dict, src_w: int, src_h: int) -> tuple[tuple[int, int, int, int],
 
 def _crop_notes(seg: dict, src_w: int, src_h: int) -> list[str]:
     return _crop(seg, src_w, src_h)[1]
+
+
+def pan(seg: dict, src_w: int, src_h: int) -> list[tuple[float, int]]:
+    """The follow/group crop's x over time, [(seconds, x)] at the detection times; crop() gives its size
+    and y. The crop stays still while the people move less than DEADBAND of its width, follows at once when
+    they move further, and eases over EASE seconds centred on the movement (no delay). A group's crop stays
+    still for as long as everyone fits with a MARGIN. A single odd sighting is not a move. The people shown
+    stay whole at every moment; someone kept out of the frame stays out unless that would cut the people
+    shown. The renderer interpolates between samples on every frame."""
+    x0, _, cw, _ = crop(seg, src_w, src_h)
+    path = seg.get("path") or []
+    if len(path) < 2:
+        return [(seg["start"], x0)]
+    c = [(lo + hi) / 2 * src_w for _, lo, hi in path]
+    c = [c[0]] + [sorted(c[i - 1 : i + 2])[1] for i in range(1, len(c) - 1)] + [c[-1]]
+    held, x = [], c[0]
+    for v, (_, left, right) in zip(c, path, strict=True):
+        dz = DEADBAND * cw
+        if len(seg["people"]) > 1:  # a group: still for as long as everyone fits with a margin
+            dz = max(dz, (cw - (right - left) * src_w) / 2 - MARGIN * cw)
+        x = min(max(x, v - dz), v + dz)
+        held.append(x)
+    ts = [t for t, _, _ in path]
+    eased = []
+    for t in ts:
+        w = [(math.exp(-(((u - t) / EASE) ** 2) / 2), h) for u, h in zip(ts, held, strict=True)
+             if abs(u - t) <= 3 * EASE]
+        eased.append(sum(a * h for a, h in w) / sum(a for a, _ in w))
+    lo, hi = 0, src_w - cw
+    if "another person is partly in the frame" not in seg["flags"]:
+        for o in seg.get("others", []):
+            ol, orr = o["x"] * src_w, (o["x"] + o["w"]) * src_w
+            if orr <= x0:
+                lo = max(lo, orr)
+            elif ol >= x0 + cw:
+                hi = min(hi, ol - cw)
+            else:  # taken fully in
+                lo, hi = max(lo, orr - cw), min(hi, ol)
+    out = []
+    for (t, left, right), v in zip(path, eased, strict=True):
+        x = min(max(v - cw / 2, lo), hi)
+        x = min(max(x, right * src_w - cw), left * src_w)  # the people shown stay whole
+        out.append((t, int(round(min(max(x, 0), src_w - cw)))))
+    return out
 
 
 def overlay_top(frames, still: float = 2.5, share: float = 0.6) -> float | None:
