@@ -115,3 +115,16 @@ def test_schema_endpoints_describe_every_field(client):
     fmt = client.get("/api/formats/schema").json()
     assert fmt["properties"]["scoring"]["description"]
     assert fmt["$defs"]["Scoring"]["properties"]["min_score"]["description"]
+
+
+def test_routing_by_the_streams_game_is_off_by_default_and_only_takes_supported_games(client):
+    got = client.get("/api/formats/routing").json()
+    assert got["on"] is False and got["ids"] == []
+    assert [g["id"] for g in got["games"]] == ["gta-vi", "fortnite", "marvel-rivals"]  # never the hidden one
+    bad = client.put("/api/formats/routing", json={"on": True, "ids": ["unrouted"]})
+    assert bad.status_code >= 400
+    assert client.get("/api/formats/routing").json()["on"] is False  # nothing saved
+    ids = ["fortnite", "fortnite", "marvel-rivals"]
+    ok = client.put("/api/formats/routing", json={"on": True, "ids": ids})
+    assert ok.status_code == 200 and ok.json()["on"] is True
+    assert ok.json()["ids"] == ["fortnite", "marvel-rivals"]  # each game once

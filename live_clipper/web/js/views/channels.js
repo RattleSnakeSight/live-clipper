@@ -29,7 +29,8 @@ export async function render(main, params) {
   if (params[0]) return renderForm(main, params[0] === 'new' ? null : params[0]);
   const box = h('div', { id: 'channel-list', class: 'panel' });
   main.append(titleRow('Channels', 'Every channel the app watches. Start or stop one at any time.',
-    h('a', { class: 'btn primary', href: '#/channels/new', help: 'Paste a streamer link to start watching a channel.' }, 'Add channel')), box);
+    h('a', { class: 'btn primary', href: '#/channels/new', help: 'Paste a streamer link to start watching a channel.' }, 'Add channel')),
+  await routingPanel(), box);
 
   async function load() {
     const rows = list(await get('/channels'), 'channels');
@@ -39,6 +40,42 @@ export async function render(main, params) {
   }
   await load();
   return poll(load, 5000);
+}
+
+// Choosing each new clip's format from the stream's game (GET/PUT /api/formats/routing). Off by default.
+async function routingPanel() {
+  const section = h('section', { class: 'panel', id: 'routing', 'aria-labelledby': 'routing-title' },
+    h('h2', { id: 'routing-title' }, "Choose the format from the stream's game"));
+  let r;
+  try {
+    r = await get('/formats/routing');
+  } catch {
+    section.append(h('p', { role: 'alert' }, 'Could not load this setting. Reload the page to try again.'));
+    return section;
+  }
+  const sw = switchField({ id: 'routing-on', checked: r.on, label: 'Use the game in the live category',
+    help: "For each new clip of a channel without its own format, use the format of the game in the stream's "
+      + 'official live category. If the game is not ticked below, or cannot be checked, the clip waits for you '
+      + 'instead of being posted.' });
+  const games = choiceGroup({ type: 'checkbox', legend: 'Games', value: r.ids,
+    help: 'Only ticked games are used. Each has its own titles, hashtags and checks.',
+    options: r.games.map((g) => ({ value: g.id, label: g.name })) });
+  const out = h('p', { class: 'small', role: 'status' });
+  const save = h('button', { type: 'button', class: 'btn', help: 'Save this choice. It applies to clips made from now on.' }, 'Save');
+  save.addEventListener('click', busy(save, async () => {
+    try {
+      const got = await put('/formats/routing', { on: sw.input.checked, ids: games.values() });
+      out.textContent = got.on ? `Saved. New clips use ${got.ids.length} ticked ${got.ids.length === 1 ? 'game' : 'games'}.`
+        : "Saved. Off: new clips use the channel's format or the active format, as before.";
+    } catch (e) {
+      out.textContent = e instanceof ApiError ? e.message : String(e);
+    }
+  }));
+  section.append(sw.el, games.el,
+    h('p', { class: 'help' }, "A channel's own format always comes first. Clips already made keep their format. "
+      + 'Channels set to record only when the title matches still record only for their own format.'),
+    h('div', { class: 'actions' }, save), out);
+  return section;
 }
 
 function row(c, refresh) {

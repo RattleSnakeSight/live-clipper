@@ -94,6 +94,37 @@ class SelectService:
         async def list_formats():
             return {"active": formats.active_id(self.ctx.db), "formats": formats.list_formats(self.ctx.db)}
 
+        @r.get("/formats/routing")
+        @guarded
+        async def get_routing():
+            """Choosing each new capture's format from the stream's live category (live_clipper.routing)."""
+            from . import routing
+
+            db = self.ctx.db
+            names = {f["id"]: f["name"] for f in formats.list_formats(db)}
+            return {"on": bool(formats._kv_get(db, routing.ROUTE_ON)),
+                    "ids": [i for i in (formats._kv_get(db, routing.ROUTE_IDS) or []) if i in routing.GAMES],
+                    "games": [{"id": g, "name": names.get(g, g)} for g in routing.GAMES if g in names]}
+
+        @r.put("/formats/routing")
+        @guarded
+        async def set_routing(request: Request):
+            from . import routing
+
+            body = await _body(request)
+            ok = (isinstance(body, dict) and isinstance(body.get("on"), bool)
+                  and isinstance(body.get("ids"), list) and all(i in routing.GAMES for i in body["ids"]))
+            if not ok:
+                games = ", ".join(routing.GAMES)
+                raise formats.FormatError(f"body must be {{on: true|false, ids: [{games}]}}")
+            db, now = self.ctx.db, formats._now()
+            ids = sorted(set(body["ids"]))
+            for key, value in ((routing.ROUTE_ON, body["on"]), (routing.ROUTE_IDS, ids)):
+                db.execute("INSERT OR REPLACE INTO settings_kv VALUES (?, ?, ?)",
+                           (key, json.dumps(value), now))
+            self._changed("routing", None)
+            return await get_routing()
+
         @r.post("/formats", status_code=201)
         @guarded
         async def create_format(request: Request):

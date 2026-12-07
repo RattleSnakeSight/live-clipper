@@ -377,8 +377,9 @@ async function renderClip(main, id) {
     // the subtitle check holds the clip whatever an earlier decision said (it may predate the check)
     const held = clip.subtitle_review?.pending
       ? h('p', { class: 'small' }, 'Held: the subtitles need a check before this clip can be posted (see below).') : null;
-    decision.replaceChildren(held || '', reasons.length ? h('ul', { class: 'small' }, reasons.map((r) => h('li', {}, r)))
-      : h('p', { class: 'small muted' }, 'No posting decision yet.'));
+    decision.replaceChildren(held || '', routedNote(clip.trigger?.routing),
+      reasons.length ? h('ul', { class: 'small' }, reasons.map((r) => h('li', {}, r)))
+        : h('p', { class: 'small muted' }, 'No posting decision yet.'));
     statusSlot.replaceChildren(pill(CLIP_STATES, clipStatus(clip)));
     reviewActions.hidden = clip.status !== 'ready' || removed();
     postAnyway.hidden = rejected() || !Object.keys(clip.media?.final || {}).length;
@@ -543,4 +544,12 @@ function postNewButton(clip, dest, refresh) {
       toast('Sent for posting.');
       await refresh();
     });
+}
+
+// How this clip's format was chosen when it was captured (live_clipper.routing); nothing for older clips.
+function routedNote(r) {
+  if (!r) return '';
+  if (r.held) return h('p', { class: 'small' }, `Held: the game could not be chosen automatically (${r.held}). Check the clip and post it yourself if it fits.`);
+  if (r.by === 'channel') return h('p', { class: 'small muted' }, `Format: ${r.format_id}, the channel's own choice.`);
+  return h('p', { class: 'small muted' }, `Format: ${r.format_id}, chosen from the live category "${r.category}".`);
 }
