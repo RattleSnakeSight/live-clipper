@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import threading
 from pathlib import Path
 
 from . import subs
@@ -59,29 +60,44 @@ def unfit(ass_path, fontsdir=None, timeout: float = 300) -> list[dict]:
         vf = "ass='" + sheet.as_posix().replace(":", "\\:") + "'"
         if fontsdir:
             vf += ":fontsdir='" + Path(fontsdir).as_posix().replace(":", "\\:") + "'"
-        p = subprocess.Popen(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
-                              f"color=0x808080:s={w}x{h}:r={FPS}:d={len(states) * slot:.2f}", "-vf", vf,
-                              "-frames:v", str(len(states)), "-f", "rawvideo", "-pix_fmt", "gray", "-"],
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         found: dict[str, float] = {}
         order = list(states.values())
         k = 0
-        try:  # one frame at a time: many states at full size do not fit in memory at once
-            while len(buf := p.stdout.read(w * h)) == w * h:
-                g = np.frombuffer(buf, np.uint8).reshape(h, w)
-                start, phrase = order[k] if k < len(order) else (0.0, "")
-                k += 1
-                ys, xs = np.nonzero(np.abs(g.astype(np.int16) - GREY) > 6)
-                if len(xs) and not (xs.min() >= box[0] and ys.min() >= box[1] and xs.max() < box[2]
-                                    and ys.max() < box[3]):
-                    found.setdefault(phrase, round(start, 2))
-            err = p.stderr.read()
-            rc = p.wait(timeout)
-        finally:
-            if p.poll() is None:
+        expired = threading.Event()
+        with open(Path(tmp) / "ffmpeg.err", "w+b") as err:  # a file, not a pipe: a chatty FFmpeg cannot block
+            p = subprocess.Popen(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                                  f"color=0x808080:s={w}x{h}:r={FPS}:d={len(states) * slot:.2f}", "-vf", vf,
+                                  "-frames:v", str(len(states)), "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                                 stdout=subprocess.PIPE, stderr=err)
+
+            def stop():  # the whole drawing, reads included, is bounded: a stalled FFmpeg is ended
+                expired.set()
                 p.kill()
+
+            watchdog = threading.Timer(timeout, stop)
+            watchdog.start()
+            try:  # one frame at a time: many states at full size do not fit in memory at once
+                while len(buf := p.stdout.read(w * h)) == w * h:
+                    g = np.frombuffer(buf, np.uint8).reshape(h, w)
+                    start, phrase = order[k] if k < len(order) else (0.0, "")
+                    k += 1
+                    ys, xs = np.nonzero(np.abs(g.astype(np.int16) - GREY) > 6)
+                    if len(xs) and not (xs.min() >= box[0] and ys.min() >= box[1] and xs.max() < box[2]
+                                        and ys.max() < box[3]):
+                        found.setdefault(phrase, round(start, 2))
+                rc = p.wait()
+            finally:
+                watchdog.cancel()
+                if p.poll() is None:
+                    p.kill()
+                p.wait()
+                p.stdout.close()
+            err.seek(0)
+            why = err.read()[-200:].decode(errors="replace")
+    if expired.is_set():
+        raise TimeoutError(f"drawing the subtitles to check them took longer than {timeout:g} s")
     if rc != 0 or k < len(states):
-        raise RuntimeError(f"the subtitles could not be drawn to check them: {err.decode(errors='replace')[-200:]}")
+        raise RuntimeError(f"the subtitles could not be drawn to check them: {why}")
     return [{"start": s, "phrase": text} for text, s in sorted(found.items(), key=lambda kv: kv[1])]
 
 

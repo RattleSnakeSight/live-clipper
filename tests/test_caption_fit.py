@@ -114,3 +114,29 @@ def test_a_split_layout_is_checked_where_its_render_draws_the_subtitles(tmp_path
                                (1080, 1920)), encoding="utf-8")
     low = postprocess.subtitle_fit(tmp_path, {**clip, "layout": low_seam}, "en")
     assert [f["phrase"] for f in low["unfit"]] == ["one two three four five six"]  # into the bottom band
+
+
+def test_a_stalled_drawing_is_ended_in_time_and_holds_the_clip(tmp_path, monkeypatch):
+    import sys
+    import time
+
+    from live_clipper import postprocess
+
+    (tmp_path / "captions").mkdir()
+    one = [{"start": 0.0, "end": 1.0, "text": "hello there"}]
+    (tmp_path / "captions" / "en.ass").write_text(subs.to_ass(one, None, (1080, 1920)), encoding="utf-8")
+    real_popen = fit.subprocess.Popen
+
+    def stalled(cmd, **kw):  # a child that never draws anything and never exits
+        return real_popen([sys.executable, "-c", "import time; time.sleep(60)"], **kw)
+
+    monkeypatch.setattr(fit.subprocess, "Popen", stalled)
+    t0 = time.monotonic()
+    with pytest.raises(TimeoutError):
+        fit.unfit(tmp_path / "captions" / "en.ass", timeout=0.5)
+    assert time.monotonic() - t0 < 10  # ended, not waited out
+    real_unfit = fit.unfit
+    monkeypatch.setattr(fit, "unfit", lambda p, **kw: real_unfit(p, timeout=0.5))
+    clip = {"captions": {"en": {"ass": "captions/en.ass"}}, "layout": {}}
+    got = postprocess.subtitle_fit(tmp_path, clip, "en")
+    assert "could not be checked: TimeoutError" in got["unfit"][0]["phrase"]  # held for a person, not safe
