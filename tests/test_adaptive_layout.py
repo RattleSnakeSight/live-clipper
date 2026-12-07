@@ -306,3 +306,66 @@ def test_a_phrase_keeps_the_previous_place_while_it_is_clear():
     nearby = first - 60
     assert A.caption_place(seg, W, H, at=2.0, prev=nearby) == (nearby, True)  # no jump back to the usual
     assert A.caption_place(seg, W, H, at=2.0, height=A.SAFE_BOTTOM)[1] is False  # too tall to fit: for review
+
+
+# ---------------------------------------------------------- overlays on the top or sides (chat box, alerts)
+def _frames_with_chat_box(n=12, seed=3):
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    base = rng.integers(60, 90, (90, 160, 3)).astype(np.uint8)  # a calm room
+    frames = []
+    for i in range(n):
+        f = base.copy()
+        f[0:30, 0:60] = 20  # a dark chat box at the top left whose text changes every frame
+        for r in range(2, 28, 4):
+            cols = rng.choice(np.arange(2, 58), 20, replace=False)
+            f[r : r + 2, cols] = 240
+        f[40:70, 70:90] = 120 + (i % 3) * 20  # the streamer moving in the middle
+        frames.append(f)
+    return np.stack(frames)
+
+
+def test_a_changing_chat_box_is_found_and_the_moving_streamer_is_not():
+    F = _frames_with_chat_box()
+    face = {"x": 70 / 160, "y": 40 / 90, "w": 20 / 160, "h": 15 / 90}
+    boxes = A.overlay_boxes(F, [[face]] * len(F))
+    assert len(boxes) == 1
+    b = boxes[0]
+    assert b["x"] == 0 and b["y"] == 0 and b["x"] + b["w"] >= 60 / 160 and b["y"] + b["h"] >= 30 / 90
+    calm = F.copy()
+    calm[:, 0:30, 0:60] = 20  # the same box, nothing changing in it: not an overlay that moves
+    assert A.overlay_boxes(calm, [[face]] * len(F)) == []
+
+
+def test_an_overlay_is_kept_fully_out_or_fully_in_otherwise_the_part_is_flagged():
+    person = {**HOST, "x": 0.45, "y": 0.42, "h": 0.14}
+    seg = A.plan(
+        clip(6, lambda t: [person]), FPS, W, H, overlays=[{"x": 0.0, "y": 0.0, "w": 0.48, "h": 0.33}]
+    )[0]
+    x, y, cw, ch = A.crop(seg, W, H)
+    ox1, oy1 = 0.48 * W, 0.33 * H
+    out = x >= ox1 or y >= oy1  # beside it or below it
+    assert out and A.OVERLAY_CUT not in seg["flags"]
+    assert x <= person["x"] * W and x + cw >= (person["x"] + person["w"]) * W  # the person stays whole
+    wide = A.plan(
+        clip(6, lambda t: [{**person, "y": 0.2, "h": 0.3}]),
+        FPS,
+        W,
+        H,
+        overlays=[{"x": 0.0, "y": 0.0, "w": 0.5, "h": 0.33}],
+    )[0]
+    assert A.OVERLAY_CUT in wide["flags"]  # a big face under the box: no clean crop, held for a person
+
+
+def test_a_long_phrase_avoids_a_face_that_moves_into_its_place_while_it_is_shown():
+    def at(t):  # sits high, then from 8 s leans far down the picture
+        return {**HOST, "y": 0.2 if t < 8 else 0.55}
+
+    seg = A.plan(clip(12, lambda t: [at(t)]), FPS, W, H)[0]
+    y, clear = A.caption_place(seg, W, H, at=4.0, height=160, until=10.0)  # shown from 4 s to 10 s
+    assert clear
+    for t, top, bottom in seg["extents"]:
+        if 4.0 <= t <= 10.0:
+            rows = A.face_rows({**seg, "extents": [(t, top, bottom)]}, W, H, at=t, until=t)
+            assert all(y + 80 <= a or y - 80 >= b for a, b in rows), (t, y, rows)

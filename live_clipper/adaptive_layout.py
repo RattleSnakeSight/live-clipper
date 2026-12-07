@@ -81,6 +81,7 @@ def plan(
     src_h: int,
     overlay_top: float | None = None,
     times: list[float] | None = None,
+    overlays: list[dict] | None = None,
 ) -> list[dict]:
     """Segments [{start, end, kind, people: [box...], cam, flags, why}] covering the clip, in seconds.
     Sample i covers i/fps to (i+1)/fps; `times` gives the moment each sample shows (seconds from the clip's
@@ -183,6 +184,7 @@ def plan(
             "path": path,
             "others": others,
             "overlay_top": overlay_top,
+            "overlays": overlays or [],
         }
         seg.update(_layout(people, src_w, src_h))
         if seg["kind"] in ("follow", "group"):
@@ -273,7 +275,47 @@ def _crop(seg: dict, src_w: int, src_h: int) -> tuple[tuple[int, int, int, int],
                 y = int(limit * src_h) - ch
             else:
                 notes.append("a stream overlay along the bottom stays in the frame")
-    return (x, y, cw, ch), notes
+    (x, y, cw, ch), cut = _clear_overlays(seg, (x, y, cw, ch), (span_l, span_r), top, fh, src_w, src_h)
+    return (x, y, cw, ch), notes + cut
+
+
+OVERLAY_CUT = "a stream overlay (chat box, alert, banner) would be cut at the edge of the frame"
+CLOSE = 2.6  # the tightest crop (in face heights) used to keep an overlay out: a close-up, face ~38 % tall
+
+
+def _cuts(o: tuple, box: tuple) -> bool:
+    """The overlay rectangle o (pixels) is partly, not wholly, inside box (x, y, w, h)."""
+    x, y, cw, ch = box
+    ox0, oy0, ox1, oy1 = o
+    if min(ox1, x + cw) <= max(ox0, x) or min(oy1, y + ch) <= max(oy0, y):
+        return False  # outside
+    return not (ox0 >= x and ox1 <= x + cw and oy0 >= y and oy1 <= y + ch)
+
+
+def _clear_overlays(seg, box, span, top, fh, src_w, src_h):
+    """Move the crop so each overlay on screen (seg["overlays"]) is fully out of it or fully in it, keeping
+    the people's span whole: sideways out, below it, or a little closer below it. Otherwise flag it."""
+    rects = [(o["x"] * src_w, o["y"] * src_h, (o["x"] + o["w"]) * src_w, (o["y"] + o["h"]) * src_h)
+             for o in seg.get("overlays") or []]
+    for o in rects:
+        if not _cuts(o, box):
+            continue
+        x, y, cw, ch = box
+        opts = [(nx, y, cw, ch) for nx in (int(o[2]) + 1, int(o[0]) - cw)
+                if 0 <= nx <= src_w - cw and nx <= span[0] and nx + cw >= span[1]]
+        below = int(o[3]) + 1
+        if below + ch <= src_h and below <= top - 0.06 * ch:
+            opts.append((x, below, cw, ch))
+        small = int(min(ch, src_h - below)) // 2 * 2
+        if small >= fh * CLOSE and below <= top - 0.06 * small:  # closer, below it: a talk close-up
+            scw = int(small * 9 / 16) // 2 * 2
+            sx = int(min(max((span[0] + span[1]) / 2 - scw / 2, 0), src_w - scw))
+            if sx <= span[0] and sx + scw >= span[1]:
+                opts.append((sx, below, scw, small))
+        good = [b for b in opts if not any(_cuts(r, b) for r in rects)]
+        if good:
+            box = min(good, key=lambda b: (b[3] != ch, abs(b[0] - x) + abs(b[1] - y)))
+    return box, ([OVERLAY_CUT] if any(_cuts(r, box) for r in rects) else [])
 
 
 def _crop_notes(seg: dict, src_w: int, src_h: int) -> list[str]:
@@ -287,7 +329,7 @@ def pan(seg: dict, src_w: int, src_h: int) -> list[tuple[float, int]]:
     still for as long as everyone fits with a MARGIN. A single odd sighting is not a move. The people shown
     stay whole at every moment; someone kept out of the frame stays out unless that would cut the people
     shown. The renderer interpolates between samples on every frame."""
-    x0, _, cw, _ = crop(seg, src_w, src_h)
+    x0, y0, cw, ch = crop(seg, src_w, src_h)
     path = seg.get("path") or []
     if len(path) < 2:
         return [(seg["start"], x0)]
@@ -316,11 +358,73 @@ def pan(seg: dict, src_w: int, src_h: int) -> list[tuple[float, int]]:
                 hi = min(hi, ol - cw)
             else:  # taken fully in
                 lo, hi = max(lo, orr - cw), min(hi, ol)
+    if OVERLAY_CUT not in seg["flags"]:  # overlays the crop keeps clean stay clean while it moves
+        for o in seg.get("overlays") or []:
+            if (o["y"] + o["h"]) * src_h <= y0 or o["y"] * src_h >= y0 + ch:
+                continue  # above or below the crop: no constraint sideways
+            ol, orr = o["x"] * src_w, (o["x"] + o["w"]) * src_w
+            if orr <= x0:
+                lo = max(lo, orr)
+            elif ol >= x0 + cw:
+                hi = min(hi, ol - cw)
+            else:
+                lo, hi = max(lo, orr - cw), min(hi, ol)
     out = []
     for (t, left, right), v in zip(path, eased, strict=True):
         x = min(max(v - cw / 2, lo), hi)
         x = min(max(x, right * src_w - cw), left * src_w)  # the people shown stay whole
         out.append((t, int(round(min(max(x, 0), src_w - cw)))))
+    return out
+
+
+def overlay_boxes(frames, faces: list[list[dict]], change: float = 6.0, often: float = 0.25,
+                  sharp: float = 25.0) -> list[dict]:
+    """Stream overlays that change over time (a chat box, alerts), from frames (n, h, w, 3) and the faces seen
+    in them: cells of a 16 x 9 grid where the picture changes in more than `often` of frame pairs and has
+    dense sharp edges (text), away from the people (their faces widened, down to the bottom). Each group of at
+    least two touching cells is one overlay {x, y, w, h} (shares of the picture), with a cell of margin."""
+    import numpy as np
+
+    g = np.asarray(frames, np.float32).mean(axis=3)
+    if len(g) < 4:
+        return []
+    n, h, w = g.shape
+    gh, gw = 9, 16
+    ch_, cw_ = h // gh, w // gw
+
+    def grid(a):
+        a = a[..., : gh * ch_, : gw * cw_]
+        return a.reshape(*a.shape[:-2], gh, ch_, gw, cw_).mean(axis=(-3, -1))
+
+    moving = (grid(np.abs(np.diff(g, axis=0))) > change).mean(axis=0)
+    edge = np.abs(np.diff(g, axis=2))[:, :-1, :] + np.abs(np.diff(g, axis=1))[:, :, :-1]
+    dense = grid(np.pad(edge, ((0, 0), (0, 1), (0, 1)))).mean(axis=0)
+    hot = (moving > often) & (dense > sharp)
+    for fs in faces:  # the people move and have edges too: never an overlay
+        for f in fs:
+            c0 = max(0, int((f["x"] - f["w"]) * gw))
+            c1 = min(gw, int((f["x"] + 2 * f["w"]) * gw) + 1)
+            hot[max(0, int((f["y"] - 0.25 * f["h"]) * gh)):, c0:c1] = False
+    seen, out = np.zeros_like(hot), []
+    for r in range(gh):
+        for c in range(gw):
+            if not hot[r, c] or seen[r, c]:
+                continue
+            stack, cells = [(r, c)], []
+            seen[r, c] = True
+            while stack:
+                a, b = stack.pop()
+                cells.append((a, b))
+                for da, db in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    y2, x2 = a + da, b + db
+                    if 0 <= y2 < gh and 0 <= x2 < gw and hot[y2, x2] and not seen[y2, x2]:
+                        seen[y2, x2] = True
+                        stack.append((y2, x2))
+            if len(cells) >= 2:  # one cell of margin all round: an overlay is never under-measured
+                rs, cs = [a for a, _ in cells], [b for _, b in cells]
+                r0, r1 = max(0, min(rs) - 1), min(gh, max(rs) + 2)
+                c0, c1 = max(0, min(cs) - 1), min(gw, max(cs) + 2)
+                out.append({"x": c0 / gw, "y": r0 / gh, "w": (c1 - c0) / gw, "h": (r1 - r0) / gh})
     return out
 
 
@@ -364,14 +468,18 @@ def panel(p: dict, src_w: int, src_h: int) -> tuple[int, int, int, int]:
     return x, y, cw, ch
 
 
-def face_rows(seg: dict, src_w: int, src_h: int, at: float | None = None) -> list[tuple[float, float]]:
+def face_rows(
+    seg: dict, src_w: int, src_h: int, at: float | None = None, until: float | None = None
+) -> list[tuple[float, float]]:
     """The rows (top, bottom) of the 1080 x 1920 output where the shown faces are: for follow and group every
-    position seen from 1.5 s before to 3 s after `at` (a phrase's start; without it, the whole segment), so a
-    face missed while the head is bowed is still avoided; for the other layouts where each face sits."""
+    position seen from 1.5 s before `at` (a phrase's start) to 0.5 s after `until` (its end; 3 s after the
+    start when not given), the whole segment without `at`, so a face missed while the head is bowed, or one
+    that moves while the phrase is shown, is still avoided; for the other layouts where each face sits."""
     kind, ps = seg["kind"], seg["people"]
     if kind in ("follow", "group"):
         _, y, _, ch = crop(seg, src_w, src_h)
-        near = [(tp, bt) for tm, tp, bt in seg.get("extents", []) if at is None or at - 1.5 <= tm <= at + 3.0]
+        end = (until if until is not None else (at or 0) + 3.0) + 0.5  # the whole time the phrase is shown
+        near = [(tp, bt) for tm, tp, bt in seg.get("extents", []) if at is None or at - 1.5 <= tm <= end]
         return [((tp * src_h - y) / ch * OUT_H, (bt * src_h - y) / ch * OUT_H)
                 for tp, bt in near or [(p["top"], p["bottom"]) for p in ps]]
     if kind == "stack":
@@ -390,7 +498,13 @@ def face_rows(seg: dict, src_w: int, src_h: int, at: float | None = None) -> lis
 
 
 def caption_place(
-    seg: dict, src_w: int, src_h: int, at: float | None = None, height: float = 200, prev: float | None = None
+    seg: dict,
+    src_w: int,
+    src_h: int,
+    at: float | None = None,
+    height: float = 200,
+    prev: float | None = None,
+    until: float | None = None,
 ) -> tuple[int, bool]:
     """(centre y, clear) of a phrase `height` pixels tall (outlines included) in the 1080 x 1920 output. It
     stays inside the platform-safe area (SAFE_*) and off the faces; it keeps the previous phrase's place
@@ -402,7 +516,7 @@ def caption_place(
     lo, hi = SAFE_TOP + half, SAFE_BOTTOM - half
     if lo > hi:  # taller than the safe area: centred in it, for review
         return int((SAFE_TOP + SAFE_BOTTOM) / 2), False
-    rows = [(t - FACE_PAD, b + FACE_PAD) for t, b in face_rows(seg, src_w, src_h, at)]
+    rows = [(t - FACE_PAD, b + FACE_PAD) for t, b in face_rows(seg, src_w, src_h, at, until)]
 
     def covered(y):
         return sum(max(0.0, min(b, y + half) - max(t, y - half)) for t, b in rows)
