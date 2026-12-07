@@ -37,16 +37,20 @@ LANGS = ("en", "es")
 
 def subtitle_fit(clip_dir: Path, clip: dict, lang: str) -> dict | None:
     """The measured fit of the subtitles a finished vertical video used (captions.fit): {"unfit": [...], "at"}.
-    None when there is nothing to check: no subtitles, or a split layout (it moves them below its seam). A file
-    that cannot be drawn is reported, never treated as fitting."""
+    A split layout is checked on the same copy its render draws (render.split_ass: below the seam). None when
+    there are no subtitles. A file that cannot be drawn is reported, never treated as fitting."""
+    import tempfile
+
     from . import render
     from .captions import fit
 
     rel = (clip["captions"].get(lang) or {}).get("ass")
-    if not rel or render.effective(clip.get("layout") or {}).get("mode") == "split":
+    if not rel:
         return None
     try:
-        unfit = fit.unfit(Path(clip_dir) / rel)
+        with tempfile.TemporaryDirectory() as tmp:
+            drawn = render.split_ass(Path(clip_dir) / rel, Path(tmp) / "split.ass", clip.get("layout") or {})
+            unfit = fit.unfit(drawn)
     except Exception as e:  # noqa: BLE001 - unknown is not safe: a person looks
         unfit = [{"start": 0.0, "phrase": f"(the subtitles could not be checked: {type(e).__name__})"}]
     return {"unfit": unfit, "at": round(time.time(), 3)}

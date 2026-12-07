@@ -88,3 +88,29 @@ def test_a_subtitle_shown_for_a_moment_is_still_checked(tmp_path):
     flash = [{"start": 0.01, "end": 0.09, "text": "W" * 35}]
     path.write_text(subs.to_ass(flash, None, (1080, 1920)), encoding="utf-8")
     assert [f["phrase"] for f in fit.unfit(path)] == ["W" * 35]  # on screen for 0.08 s, between two samples
+
+
+@ffmpeg
+def test_a_split_layout_is_checked_where_its_render_draws_the_subtitles(tmp_path):
+    from live_clipper import postprocess, render
+
+    if not _has_ass():
+        pytest.skip("ffmpeg without the ass filter")
+    (tmp_path / "captions").mkdir()
+    ass = tmp_path / "captions" / "en.ass"
+    cues = [{"start": 0.0, "end": 1.0, "text": "Nice shot\nright there"},
+            {"start": 1.0, "end": 2.0, "text": "Wooooooooooooooooooooooooooooooooooow"}]
+    ass.write_text(subs.to_ass(cues, None, (1080, 1920)), encoding="utf-8")
+    split = {"mode": "split", "facecam": [0.7, 0.0, 0.3, 0.35]}
+    assert render.effective(split)["mode"] == "split" and render.effective(split).get("facecam")
+    clip = {"captions": {"en": {"ass": "captions/en.ass"}}, "layout": split}
+    got = postprocess.subtitle_fit(tmp_path, clip, "en")
+    assert [f["phrase"] for f in got["unfit"]] == ["Wooooooooooooooooooooooooooooooooooow"]
+    # the copy that is checked is the one the split render draws: captions top-centred below the seam
+    moved = render.split_ass(ass, tmp_path / "s.ass", split)
+    assert ",8," in [ln for ln in open(moved, encoding="utf-8") if ln.startswith("Style:")][0]
+    low_seam = {**split, "facecam_frac": 0.66}  # a tall camera band: the captions start low
+    ass.write_text(subs.to_ass([{"start": 0.0, "end": 1.0, "text": "one two three\nfour five six"}], None,
+                               (1080, 1920)), encoding="utf-8")
+    low = postprocess.subtitle_fit(tmp_path, {**clip, "layout": low_seam}, "en")
+    assert [f["phrase"] for f in low["unfit"]] == ["one two three four five six"]  # into the bottom band

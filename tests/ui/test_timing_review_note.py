@@ -31,7 +31,7 @@ def test_the_bell_counts_explains_and_links_and_only_the_check_clears_it(seeded_
     panel.get_by_role("link", name="Open clip").click()
     expect(page).to_have_url(seeded_server.url + "/#/clips/3")
     check = page.locator("#subtitle-check")
-    expect(check).to_contain_text("These words may have been repeated by mistake.")
+    expect(check).to_contain_text("These words may have been repeated by mistake")
     expect(check).to_contain_text("This clip is not posted, by any route, until you check it.")
     expect(check.get_by_role("button", name="Play from 11.3 s")).to_be_visible()
     # the decision recorded before the finding said qualified: the page shows the hold first
@@ -83,3 +83,38 @@ def test_an_unchanged_refresh_keeps_focus_on_the_link(seeded_server, make_page):
     page.evaluate("() => window.dispatchEvent(new Event('lc:subtitle-review'))")  # same answer again
     page.wait_for_timeout(500)
     expect(link).to_be_focused()
+
+
+def test_a_subtitle_that_does_not_fit_alone_holds_the_clip_and_says_why(tmp_path, monkeypatch, make_page):
+    import conftest
+    import mock_api
+
+    seed = mock_api._seed_clips
+
+    def fit_only():  # clip 3 held only because a subtitle does not fit inside the area platforms leave free
+        clips, deliveries = seed()
+        caps = clips[3]["captions"]
+        caps.pop("asr", None)
+        caps["en"]["fit"] = {"unfit": [{"start": 7.5, "phrase": "Wooooooooow"}], "at": 1.0}
+        return clips, deliveries
+
+    monkeypatch.setattr(mock_api, "_seed_clips", fit_only)
+    srv = conftest._make_server(tmp_path, seed=True, state=conftest.DONE)
+    try:
+        page = make_page()
+        page.goto(srv.url + "/#/dashboard")
+        bell = page.locator("#review-bell")
+        expect(bell).to_have_attribute("aria-label", "Subtitle checks: 1 to do")
+        bell.click()
+        panel = page.locator("#review-panel")
+        why = 'At 7.5 s: "Wooooooooow" does not fit inside the area platforms leave free.'
+        expect(panel).to_contain_text(why)
+        panel.get_by_role("link", name="Open clip").click()
+        check = page.locator("#subtitle-check")
+        expect(check).to_contain_text("does not fit inside the area platforms leave free (shorten it)")
+        expect(check.get_by_role("button", name="Play from 6.5 s")).to_be_visible()
+        page.get_by_role("button", name="Mark subtitles as checked").click()
+        expect(page.locator("#review-bell")).to_have_attribute("aria-label", "Subtitle checks: nothing to do")
+        assert not page.js_errors
+    finally:
+        srv.stop()
