@@ -613,7 +613,15 @@ class EditService:
                 names[f["id"]] = (json.loads(f["data_json"] or "{}").get("name") or f["id"])
             fmts = sorted({names.get(c["format_id"], c["format_id"]) for c in recent if c["format_id"]})
             summary = AT.selection_summary(recent, 24, fmts)
-            items = AT.build(subtitle_items(), rows, dests, route, summary, now)
+            channels = []
+            services = getattr(self.ctx, "services", [])
+            mon = next((s for s in services if getattr(s, "name", "") == "monitor"), None)
+            if mon is not None and getattr(mon, "store", None) is not None:
+                try:  # the same views the Channels page shows; reading changes nothing
+                    channels = [mon.channel_view(c) for c in mon.store.channels()]
+                except Exception:  # noqa: BLE001 - the monitor is starting or stopped: nothing to add
+                    channels = []
+            items = AT.build(subtitle_items(), rows, dests, route, summary, now, channels)
             return {"count": len(items), "items": items}
 
         def subtitle_items():

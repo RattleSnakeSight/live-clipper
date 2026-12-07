@@ -146,3 +146,20 @@ def test_a_sender_that_stopped_reporting_is_listed_only_when_posts_wait_on_it():
     assert [e["type"] for e in waiting] == ["Posting route not reporting"] and waiting[0][
         "kind"
     ] == "uncertain"
+
+
+def test_a_channel_that_needs_action_is_listed_with_its_fix():
+    chans = [
+        {
+            "id": 2,
+            "display_name": "streamer_beta",
+            "state": "needs_action",
+            "detail": "Kick public API livestreams failed: credentials rejected",
+            "fix": "Reconnect Kick on the Sources page",
+            "fix_link": "#/sources/kick",
+        },
+        {"id": 3, "display_name": "streamer_alpha", "state": "recording"},
+    ]
+    out = AT.build([], [], DESTS[:1], None, None, NOW, chans)
+    assert [e["type"] for e in out] == ["Channel problem"] and out[0]["action"]["link"] == "#/sources/kick"
+    assert out[0]["why"] == "To fix: Reconnect Kick on the Sources page"

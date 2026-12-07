@@ -6,7 +6,7 @@ import pytest
 from playwright.sync_api import expect
 
 pytestmark = pytest.mark.ui
-THREE, TWO = "Notifications: 3 need attention", "Notifications: 2 need attention"
+BEFORE, AFTER = "Notifications: 4 need attention", "Notifications: 3 need attention"  # the subtitle check
 
 
 @pytest.mark.parametrize("width", [1280, 390])
@@ -15,8 +15,8 @@ def test_the_bell_counts_explains_and_links_and_only_the_check_clears_it(seeded_
     page.goto(seeded_server.url + "/#/dashboard")
     bell = page.locator("#review-bell")
     expect(bell).to_be_visible()
-    expect(bell).to_have_attribute("aria-label", THREE)
-    expect(bell.locator(".bell-count")).to_have_text("3")
+    expect(bell).to_have_attribute("aria-label", BEFORE)
+    expect(bell.locator(".bell-count")).to_have_text("4")
     bell.click()
     panel = page.locator("#review-panel")
     expect(panel).to_be_visible()
@@ -32,7 +32,7 @@ def test_the_bell_counts_explains_and_links_and_only_the_check_clears_it(seeded_
     page.keyboard.press("Escape")
     expect(panel).to_be_hidden()
     expect(bell).to_be_focused()
-    expect(bell).to_have_attribute("aria-label", THREE)  # opening changed nothing
+    expect(bell).to_have_attribute("aria-label", BEFORE)  # opening changed nothing
     bell.click()
     panel.get_by_role("link", name="Check the subtitles").click()
     expect(page).to_have_url(seeded_server.url + "/#/clips/3")
@@ -44,13 +44,13 @@ def test_the_bell_counts_explains_and_links_and_only_the_check_clears_it(seeded_
     expect(page.locator("#clip-editor")).to_contain_text("Held: the subtitles need a check before this clip")
     expect(check).to_contain_text("anything already waiting for you still needs Post")
     page.reload()
-    expect(page.locator("#review-bell")).to_have_attribute("aria-label", THREE)
+    expect(page.locator("#review-bell")).to_have_attribute("aria-label", BEFORE)
     page.get_by_role("button", name="Mark subtitles as checked").click()
-    expect(page.locator("#review-bell")).to_have_attribute("aria-label", TWO)  # only that one is resolved
-    expect(page.locator("#review-bell .bell-count")).to_have_text("2")
+    expect(page.locator("#review-bell")).to_have_attribute("aria-label", AFTER)  # only that one is resolved
+    expect(page.locator("#review-bell .bell-count")).to_have_text("3")
     expect(page.locator("#clip-editor")).to_contain_text("Subtitles checked")
     page.reload()  # kept on the server
-    expect(page.locator("#review-bell")).to_have_attribute("aria-label", TWO)
+    expect(page.locator("#review-bell")).to_have_attribute("aria-label", AFTER)
     assert not page.js_errors
 
 
@@ -62,7 +62,7 @@ def test_a_check_for_a_version_that_changed_since_is_refused(seeded_server, make
     r = page.request.post(seeded_server.url + "/api/clips/3/subtitle-review/checked", data={"token": "stale"})
     assert r.status == 409 and "changed since you opened it" in r.text()
     page.reload()
-    expect(page.locator("#review-bell")).to_have_attribute("aria-label", THREE)
+    expect(page.locator("#review-bell")).to_have_attribute("aria-label", BEFORE)
     assert not page.js_errors
 
 
@@ -110,7 +110,7 @@ def test_a_subtitle_that_does_not_fit_alone_holds_the_clip_and_says_why(tmp_path
         page = make_page()
         page.goto(srv.url + "/#/dashboard")
         bell = page.locator("#review-bell")
-        expect(bell).to_have_attribute("aria-label", THREE)
+        expect(bell).to_have_attribute("aria-label", BEFORE)
         bell.click()
         panel = page.locator("#review-panel")
         why = 'At 7.5 s: "Wooooooooow" does not fit inside the area platforms leave free.'
@@ -121,7 +121,7 @@ def test_a_subtitle_that_does_not_fit_alone_holds_the_clip_and_says_why(tmp_path
         expect(check).to_contain_text("does not fit inside the area platforms leave free (shorten it)")
         expect(check.get_by_role("button", name="Play from 6.5 s")).to_be_visible()
         page.get_by_role("button", name="Mark subtitles as checked").click()
-        expect(page.locator("#review-bell")).to_have_attribute("aria-label", TWO)
+        expect(page.locator("#review-bell")).to_have_attribute("aria-label", AFTER)
         assert not page.js_errors
     finally:
         srv.stop()
@@ -131,7 +131,7 @@ def test_the_panel_closes_when_the_pointer_leaves_both_but_not_under_the_keyboar
     page = make_page(reduced_motion=False)
     page.goto(seeded_server.url + "/#/dashboard")
     bell, panel = page.locator("#review-bell"), page.locator("#review-panel")
-    expect(bell).to_have_attribute("aria-label", THREE)
+    expect(bell).to_have_attribute("aria-label", BEFORE)
     bell.click()
     expect(panel).to_be_visible()
     expect(bell).to_have_attribute("aria-expanded", "true")

@@ -787,7 +787,7 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
         real = {d["id"] for d in dests}
         rows = [{**d, "clip_title": (db["clips"].get(d["clip_id"]) or {}).get("captions", {}).get("en", {}).get("title")}
                 for d in db["deliveries"].values() if d["destination_id"] in real]
-        items = AT.build(subtitle_review_list()["items"], rows, dests, None, None, time.time())
+        items = AT.build(subtitle_review_list()["items"], rows, dests, None, None, time.time(), channels())
         return {"count": len(items), "items": items}
 
     @app.post("/api/clips/{cid}/subtitle-review/checked")

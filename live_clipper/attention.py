@@ -115,12 +115,32 @@ def build(
     route: dict | None = None,
     selection: dict | None = None,
     now: float = 0.0,
+    channels: list[dict] | None = None,
 ) -> list[dict]:
     """subtitles: the subtitle-review items (clip_id, title, findings, link). deliveries: real-destination
     rows {id, clip_id, clip_title, destination_id, status, last_error, updated_at}. destinations: {id, label,
     status, enabled}. route: the Metricool sender ({state, issue, waiting}) or None. selection: {hours, ready,
-    qualified, off_topic, formats, top} or None."""
+    qualified, off_topic, formats, top} or None. channels: the channel views (id, display_name, state, detail,
+    fix, fix_link); those that need action are listed."""
     out: list[dict] = []
+    for c in channels or []:
+        if c.get("state") == "needs_action":
+            name = c.get("display_name") or c.get("login") or f"Channel {c.get('id')}"
+            detail = _trim(c.get("detail")) or "it stopped working"
+            out.append(
+                {
+                    "key": f"channel:{c.get('id')}",
+                    "type": "Channel problem",
+                    "kind": "error",
+                    "subject": name,
+                    "what": f"Watching {name} needs attention: {detail}.",
+                    "why": f"To fix: {_trim(c.get('fix'))}"
+                    if c.get("fix")
+                    else "Open the channel to see what to do.",
+                    "action": {"label": "Fix this", "link": c.get("fix_link") or f"#/channels/{c.get('id')}"},
+                    "at": None,
+                }
+            )
     for s in subtitles:
         fs = s.get("findings") or []
         fit = any(f.get("kind") == "fit" for f in fs)
