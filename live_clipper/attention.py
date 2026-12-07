@@ -10,16 +10,94 @@ The wording says what is known: a post that could not be confirmed is never call
 
 from __future__ import annotations
 
+import re
 from collections import Counter
+
+from .logging_setup import redact
 
 STUCK_S = 2 * 3600  # an automatic re-check that has not settled after this long is listed
 SUMMARY_MIN = 10  # ready clips in the window before "nothing matched" is worth saying
 SUMMARY_SHARE = 0.8
 
 
+_QUERY_SECRET = re.compile(
+    r"(?i)([?&](?:t|token|access_token|refresh_token|code|key|sig|signature)=)[^&\s\"']+"
+)
+NETWORK_NAMES = {"tiktok": "TikTok", "instagram": "Instagram"}
+
+
 def _trim(text: str | None, n: int = 160) -> str:
-    t = " ".join(str(text or "").split())
+    """One line, secrets taken out (known values, credential fields, token query fields), at most n
+    characters."""
+    t = _QUERY_SECRET.sub(r"\1***", redact(" ".join(str(text or "").split())))
     return t if len(t) <= n else t[: n - 1] + "…"
+
+
+def _route(route: dict | None) -> list[dict]:
+    """The Metricool sender, only when posts depend on it (networks it owns, or posts waiting on it).
+    route: {status: ok | missing | unreadable | other, alive, issue, owned: [...], posting: [...], waiting},
+    read without changing anything; None when the user does not use this route."""
+    if not route or not (route.get("owned") or route.get("waiting")):
+        return []
+    owned = set(route.get("owned") or NETWORK_NAMES)
+    posting = set(route.get("posting") or [])
+    stuck = sorted(owned - posting) or sorted(owned)
+    names = " and ".join(NETWORK_NAMES.get(n, n) for n in stuck)
+    base = {
+        "key": "route",
+        "subject": "Metricool sender",
+        "at": None,
+        "action": {"label": "Open Destinations", "link": "#/destinations"},
+    }
+    if route.get("issue"):
+        return [
+            {
+                **base,
+                "type": "Posting route problem",
+                "kind": "error",
+                "what": f"The Metricool sender reports a problem: posts to {names} wait.",
+                "why": _trim(route.get("issue")),
+            }
+        ]
+    if route.get("status") != "ok":
+        why = {
+            "missing": "Its status file is missing.",
+            "unreadable": "Its status file could not be read.",
+        }.get(route.get("status"), "Another program wrote its status file.")
+        return [
+            {
+                **base,
+                "type": "Posting route not reporting",
+                "kind": "uncertain",
+                "what": f"Posts to {names} wait: the app cannot tell whether the Metricool sender can post.",
+                "why": why,
+            }
+        ]
+    if not route.get("alive"):
+        return [
+            {
+                **base,
+                "type": "Posting route not reporting",
+                "kind": "uncertain",
+                "what": f"Posts to {names} wait: the Metricool sender has not reported recently.",
+                "why": "The app does not know whether it can post now, so it does not send anything there.",
+            }
+        ]
+    if owned - posting:
+        return [
+            {
+                **base,
+                "type": "Posting route partly unavailable" if posting else "Posting route unavailable",
+                "kind": "uncertain",
+                "what": f"Posts to {names} wait: the Metricool sender says it cannot post there now.",
+                "why": (
+                    "The other networks it handles are not affected."
+                    if posting
+                    else "It reports that it cannot post to any of its networks at the moment."
+                ),
+            }
+        ]
+    return []
 
 
 def _finding(f: dict) -> str:
@@ -81,8 +159,11 @@ def build(
                     "kind": "error",
                     "subject": clip,
                     "what": f"Posting to {label} failed.",
-                    "why": (f"Reason recorded: {_trim(d.get('last_error'))}" if d.get("last_error")
-                            else "No reason was recorded."),
+                    "why": (
+                        f"Reason recorded: {_trim(d.get('last_error'))}"
+                        if d.get("last_error")
+                        else "No reason was recorded."
+                    ),
                     "action": {"label": "Open the clip", "link": link},
                     "at": d.get("updated_at"),
                 }
@@ -170,32 +251,7 @@ def build(
                     "at": None,
                 }
             )
-    if route and route.get("issue"):
-        out.append(
-            {
-                "key": "route",
-                "type": "Posting route problem",
-                "kind": "error",
-                "subject": "Metricool sender",
-                "what": "The Metricool sender reports a problem, so TikTok and Instagram posts wait.",
-                "why": _trim(route.get("issue")),
-                "action": {"label": "Open Destinations", "link": "#/destinations"},
-                "at": None,
-            }
-        )
-    elif route and route.get("state") == "held" and route.get("waiting"):  # only when posts wait on it
-        out.append(
-            {
-                "key": "route",
-                "type": "Posting route not reporting",
-                "kind": "uncertain",
-                "subject": "Metricool sender",
-                "what": f"{route['waiting']} posts for TikTok or Instagram wait for the Metricool sender.",
-                "why": "It has not reported recently, so the app does not know whether it can post now.",
-                "action": {"label": "Open Destinations", "link": "#/destinations"},
-                "at": None,
-            }
-        )
+    out += _route(route)
     sel = selection or {}
     ready, off = int(sel.get("ready") or 0), int(sel.get("off_topic") or 0)
     if ready >= SUMMARY_MIN and not sel.get("qualified") and off >= SUMMARY_SHARE * ready:
@@ -207,11 +263,12 @@ def build(
                 "type": "Outside the chosen formats",
                 "kind": "setup",
                 "subject": f"Last {int(sel.get('hours') or 24)} hours",
-                "what": (f"{off} of {ready} ready clips were outside {fmts}. "
-                         f"{int(sel.get('qualified') or 0)} qualified for posting."),
+                "what": (
+                    f"{off} of {ready} ready clips were outside {fmts}. "
+                    f"{int(sel.get('qualified') or 0)} qualified for posting."
+                ),
                 "why": (
-                    f"Most were {top}. A clip qualifies only when it matches a format chosen for its "
-                    "channel."
+                    f"Most were {top}. A clip qualifies only when it matches a format chosen for its channel."
                     if top
                     else "A clip qualifies only when it matches a format chosen for its channel."
                 ),

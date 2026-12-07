@@ -286,3 +286,23 @@ def test_the_real_handoff_records_the_hold_and_hands_over_only_after_the_check(a
     assert (
         again.status_code == 409 and len([t for t, _ in topics if t == "edit.clip_ready"]) == 1
     )  # no re-handoff
+
+
+def test_polling_the_notifications_bell_changes_nothing_stored(api):  # noqa: F811
+    import json
+    import time
+
+    c, eng, _topics = api
+    db = eng.store.db
+    hb = {"name": "metricool", "verified": True, "owns": ["instagram", "tiktok"], "networks": [],
+          "at": time.time(), "issue": None}
+    (eng.paths.state / "social-sender.json").write_text(json.dumps(hb), encoding="utf-8")
+
+    def stored():
+        return [tuple(r) for r in db.execute("SELECT key, value_json FROM app_state ORDER BY key")]
+
+    before = stored()
+    got = c.get("/api/attention").json()
+    assert stored() == before  # ownership is not recorded by looking
+    route = [i for i in got["items"] if i["key"] == "route"]
+    assert route and route[0]["type"] == "Posting route unavailable"

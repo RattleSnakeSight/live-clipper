@@ -73,9 +73,48 @@ def test_many_waiting_posts_are_one_entry_per_destination_and_a_hold_is_not_a_fa
     assert "paused:2" in keys and "destination:2" not in keys  # the paused entry already says to sign in
 
 
-def test_a_posting_route_problem_is_listed():
-    out = AT.build([], [], DESTS[:1], {"state": "held", "issue": "Metricool sign-in expired"}, None, NOW)
-    assert [e["type"] for e in out] == ["Posting route problem"] and "sign-in expired" in out[0]["why"]
+def test_the_posting_route_is_listed_only_when_posts_depend_on_it_and_names_what_is_affected():
+    ok = {
+        "status": "ok",
+        "alive": True,
+        "issue": None,
+        "owned": ["instagram", "tiktok"],
+        "posting": ["instagram", "tiktok"],
+        "waiting": 0,
+    }
+    assert AT.build([], [], DESTS[:1], ok, None, NOW) == []
+    assert AT.build([], [], DESTS[:1], None, None, NOW) == []  # the user does not use this route
+    issue = AT.build([], [], DESTS[:1], {**ok, "issue": "Metricool sign-in expired ?t=abcdef123"}, None, NOW)
+    assert [e["type"] for e in issue] == ["Posting route problem"] and "abcdef123" not in issue[0]["why"]
+    missing = AT.build(
+        [], [], DESTS[:1], {**ok, "status": "missing", "alive": False, "posting": []}, None, NOW
+    )
+    assert missing[0]["type"] == "Posting route not reporting" and "missing" in missing[0]["why"]
+    stale = AT.build([], [], DESTS[:1], {**ok, "alive": False, "posting": []}, None, NOW)
+    assert stale[0]["type"] == "Posting route not reporting" and stale[0]["kind"] == "uncertain"
+    part = AT.build([], [], DESTS[:1], {**ok, "posting": ["tiktok"]}, None, NOW)
+    assert part[0]["type"] == "Posting route partly unavailable" and "Instagram" in part[0]["what"]
+    assert "TikTok" not in part[0]["what"]  # only the affected network is named
+    unused = {"status": "missing", "alive": False, "issue": None, "owned": [], "posting": [], "waiting": 0}
+    assert AT.build([], [], DESTS[:1], unused, None, NOW) == []  # nothing depends on it
+
+
+def test_free_text_from_platforms_has_secrets_taken_out():
+    rows = [
+        d(1, "failed", err="refused: https://x.example/upload?access_token=SECRET1&t=SECRET2 Bearer abc.def")
+    ]
+    dests = [
+        *DESTS[:1],
+        {
+            "id": 9,
+            "label": "X",
+            "status": "error",
+            "enabled": 1,
+            "status_detail": "callback ?code=SECRET3 failed",
+        },
+    ]
+    text = str(AT.build([], rows, dests, None, None, NOW))
+    assert not any(s in text for s in ("SECRET1", "SECRET2", "SECRET3", "abc.def"))
 
 
 def test_no_clip_matching_a_format_gives_one_summary_not_an_alert_per_clip():

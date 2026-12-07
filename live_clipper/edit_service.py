@@ -586,14 +586,19 @@ class EditService:
                 rows.append({**dict(d), "last_error": redact(d["last_error"] or ""),
                              "clip_title": caps.get("title") or c.get("title") or f"Clip {c['id']}"})
             route = None
-            try:
+            try:  # a read-only snapshot: Social.state()/owned() would record ownership while polling
                 social = Social(self.ctx)
-                status, hb = social.read()
-                if status == "ok":
-                    waiting = e.store.q("SELECT count(*) AS n FROM local_english_claims WHERE pending=1")
-                    route = {"state": social.state().get("state"), "issue": (hb or {}).get("issue"),
+                if social.preference() == "metricool":
+                    status, hb = social.read()
+                    try:  # the private sender's claims table exists only where the sender was installed
+                        waiting = e.store.q("SELECT count(*) AS n FROM local_english_claims WHERE pending=1")
+                    except Exception:  # noqa: BLE001
+                        waiting = []
+                    route = {"status": status, "alive": social._alive(hb), "issue": (hb or {}).get("issue"),
+                             "owned": sorted(social._registered() | social._named(hb)),
+                             "posting": sorted(social._posting(hb)) if social._alive(hb) else [],
                              "waiting": int(waiting[0]["n"]) if waiting else 0}
-            except Exception:  # noqa: BLE001 - no sender, or its tables are not there: nothing to say about it
+            except Exception:  # noqa: BLE001 - no sender tables (a test setup): nothing to say about it
                 route = None
             recent = []
             for c in e.store.q("SELECT status, json_extract(trigger, '$.topic') AS topic, "
