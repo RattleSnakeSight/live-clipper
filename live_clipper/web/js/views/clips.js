@@ -93,7 +93,8 @@ export async function render(main, params) {
     const named = (c) => clipName(c, names[c.channel_id]);
     if (words) rows = rows.filter((c) => `${named(c)} ${clipTitle(c)}`.toLowerCase().includes(words));
     const filtered = Boolean(ch.input.value || st.input.value || words);
-    const now = JSON.stringify([filtered, rows.map((c) => [c.id, clipStatus(c), named(c), clipTitle(c), duration(c)])]);
+    const now = JSON.stringify([filtered, rows.map((c) => [c.id, clipStatus(c), named(c), clipTitle(c), duration(c),
+      c.posting?.summary])]);
     if (now === shown) return;
     shown = now;
     patch(results, rows.length ? h('div', { class: 'table-wrap' }, h('table', {},
@@ -106,7 +107,8 @@ export async function render(main, params) {
           h('div', { class: 'sm-only small muted' }, [c.channel_name || names[c.channel_id], ago(c.created_at), fmtDuration(duration(c))].filter(Boolean).join(' · '))),
         h('td', { class: 'sm-hide' }, c.channel_name || names[c.channel_id] || '-'), h('td', { class: 'sm-hide' }, ago(c.created_at)),
         h('td', { class: 'n sm-hide' }, fmtDuration(duration(c))),
-        h('td', {}, pill(CLIP_STATES, clipStatus(c))))))))
+        h('td', {}, pill(CLIP_STATES, clipStatus(c)),
+          c.posting ? h('div', { class: 'small muted posting-line' }, c.posting.summary) : null))))))
       : h('p', { class: 'muted' }, filtered ? 'No clips match these filters.' : 'No clips yet. They appear a minute or two after a moment is found.'));
   }
 
@@ -378,6 +380,7 @@ async function renderClip(main, id) {
     const held = clip.subtitle_review?.pending
       ? h('p', { class: 'small' }, 'Held: the subtitles need a check before this clip can be posted (see below).') : null;
     decision.replaceChildren(held || '', routedNote(clip.trigger?.routing),
+      clip.posting ? h('p', { class: 'small', id: 'posting-outcome' }, `Posting: ${clip.posting.summary}.`) : '',
       reasons.length ? h('ul', { class: 'small' }, reasons.map((r) => h('li', {}, r)))
         : h('p', { class: 'small muted' }, 'No posting decision yet.'));
     statusSlot.replaceChildren(pill(CLIP_STATES, clipStatus(clip)));

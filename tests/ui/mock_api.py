@@ -753,7 +753,15 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
         rows = [c for c in rows if (c["status"] == status if status else c["status"] != "expired")]
         if channel_id:
             rows = [c for c in rows if c["channel_id"] == channel_id]
-        return rows[offset:offset + limit]
+        return [{**c, "posting": posting(c)} for c in rows[offset:offset + limit]]
+
+    def posting(c: dict) -> dict:  # the same rule as the app: live_clipper.posting_status
+        from live_clipper.posting_status import outcome
+
+        ds = [{"provider": db["destinations"][d["destination_id"]]["provider"], "status": d["status"], "url": d.get("url")}
+              for d in db["deliveries"].values() if d["clip_id"] == c["id"]
+              and not db["destinations"][d["destination_id"]]["test"]]
+        return outcome(ds, c.get("_claims") or [], (c.get("trigger") or {}).get("selection"))
 
     from live_clipper import subtitle_review as SR
 
@@ -764,7 +772,7 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
         return {**c, "srt": {lg: SRT for lg, x in c["captions"].items() if x.get("srt")},
                 "values": P.merge(base, c.get("overrides")),
                 "subtitle_review": {"pending": SR.pending(c), "token": SR.token(c), "findings": SR.shown(c),
-                                    "has_video": bool(c["files"].get("final"))}}
+                                    "has_video": bool(c["files"].get("final"))}, "posting": posting(c)}
 
     # subtitles to check (the same rule as the app: live_clipper.subtitle_review)
     @app.get("/api/subtitle-review")
