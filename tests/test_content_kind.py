@@ -48,17 +48,20 @@ def test_two_people_on_camera_at_once_is_a_conversation():
     assert run(frames(16, "still"), two, speech=[(0, 8)])["kind"] == "conversation"
 
 
-def test_hard_cuts_read_as_a_watched_video():
-    res = run(frames(16, "cuts"), faces_at())
+def test_hard_cuts_with_the_streamer_watching_read_as_a_reaction_and_cuts_alone_do_not():
+    cam = faces_at((0.8, 0.05, 0.12, 0.2))  # a small camera inset over the video
+    res = run(frames(16, "cuts"), cam)
     assert res["kind"] == "reaction" and "hard cuts" in res["segments"][0]["reasons"][0]
+    alone = run(frames(16, "cuts"), faces_at())
+    assert alone["kind"] == "uncertain" and "not clearly a reaction" in alone["segments"][0]["reasons"][0]
 
 
 def test_the_frames_alone_never_call_a_moving_view_a_game_but_the_category_does():
     F = frames(16, "busy")
     assert run(F, faces_at())["kind"] == "uncertain"
     res = run(F, faces_at(), category="Fortnite")
-    assert res["kind"] == "game" and 'stream category is "Fortnite"' in res["segments"][0]["reasons"][0]
-    assert "a gaming format" in res["proposed_format"]
+    assert res["kind"] == "game" and 'stream category is "Fortnite"' in res["segments"][0]["reasons"][-1]
+    assert res["segments"][0]["basis"] == "category" and "a gaming format" in res["proposed_format"]
 
 
 def test_a_camera_that_disappears_is_followed_per_segment():
@@ -78,12 +81,25 @@ def test_a_camera_that_disappears_is_followed_per_segment():
 def test_conflicts_stay_uncertain_and_clear_chat_wins_over_a_game_category():
     F = frames(16, "cuts")
     # a video under a game category: maybe a reaction to gameplay
-    res = run(F, faces_at(), category="Fortnite")
+    res = run(F, faces_at((0.8, 0.05, 0.12, 0.2)), category="Fortnite")
     assert res["kind"] == "uncertain" and "reaction to gameplay" in res["segments"][0]["reasons"][-1]
     talk = run(frames(16, "still"), faces_at((0.3, 0.1, 0.4, 0.8)), speech=[(0, 8)], category="Fortnite")
     assert talk["kind"] == "solo_chat" and "only talking on camera" in talk["segments"][0]["reasons"][-1]
 
 
-def test_a_category_names_the_kind():
+def test_a_category_names_the_kind_only_when_it_is_known():
     assert K.category_kind("Just Chatting") == "chat" and K.category_kind("IRL") == "irl"
-    assert K.category_kind("Marvel Rivals") == "game" and K.category_kind("") is None
+    assert K.category_kind("Marvel Rivals") == "game" and K.category_kind("Grand Theft Auto VI") == "game"
+    assert K.category_kind("Podcasts & Talk Shows") == "chat"
+    for unknown in ("", "unknown", "Science & Technology", "League of Legends"):  # not configured: not a game
+        assert K.category_kind(unknown) is None, unknown
+    assert K.category_kind("League of Legends", games=[r"(?i)league of legends"]) == "game"
+    res = run(frames(16, "busy"), faces_at(), category="Science & Technology")
+    assert res["kind"] == "uncertain" and "not a configured game" in res["segments"][0]["reasons"][-1]
+
+
+def test_talking_on_camera_is_not_claimed_without_speech_data():
+    big = faces_at((0.3, 0.1, 0.4, 0.8))
+    res = run(frames(16, "still"), big)  # no speech data
+    assert res["kind"] == "uncertain" and "no speech data" in res["segments"][0]["reasons"][0]
+    assert run(frames(16, "still"), big, speech=[])["kind"] == "uncertain"  # speech data says silence

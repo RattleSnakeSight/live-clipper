@@ -171,29 +171,43 @@ NOT_GAMES = {
     "sports": "irl",
     "food & drink": "irl",
     "pools, hot tubs, and beaches": "irl",
-    "music": "chat",
     "talk shows & podcasts": "chat",
+    "podcasts & talk shows": "chat",
     "asmr": "chat",
-    "art": "chat",
     "special events": "irl",
-    "makers & crafting": "chat",
 }
 
 
-def category_kind(category: str | None) -> str | None:
-    """What the stream's category (recorded at capture) says: game, irl or chat; None when there is none.
-    Any other category is taken to be a game title (most categories are)."""
+def game_patterns() -> list[str]:
+    """The configured games: the category patterns of the built-in selection formats."""
+    from . import formats
+
+    return [formats.builtin_doc(f)["match"]["category_regex"] for f in formats.builtin_ids()]
+
+
+def category_kind(category: str | None, games: list[str] | None = None) -> str | None:
+    """What the stream's category (recorded at capture) says: game (only for a configured game name), irl or
+    chat; None for no category and for any category it does not know (never assumed to be a game)."""
+    import re
+
     if not category or not str(category).strip():
         return None
-    return NOT_GAMES.get(str(category).strip().lower(), "game")
+    name = str(category).strip()
+    if any(re.search(rx, name) for rx in (game_patterns() if games is None else games)):
+        return "game"
+    return NOT_GAMES.get(name.lower())
 
 
 def frames_kind(s: dict) -> tuple[str, list[str]]:
-    """What the frames alone show clearly. They do not tell a game from an IRL view (both move, both can carry
-    overlays): that stays uncertain here and is left to the stream category."""
-    talking = s["speech"] is None or s["speech"] >= 0.3
+    """What the frames show clearly. They do not tell a game from an IRL view (both move, both can carry
+    overlays): that stays uncertain here. Talking on camera needs speech data that agrees; a watched video
+    needs hard cuts AND the streamer on camera."""
     if s["camera"] >= 0.6 and s["streamer_faces"] and s["motion"] < 6:
-        if not talking:
+        if s["speech"] is None:
+            return "uncertain", [
+                "the camera fills most of the picture, but there is no speech data to confirm talk"
+            ]
+        if s["speech"] < 0.3:
             return "uncertain", ["the camera fills most of the picture, but there is little speech"]
         if s.get("faces_together", 0) >= 2:
             return "conversation", [
@@ -205,46 +219,57 @@ def frames_kind(s: dict) -> tuple[str, list[str]]:
             "one person talking",
         ]
     if s["cut_rate"] >= 0.3:
-        return "reaction", [
-            f"{s['cuts']} hard cuts in {round(s['end'] - s['start'], 1)} s: an edited or watched video"
-        ]
+        cuts = f"{s['cuts']} hard cuts in {round(s['end'] - s['start'], 1)} s"
+        if s["streamer_faces"]:
+            return "reaction", [f"{cuts}: a video", "with the streamer on camera watching it"]
+        return "uncertain", [f"{cuts}, but no streamer on camera: an edited video, not clearly a reaction"]
     if s["other_people"] >= 0.5 and s["camera"] < 0.2:
         return "irl", ["other people in a moving live view"]
     return "uncertain", ["the frames alone do not tell a game from an IRL view"]
 
 
-def classify(s: dict, category: str | None = None) -> tuple[str, list[str]]:
-    """One segment's kind and the reasons, from features() and the stream category (when known). When
-    the two disagree, clear frame evidence wins for chat, conversation and reactions; else uncertain."""
+def classify(
+    s: dict, category: str | None = None, games: list[str] | None = None
+) -> tuple[str, list[str], str]:
+    """One segment's kind, the reasons, and what it rests on: "frames", "category" or "frames and category".
+    When the two disagree, clear frame evidence wins for chat, conversation and reactions; else uncertain."""
     seen, why = frames_kind(s)
-    said = category_kind(category)
+    said = category_kind(category, games)
     if said is None:
-        return seen, why
+        if category:
+            why = why + [f'the stream category "{category}" is not a configured game or a known non-game']
+        return seen, why, "frames"
     note = f'the stream category is "{category}"'
     if seen == "uncertain":
         if said == "chat":
-            return ("solo_chat" if s["camera"] >= 0.3 else "uncertain"), [note] + (
-                [] if s["camera"] >= 0.3 else ["but no one is clearly on camera"]
+            return (
+                "uncertain",
+                why + [f"{note} (chat), but the frames do not confirm talking on camera"],
+                "category",
             )
-        return said, [note]
+        return said, why + [note], "category"
     if said == "game" and seen in ("solo_chat", "conversation"):
-        return seen, why + [f"{note}, but this part shows only talking on camera"]
+        return seen, why + [f"{note}, but this part shows only talking on camera"], "frames"
     if said == "chat" and seen in ("solo_chat", "conversation", "reaction"):
-        return seen, why + [note]
+        return seen, why + [note], "frames and category"
     if said == "irl" and seen == "irl":
-        return "irl", why + [note]
+        return "irl", why + [note], "frames and category"
     if said == "game" and seen == "reaction":
-        return "uncertain", why + [f"{note}: a video in a game category could be a reaction to gameplay"]
-    return "uncertain", why + [f"{note}, which does not match what the frames show"]
+        return (
+            "uncertain",
+            why + [f"{note}: a video in a game category could be a reaction to gameplay"],
+            "frames",
+        )
+    return "uncertain", why + [f"{note}, which does not match what the frames show"], "frames"
 
 
-def summarize(segs: list[dict], category: str | None = None) -> dict:
+def summarize(segs: list[dict], category: str | None = None, games: list[str] | None = None) -> dict:
     """The clip: each segment's kind, the main kind (at least 60 % of the time, else mixed), the proposal."""
     total = sum(s["end"] - s["start"] for s in segs) or 1.0
     out, time_by = [], {}
     for s in segs:
-        kind, why = classify(s, category)
-        out.append({**s, "kind": kind, "reasons": why})
+        kind, why, basis = classify(s, category, games)
+        out.append({**s, "kind": kind, "reasons": why, "basis": basis})
         time_by[kind] = time_by.get(kind, 0.0) + s["end"] - s["start"]
     main, t = max(time_by.items(), key=lambda kv: kv[1]) if time_by else ("uncertain", 0.0)
     if t / total < 0.6 or main == "uncertain":
