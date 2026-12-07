@@ -81,3 +81,65 @@ def test_routed_game_clips_reach_youtube_and_a_held_one_never_does(sb, tmp_path)
     for fmt, did in results.items():
         assert r.w.row(did)["status"] == "published", fmt
     assert r.w.row(held_delivery)["status"] != "published"  # a held routing never reaches a provider
+
+
+def test_the_real_handoff_sends_a_routed_clip_and_never_a_held_one(sb):
+    from fastapi.testclient import TestClient
+    from publish_util import World
+    from test_pipeline import clip as ready_clip
+
+    from live_clipper.edit_service import EditService
+    from live_clipper.server import create_app
+
+    world = World(sb)
+    edit = EditService()
+    world.ctx.services[:] = [edit]
+    world.dest(provider="youtube")
+    with TestClient(
+        create_app(world.ctx),
+        base_url="http://127.0.0.1:8765",
+        headers={"Authorization": f"Bearer {world.ctx.token}"},
+    ):
+        engine = edit.engine
+        engine.bus.subscribe("edit.clip_ready", lambda _, p: world.pub.enqueue_clip(p))  # as the app wires it
+        ch = engine.store.add_channel("custom", "streamer_alpha", "")
+        ids = {}
+        for name, routing in (
+            ("routed", {"by": "category", "format_id": "fortnite", "category": "Fortnite"}),
+            (
+                "held",
+                {
+                    "by": "category",
+                    "held": "the stream has no live category",
+                    "format_id": "unrouted",
+                    "category": "",
+                },
+            ),
+        ):
+            fmt = routing["format_id"]
+            cid = ready_clip(
+                engine.store,
+                ch,
+                editorial=APPROVED,
+                routing=routing,
+                format_id=fmt,
+                topic={
+                    "state": "live_fortnite_category" if fmt == "fortnite" else "held_unrouted",
+                    "category": routing["category"],
+                    "title": "late night",
+                },
+            )
+            folder = engine.clip_dir(cid)
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "final_en.mp4").write_bytes(b"synthetic final")
+            ids[name] = cid
+        assert engine.publisher.on_language_ready(
+            ids["routed"], "en"
+        )  # qualified by the real gate, handed over
+        assert not engine.publisher.on_language_ready(ids["held"], "en")  # held: nothing handed over
+        rows = {r["clip_id"]: r["id"] for r in world.store.q("SELECT id, clip_id FROM publish_deliveries")}
+        assert ids["held"] not in rows
+        world.drain()
+        assert world.row(rows[ids["routed"]])["status"] == "published"
+        sel = engine.store.clip(ids["held"])["trigger"]["selection"]["en"]
+        assert sel["decision"] == "held" and sel["reasons"][0].startswith("held for review")
