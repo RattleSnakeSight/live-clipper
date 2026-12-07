@@ -39,7 +39,7 @@ def test_seeding_into_an_existing_install_keeps_custom_data_and_the_active_forma
     )
     formats.update_format(d, "gta-vi", {"scoring": {"min_score": 2.0}})
     before = formats.active_id(d)
-    assert sorted(formats.seed(d)) == sorted(NEW)  # the two new ones, nothing else
+    assert sorted(formats.seed(d)) == sorted((*NEW, "unrouted"))  # new built-ins only (unrouted is hidden)
     assert formats.get_format(d, "gta-vi")["scoring"]["min_score"] == 2.0
     assert formats.active_id(d) == before == "gta-vi"
     assert formats.seed(d) == []  # never twice

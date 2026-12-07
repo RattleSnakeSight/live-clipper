@@ -781,10 +781,13 @@ def _summary(db, r) -> dict:
             "active": r["id"] == active_id(db), "updated_at": r["updated_at"]}
 
 
+HIDDEN = {"unrouted"}  # built-in, used only by category routing for a held capture; never offered to choose
+
+
 def list_formats(db) -> list[dict]:
     rows = db.execute("SELECT id, data_json, builtin, created_at, updated_at FROM select_formats "
                       "ORDER BY builtin DESC, id").fetchall()
-    return [_summary(db, r) for r in rows]
+    return [_summary(db, r) for r in rows if r["id"] not in HIDDEN]
 
 
 def create_format(db, data: Any) -> dict:

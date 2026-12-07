@@ -23,12 +23,18 @@ DOCS = {
         "match": {"category_regex": r"(?i)marvel\s*rivals", "title_regex": r"(?i)marvel\s*rivals"},
     },
 }
-LIVE = {"state": "live_off_topic", "category": "Fortnite", "title": "late night wins", "observed_at": 1.0}
+LIVE = {
+    "state": "live_off_topic",
+    "category": "Fortnite",
+    "title": "late night wins",
+    "observed_at": 1.0,
+    "source": "official",
+}
 ALL = ["gta-vi", "fortnite", "marvel-rivals"]
 
 
-def decide(topic=LIVE, chosen=ALL, channel=None, on=True, docs=DOCS):
-    return routing.decide(on, chosen, channel, topic, "live_unverified", docs)
+def decide(topic=LIVE, chosen=ALL, channel=None, on=True, docs=DOCS, **kw):
+    return routing.decide(on, chosen, channel, topic, "live_unverified", docs, now=10.0, **kw)
 
 
 def test_off_changes_nothing_and_a_channels_own_format_wins():
@@ -55,9 +61,18 @@ def test_anything_unclear_is_held_with_its_reason_never_sent_to_the_default():
         "point to different games": decide({**LIVE, "title": "playing GTA 6 later"}),
     }
     for why, got in cases.items():
-        assert got["held"] and why in got["held"] and got["format_id"] is None, (why, got)
+        assert got["held"] and why in got["held"] and got["format_id"] == routing.HELD, (why, got)
     both = {**DOCS, "marvel-rivals": {"name": "M", "match": {"category_regex": r"(?i)fortnite"}}}
-    assert "several chosen formats match" in decide(docs=both)["held"]
+    assert "several formats match" in decide(docs=both)["held"]
+    assert "point to different games" in decide({**LIVE, "title": "GTA 6 soon"}, chosen=["fortnite"])["held"]
+    assert "time in the future" in decide({**LIVE, "observed_at": 1e12})["held"]
+    assert "category evidence is turned off" in decide(category_trusted=False)["held"]
+    assert "no longer exists" in decide(channel="deleted-format")["held"]
+    assert "stream probe" in decide({**LIVE, "source": "probe"})["held"]  # only the official status
+    stale = {
+        k: v for k, v in LIVE.items() if k != "observed_at"
+    }  # no fresh answer (a gate held after a failure)
+    assert "could not be checked" in decide(stale)["held"]
 
 
 def test_a_held_or_orphaned_routing_holds_the_clip_at_the_gate_even_if_the_game_check_would_reject(tmp_path):
@@ -110,8 +125,11 @@ def test_the_engine_routes_only_when_the_user_turned_it_on_and_chose_the_game(tm
     from live_clipper.engine import Engine
 
     _s, store, sel, _ = setup(tmp_path)
-    eng = types.SimpleNamespace(selection=sel)
-    m = types.SimpleNamespace(ch={"format_id": None}, fmt=formats.active())
+    eng = types.SimpleNamespace(
+        selection=sel, store=store, settings=types.SimpleNamespace(topic_category_evidence=True)
+    )
+    ch = store.add_channel("custom", "rtmp://x/a", "rtmp://x/a", display_name="streamer_alpha")
+    m = types.SimpleNamespace(id=ch, ch={"format_id": None}, fmt=formats.active(), gated=False)
     assert Engine.route(eng, m, LIVE) is None  # off by default: nothing changes
     db = store.db
     db.execute("INSERT OR REPLACE INTO settings_kv VALUES (?, ?, 0)", (routing.ROUTE_ON, json.dumps(True)))
@@ -120,3 +138,115 @@ def test_the_engine_routes_only_when_the_user_turned_it_on_and_chose_the_game(tm
         "INSERT OR REPLACE INTO settings_kv VALUES (?, ?, 0)", (routing.ROUTE_IDS, json.dumps(["fortnite"]))
     )
     assert Engine.route(eng, m, LIVE) == {"by": "category", "format_id": "fortnite", "category": "Fortnite"}
+
+
+def test_a_real_capture_is_routed_and_stamped_once_and_the_gate_reads_the_stamp(tmp_path):
+    import asyncio
+    import json
+    import time
+
+    from live_clipper.engine import Engine
+    from live_clipper.events import Trigger
+
+    s, store, _sel, _ = setup(tmp_path)
+    db = store.db
+    for k, v in ((routing.ROUTE_ON, True), (routing.ROUTE_IDS, ["fortnite"])):
+        db.execute("INSERT OR REPLACE INTO settings_kv VALUES (?, ?, 0)", (k, json.dumps(v)))
+    eng = Engine(s, store, None)
+    ch = store.add_channel("custom", "rtmp://x/b", "rtmp://x/b", display_name="streamer_alpha")
+    ids = []
+
+    async def go():
+        eng.arm(ch)
+        m = eng.monitors[ch]
+
+        async def no_cut(*a):
+            return None
+
+        eng._process = no_cut
+        now = time.time()
+        for at, category in ((now - 600, "Fortnite"), (now - 4, "Just Chatting")):
+            m.note_status(
+                {"state": "live", "title": "late night", "category": category, "source": "official"}, 60, 60
+            )
+            ids.append(
+                eng.on_trigger(
+                    m,
+                    Trigger(
+                        channel_id=ch,
+                        reason="r",
+                        kind="chat_spike",
+                        burst_start=at,
+                        action_time=at,
+                        delay=4.0,
+                        detected_at=at + 4,
+                    ),
+                )
+            )
+        await asyncio.sleep(0)
+        await eng.stop()
+
+    asyncio.run(go())
+    routed, held = (store.clip(i) for i in ids)
+    t = routed["trigger"]
+    assert t["format_id"] == "fortnite" and t["routing"] == {
+        "by": "category",
+        "format_id": "fortnite",
+        "category": "Fortnite",
+    }
+    assert t["topic"]["state"] == "live_fortnite_category" and t["topic"]["category"] == "Fortnite"
+    g = eng.selection.gate(routed["id"], "en")
+    assert not any("GTA" in r for r in g["reasons"]) and routing.hold_reason(routed, {"fortnite"}) is None
+    assert any("category at trigger time was 'Fortnite'" in r for r in g["reasons"])  # judged as Fortnite
+    h = held["trigger"]
+    assert h["format_id"] == routing.HELD and "Just Chatting" in h["routing"]["held"]
+    g = eng.selection.gate(held["id"], "en")
+    assert g["decision"] == "held" and g["reasons"][0].startswith("held for review: no chosen format matches")
+    fields = eng.selection.publish_fields(store.clip(held["id"]), "en")
+    assert "GTA" not in json.dumps(fields) and not fields.get(
+        "hashtags"
+    )  # never labelled as the default game
+
+
+def test_a_stream_that_loses_its_evidence_is_held_and_a_gated_watch_must_be_fresh_and_live(tmp_path):
+    import json
+    import time
+
+    from live_clipper.engine import Engine
+
+    s, store, _sel, _ = setup(tmp_path)
+    for k, v in ((routing.ROUTE_ON, True), (routing.ROUTE_IDS, ["fortnite"])):
+        store.db.execute("INSERT OR REPLACE INTO settings_kv VALUES (?, ?, 0)", (k, json.dumps(v)))
+    eng = Engine(s, store, None)
+    ch = store.add_channel("custom", "rtmp://x/c", "rtmp://x/c", display_name="streamer_alpha")
+    m = types_ns(id=ch, ch={"format_id": None}, fmt=formats.active(), gated=False)
+    ev = {**LIVE}
+    assert eng.route(m, ev)["format_id"] == "fortnite"
+    lost = {"state": "unverified", "title": "", "category": "", "why": "the status lookup failed (timeout)"}
+    assert "could not be checked (the status lookup failed" in eng.route(m, lost)["held"]
+    from live_clipper.engine import Monitor
+
+    gm = types_ns(
+        gated=True,
+        fmt=formats.active(),
+        watch={
+            "state": "live_gta",
+            "title": "GTA 6",
+            "category": "Fortnite",
+            "source": "official",
+            "live": True,
+            "poll_seconds": 60,
+            "checked_at": time.time(),
+        },
+    )
+    assert "observed_at" in Monitor.topic_evidence(gm)  # fresh and live: usable
+    gm.watch.update(checked_at=time.time() - 600)
+    assert "observed_at" not in Monitor.topic_evidence(gm)  # stale: held by routing
+    gm.watch.update(checked_at=time.time(), live=False)  # the gate held open through a failed lookup
+    assert "observed_at" not in Monitor.topic_evidence(gm)
+
+
+def types_ns(**kw):
+    import types
+
+    return types.SimpleNamespace(**kw)

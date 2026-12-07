@@ -15,6 +15,7 @@ import re
 ROUTE_ON = "formats.route_by_category"
 ROUTE_IDS = "formats.route_ids"
 GAMES = ("gta-vi", "fortnite", "marvel-rivals")  # the formats that can be routed to, for now
+HELD = "unrouted"  # the neutral built-in format of a held capture: no game words, titles or hashtags
 
 
 def _matches(regex: str | None, text: str) -> bool:
@@ -25,41 +26,54 @@ def _matches(regex: str | None, text: str) -> bool:
 
 
 def decide(on: bool, chosen: list[str], channel_format: str | None, topic: dict, unverified: str,
-           formats: dict[str, dict]) -> dict | None:
+           formats: dict[str, dict], *, now: float, category_trusted: bool = True) -> dict | None:
     """The routing stamp for a new capture: None when routing is off (today's behaviour); {"by": "channel",
     "format_id"} for a channel's own format; {"by": "category", "format_id", "category"} for a routed one;
-    {"by": "category", "held": reason, "format_id": None, ...} when it must be held for a person. formats: id
-    -> format document (name, match.category_regex, match.title_regex)."""
+    {"by": "category", "held": reason, "format_id": HELD, ...} when it must be held for a person.
+    formats: id -> format document (name, match.category_regex, match.title_regex,
+    match.category_evidence). topic: the capture-time evidence, which must be a fresh answer (observed_at)
+    from the platform's official status (source "official"), whichever watch gave it."""
     if not on:
         return None
-    if channel_format:
-        return {"by": "channel", "format_id": channel_format}
     cat = str(topic.get("category") or "")
     title = str(topic.get("title") or "")
 
     def held(why: str) -> dict:
-        return {"by": "category", "held": why, "format_id": None, "category": cat}
+        return {"by": "category", "held": why, "format_id": HELD, "category": cat}
 
-    if topic.get("state") == unverified or not topic.get("observed_at"):
+    if channel_format:
+        if channel_format not in formats:
+            return held(f"the channel's own format '{channel_format}' no longer exists")
+        return {"by": "channel", "format_id": channel_format}
+    seen = topic.get("observed_at")
+    if topic.get("state") == unverified or not seen:
         why = str(topic.get("why") or "no recent official status answer")[:160]
         return held(f"the live category could not be checked ({why})")
+    if float(seen) > now + 60:
+        return held("the live status answer carries a time in the future")
+    if topic.get("source") != "official":
+        return held("the live category came from the stream probe, not the platform's official status")
+    if not category_trusted:
+        return held("category evidence is turned off in the settings, so the game cannot be told from it")
     if not cat:
         return held("the stream has no live category")
     picked = [f for f in chosen if f in GAMES and f in formats]
     if not picked:
         return held("no game format is chosen for routing")
-    hits = [f for f in picked if _matches((formats[f].get("match") or {}).get("category_regex"), cat)]
-    if not hits:
-        other = [f for f in GAMES if f in formats and f not in picked
-                 and _matches((formats[f].get("match") or {}).get("category_regex"), cat)]
-        if other:
-            name = formats[other[0]].get("name") or other[0]
+    known = [f for f in GAMES if f in formats]
+    hits = [f for f in known if _matches((formats[f].get("match") or {}).get("category_regex"), cat)]
+    chosen_hits = [f for f in hits if f in picked]
+    if not chosen_hits:
+        if hits:
+            name = formats[hits[0]].get("name") or hits[0]
             return held(f"the live category '{cat}' is {name}, which is not chosen for routing")
         return held(f"no chosen format matches the live category '{cat}'")
     if len(hits) > 1:
-        return held(f"several chosen formats match the live category '{cat}'")
-    fid = hits[0]
-    rival = [f for f in picked
+        return held(f"several formats match the live category '{cat}'")
+    fid = chosen_hits[0]
+    if not (formats[fid].get("match") or {}).get("category_evidence", True):
+        return held(f"{formats[fid].get('name') or fid} does not accept the live category as evidence")
+    rival = [f for f in known
              if f != fid and _matches((formats[f].get("match") or {}).get("title_regex"), title)]
     if rival:
         return held(f"the live category '{cat}' and the stream title point to different games")
@@ -72,6 +86,6 @@ def hold_reason(clip: dict, known: set[str]) -> str | None:
     r = ((clip or {}).get("trigger") or {}).get("routing") or {}
     if r.get("held"):
         return f"held for review: {r['held']}"
-    if r.get("by") == "category" and r.get("format_id") not in known:
+    if r.get("by") in ("category", "channel") and r.get("format_id") not in known:
         return f"held for review: the format '{r.get('format_id')}' this clip was routed to no longer exists"
     return None

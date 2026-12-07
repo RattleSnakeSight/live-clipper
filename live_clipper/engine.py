@@ -199,6 +199,7 @@ class Monitor:
         epoch = self.capture_epoch()
         self.observed = {"state": st.get("state"), "title": st.get("title", ""), "category": st.get("category", ""),
                          "detail": st.get("detail", ""), "checked_at": now, "interval": wait,
+                         "source": st.get("source", ""),
                          "broadcast": str(st.get("id") or ""), "capture_epoch": epoch}
         good = getattr(self, "observed_good", None) or {}
         if st.get("state") == "offline":
@@ -218,8 +219,12 @@ class Monitor:
         from .source_status import topic_state
         unverified = self.fmt.topic_states.unverified
         if self.gated:
-            return {"state": self.watch.get("state"), "title": str(self.watch.get("title") or "")[:160],
-                    "category": str(self.watch.get("category") or "")[:80]}
+            ev = {"state": self.watch.get("state"), "title": str(self.watch.get("title") or "")[:160],
+                  "category": str(self.watch.get("category") or "")[:80], "source": self.watch.get("source", "")}
+            seen, poll = self.watch.get("checked_at"), float(self.watch.get("poll_seconds") or 60)
+            if seen and self.watch.get("live") and time.time() - float(seen) <= 2.5 * poll:
+                ev["observed_at"] = round(float(seen), 1)  # a fresh live answer (a held gate after a failure is not)
+            return ev
         now = time.time()
         base = max(60, int(getattr(self.engine.settings, "topic_observe_seconds", 300) or 300))
         last = self.observed or {}
@@ -233,7 +238,8 @@ class Monitor:
         state = topic_state(o, self.engine.settings.topic_category_evidence, self.fmt) if fresh else unverified
         if state != unverified:
             return {"state": state, "title": str(o.get("title") or "")[:160],
-                    "category": str(o.get("category") or "")[:80], "observed_at": round(float(o["checked_at"]), 1)}
+                    "category": str(o.get("category") or "")[:80], "observed_at": round(float(o["checked_at"]), 1),
+                    "source": o.get("source", "")}
         if not last:
             kind, why = "no_lookup_yet", "no status lookup had completed yet for this source (monitoring had just started)"
         elif last.get("state") not in ("live", "offline"):
@@ -293,7 +299,8 @@ class Monitor:
             self.watch["fails"] = 0 if ok else self.watch.get("fails", 0) + 1
             wait = max(backoff, float(st.get("retry_after") or 0))
             self.watch.update(state=label, title=st.get("title", ""), category=st.get("category", ""),
-                              detail=st.get("detail", ""), checked_at=now, next_check_at=now + wait)
+                              detail=st.get("detail", ""), checked_at=now, next_check_at=now + wait,
+                              live=st["state"] == "live", source=st.get("source", ""))
             if on_topic and not self.gate_open:
                 self.gate_open = True
                 self._log(f"watch: live with a qualifying title ({st.get('title', '')[:80]}); capture requested "
@@ -801,18 +808,21 @@ class Engine:
         return n
 
     def route(self, m: Monitor, ev: dict) -> dict | None:
-        """The routing stamp for a capture made now (live_clipper.routing); None when routing is off."""
+        """The routing stamp for a capture made now (live_clipper.routing); None when routing is off. The
+        channel's own format is read from the store, not from the monitor's copy, which may be older."""
         import json
 
         from . import formats, routing
 
         db = self.selection.db
-        on = bool(formats._kv_get(db, routing.ROUTE_ON))
-        if not on:
+        if not formats._kv_get(db, routing.ROUTE_ON):
             return None
         docs = {r[0]: json.loads(r[1] or "{}") for r in db.execute("SELECT id, data_json FROM select_formats")}
+        ch = self.store.channel(m.id) or m.ch or {}
         chosen = list(formats._kv_get(db, routing.ROUTE_IDS) or [])
-        return routing.decide(True, chosen, m.ch.get("format_id"), ev, m.fmt.topic_states.unverified, docs)
+        trusted = bool(getattr(self.settings, "topic_category_evidence", True))
+        return routing.decide(True, chosen, ch.get("format_id"), ev, m.fmt.topic_states.unverified, docs,
+                              now=time.time(), category_trusted=trusted)
 
     def on_trigger(self, m: Monitor, trig: Trigger) -> int | None:
         if not m.gate_open:
@@ -825,6 +835,20 @@ class Engine:
         ev = m.topic_evidence()
         route = self.route(m, ev)
         res = self.selection.resolve(m.id, kind=trig.kind, topic=ev, format_id=(route or {}).get("format_id"))
+        plat = m.ch.get("platform") or ""
+        if plat not in ("twitch", "kick") and not m.gated and not m._official_task and "why" in ev:
+            ev["why"] = f"no public title/category lookup exists for {plat or 'this kind of'} sources"
+        elif "why" in ev and not m.gated and int(self.settings.topic_observe_seconds) <= 0:
+            ev["why"] = "title/category observation is switched off (topic_observe_seconds=0)"
+        topic = dict(ev)
+        stamp = {"format_id": res["format_id"], "topic": topic}
+        if route is not None:  # routing is on: how this capture's format was chosen, for good
+            stamp["routing"] = route
+            if route.get("by") == "category" and not route.get("held"):
+                from . import formats
+
+                topic.update(state=formats.effective_format(res).topic_states.category,
+                             state_before_routing=ev.get("state"))
         v = res["values"]
         start, end = self.window_for(m, trig.action_time, v)
         ids = self.simulcast_channels(m)
@@ -846,28 +870,13 @@ class Engine:
         key = moments.dedupe_key(m.id, trig.kind, trig.action_time)
         from .render import channel_layout
         clip_id = self.edit.create_clip(
-            m.id, start, end, trig.action_time, kind=trig.kind, trigger=trig.to_dict(),
+            m.id, start, end, trig.action_time, kind=trig.kind, trigger={**trig.to_dict(), **stamp},
             layout=channel_layout(m.s.get("layout")), preset_id=self.selection.preset_id(v, self.edit.presets),
             overrides={"window": {"pre_roll_s": v["window.pre"], "post_roll_s": v["window.post"]}},
             dedupe_key=key, delay=trig.delay)
         if clip_id is None:
             return None
         moments.moment_id(self.store, clip_id)
-        stamp = {"format_id": res["format_id"]}
-        if route is not None:  # routing is on: how this capture's format was chosen, for good
-            stamp["routing"] = route
-            if route.get("by") == "category" and route.get("format_id"):
-                from . import formats
-
-                fmt = formats.effective_format(res)  # the topic state in the routed format's own terms
-                stamp["topic"] = {"state": fmt.topic_states.category, "state_before_routing": ev.get("state")}
-        self.store.merge_json("clips", clip_id, "trigger", stamp)
-        plat = m.ch.get("platform") or ""
-        if plat not in ("twitch", "kick") and not m.gated and not m._official_task and "why" in ev:
-            ev["why"] = f"no public title/category lookup exists for {plat or 'this kind of'} sources"
-        elif "why" in ev and not m.gated and int(self.settings.topic_observe_seconds) <= 0:
-            ev["why"] = "title/category observation is switched off (topic_observe_seconds=0)"
-        self.store.merge_json("clips", clip_id, "trigger", {"topic": ev})
         t = {"trigger": trig.detected_at or time.time(), "moment": trig.action_time, "window_end": end}
         if m.capture.health.source_available_at:
             t["source_available"] = m.capture.health.source_available_at
