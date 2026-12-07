@@ -1,0 +1,89 @@
+"""Whether each subtitle of a vertical post, as actually drawn, stays inside the area TikTok, Reels and Shorts
+overlays leave free (subs.SAFE_*): the finished subtitle file is drawn alone on a grey picture, ten frames a
+second, and every phrase with a pixel (outline and shadow included) outside that box is reported, so a person
+checks it before the clip is posted instead of it being treated as safe."""
+from __future__ import annotations
+
+import re
+import subprocess
+from pathlib import Path
+
+from . import subs
+
+FPS = 10
+GREY = 128
+TAG = re.compile(r"\{[^}]*\}")
+
+
+def _t(s: str) -> float:
+    h, m, x = s.split(":")
+    return int(h) * 3600 + int(m) * 60 + float(x)
+
+
+def _events(ass: str) -> tuple[tuple[int, int], list[str], list[tuple[float, str, str]]]:
+    """(play_res, the file's lines before the events, [(start, phrase, drawn text)] of each Dialogue)."""
+    w = int(re.search(r"PlayResX:\s*(\d+)", ass).group(1))
+    h = int(re.search(r"PlayResY:\s*(\d+)", ass).group(1))
+    head, events = [], []
+    for line in ass.splitlines():
+        if line.startswith("Dialogue:"):
+            f = line.split(",", 9)
+            words = [TAG.sub("", x) for x in re.split(r"\\N| ", f[9])]
+            events.append((_t(f[1]), " ".join(x for x in words if x), ",".join(f[3:])))
+        else:
+            head.append(line)
+    return (w, h), head, events
+
+
+def unfit(ass_path, fontsdir=None, timeout: float = 300) -> list[dict]:
+    """[{"start", "phrase"}] of the phrases drawn partly outside the safe area of a vertical picture; [] for a
+    picture that is not vertical. Every distinct state of the subtitles (each word reveal step, however short)
+    is drawn once, so nothing on screen for a moment is skipped. Raises when they cannot be drawn (unknown is
+    not safe)."""
+    import tempfile
+
+    import numpy as np
+
+    (w, h), head, events = _events(Path(ass_path).read_text(encoding="utf-8"))
+    if h <= w or not events:
+        return []
+    states: dict[str, tuple[float, str]] = {}
+    for start, phrase, drawn in events:
+        states.setdefault(drawn, (start, phrase))
+    box = (w * subs.SAFE_SIDE, h * subs.SAFE_TOP, w * (1 - subs.SAFE_SIDE), h * (1 - subs.SAFE_BOTTOM))
+    slot = 1 / FPS
+    lines = head + [f"Dialogue: 0,{_ts(i * slot)},{_ts((i + 1) * slot)},{d}" for i, d in enumerate(states)]
+    with tempfile.TemporaryDirectory() as tmp:
+        sheet = Path(tmp) / "states.ass"
+        sheet.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        vf = "ass='" + sheet.as_posix().replace(":", "\\:") + "'"
+        if fontsdir:
+            vf += ":fontsdir='" + Path(fontsdir).as_posix().replace(":", "\\:") + "'"
+        p = subprocess.Popen(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                              f"color=0x808080:s={w}x{h}:r={FPS}:d={len(states) * slot:.2f}", "-vf", vf,
+                              "-frames:v", str(len(states)), "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        found: dict[str, float] = {}
+        order = list(states.values())
+        k = 0
+        try:  # one frame at a time: many states at full size do not fit in memory at once
+            while len(buf := p.stdout.read(w * h)) == w * h:
+                g = np.frombuffer(buf, np.uint8).reshape(h, w)
+                start, phrase = order[k] if k < len(order) else (0.0, "")
+                k += 1
+                ys, xs = np.nonzero(np.abs(g.astype(np.int16) - GREY) > 6)
+                if len(xs) and not (xs.min() >= box[0] and ys.min() >= box[1] and xs.max() < box[2]
+                                    and ys.max() < box[3]):
+                    found.setdefault(phrase, round(start, 2))
+            err = p.stderr.read()
+            rc = p.wait(timeout)
+        finally:
+            if p.poll() is None:
+                p.kill()
+    if rc != 0 or k < len(states):
+        raise RuntimeError(f"the subtitles could not be drawn to check them: {err.decode(errors='replace')[-200:]}")
+    return [{"start": s, "phrase": text} for text, s in sorted(found.items(), key=lambda kv: kv[1])]
+
+
+def _ts(t: float) -> str:
+    return f"{int(t // 3600)}:{int(t % 3600 // 60):02d}:{t % 60:05.2f}"

@@ -1,20 +1,31 @@
 """Subtitles a person should check before a clip is posted: the second listen (captions.asr.timing_review)
-found a phrase repeated with squeezed timing. Such a clip is held everywhere (selection gate, the publishing
-worker; the private sender reads the same rule) until someone marks the version they saw as checked. A check
-covers those findings and those finished videos only: a new analysis or a new final opens it again."""
+found a phrase repeated with squeezed timing, or a subtitle of a vertical post, as drawn, does not fit inside
+the area platforms leave free (captions.<lang>.fit, from captions.fit). Such a clip is held everywhere
+(selection gate, the publishing worker; the private sender reads the same rule) until someone marks the
+version they saw as checked. A check covers those findings and those finished videos only: a new analysis or a
+new final opens it again."""
 from __future__ import annotations
 
 import hashlib
 import json
 import time
 
-HOLD = ("the subtitle timing needs a person to look (a phrase was heard repeated with squeezed timing); "
-        "check it on the clip page and mark it as checked")
+HOLD = ("the subtitles need a person to look (a phrase heard repeated with squeezed timing, or a subtitle "
+        "that does not fit inside the area platforms leave free); check them on the clip page and mark them "
+        "as checked")
+FIT = "does not fit inside the area platforms leave free"
+
+
+def _fit(clip: dict | None) -> list[dict]:
+    caps = (clip or {}).get("captions") or {}
+    return [{"phrase": u.get("phrase"), "start": u.get("start"), "lang": lang, "kind": "fit", "action": FIT}
+            for lang in sorted(caps) if lang != "asr" and isinstance(caps[lang], dict)
+            for u in ((caps[lang].get("fit") or {}).get("unfit") or []) if isinstance(u, dict)]
 
 
 def findings(clip: dict | None) -> list[dict]:
     asr = ((clip or {}).get("captions") or {}).get("asr") or {}
-    return [f for f in (asr.get("timing_review") or []) if isinstance(f, dict)]
+    return [f for f in (asr.get("timing_review") or []) if isinstance(f, dict)] + _fit(clip)
 
 
 def shown(clip: dict | None) -> list[dict]:
@@ -28,6 +39,9 @@ def shown(clip: dict | None) -> list[dict]:
     out = []
     for f in findings(clip):
         at = None
+        if f.get("kind") == "fit":  # found on the finished video itself: its clock is the clip's
+            out.append({**f, "at": round(float(f.get("start") or 0), 1), "known_clock": True})
+            continue
         if origin is not None:
             at = float(f.get("start") or 0) - (float(files.get("trim_in") or 0) - float(origin))
             if at < 0 or (dur and at > dur):

@@ -34,12 +34,14 @@ export function initBell() {
         : 'Could not load this list.'), retry);
     }
     if (items && items.length) {
-      parts.push(h('p', { class: 'small' }, 'These words may have been repeated by mistake. Open the clip to check '
+      parts.push(h('p', { class: 'small' }, 'These subtitles need a look: words that may have been repeated by '
+        + 'mistake, or a subtitle that would sit under the platform's own buttons or caption. Open the clip to check '
         + 'them; it is not posted until you do.'));
       parts.push(h('ul', { class: 'bell-list' }, items.map((it) => h('li', {},
         h('p', { class: 'bell-title' }, it.title),
         h('p', { class: 'small' }, `${it.channel ? `${it.channel} · ` : ''}${fmtTime(it.created_at)}`),
-        h('p', {}, (it.findings || []).map((f) => `${when(f)}: "${f.phrase}" heard ${f.copies} times.`).join(' ')),
+        h('p', {}, (it.findings || []).map((f) => `${when(f)}: "${f.phrase}" ${f.kind === 'fit'
+          ? 'does not fit inside the area platforms leave free' : `heard ${f.copies} times`}.`).join(' ')),
         it.has_video === false ? h('p', { class: 'small' }, 'No finished video yet: it can be checked once it is made.')
           : null,
         h('a', { class: 'btn small', href: it.link }, 'Open clip')))));

@@ -25,6 +25,11 @@ Subtitles show each word when it is said. Speech recognition sometimes hears a s
 with squeezed timing, which may mean some of those words were never said. The app then listens to that part
 again; when it still cannot tell, the clip is held and is not posted by any route until you check it.
 
+On a vertical post, subtitles stay inside the part of the picture that TikTok, Reels and Shorts leave free of
+their own buttons, captions and hashtags. After each finished video the app draws its subtitles to check this;
+a phrase that still does not fit (for example one very long word) holds the clip the same way. Shorten it in
+the captions and save.
+
 - The bell at the top right shows how many clips wait for a check. Opening it, or opening a clip, changes
   nothing.
 - On the clip page, play the clip around the moments listed under "Subtitles to check before posting". If a

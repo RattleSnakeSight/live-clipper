@@ -176,7 +176,8 @@ function subtitleCheck(clip) {
     v.currentTime = Math.max(0, at - 1);
     v.play().catch(() => {});
   };
-  const items = r.findings.map((f) => h('li', {}, `${when(f)}: "${f.phrase}" heard ${f.copies} times. `,
+  const items = r.findings.map((f) => h('li', {}, `${when(f)}: "${f.phrase}" ${f.kind === 'fit'
+    ? 'does not fit inside the area platforms leave free (shorten it)' : `heard ${f.copies} times`}. `,
     f.at != null ? h('button', { type: 'button', class: 'btn small ghost', onclick: () => play(f.at) },
       `Play from ${Math.max(0, f.at - 1).toFixed(1)} s`) : null));
   if (!r.pending) {
@@ -205,7 +206,8 @@ function subtitleCheck(clip) {
   });
   return h('section', { class: 'panel', id: 'subtitle-check', 'aria-labelledby': 'sc-title' },
     h('h2', { id: 'sc-title' }, 'Subtitles to check before posting'),
-    h('p', {}, 'These words may have been repeated by mistake. This clip is not posted, by any route, until you check it.'),
+    h('p', {}, 'These words may have been repeated by mistake, or would sit under the platform's own buttons or '
+      + 'caption. This clip is not posted, by any route, until you check it.'),
     h('ul', {}, items),
     h('p', {}, 'Play the clip around these times. If a word is wrong, fix it in the captions below and save (that makes '
       + 'a new video to check). Then mark the subtitles as checked.'),

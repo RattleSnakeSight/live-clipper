@@ -35,6 +35,23 @@ CHECKED = "__original_language_checked__"
 LANGS = ("en", "es")
 
 
+def subtitle_fit(clip_dir: Path, clip: dict, lang: str) -> dict | None:
+    """The measured fit of the subtitles a finished vertical video used (captions.fit): {"unfit": [...], "at"}.
+    None when there is nothing to check: no subtitles, or a split layout (it moves them below its seam). A file
+    that cannot be drawn is reported, never treated as fitting."""
+    from . import render
+    from .captions import fit
+
+    rel = (clip["captions"].get(lang) or {}).get("ass")
+    if not rel or render.effective(clip.get("layout") or {}).get("mode") == "split":
+        return None
+    try:
+        unfit = fit.unfit(Path(clip_dir) / rel)
+    except Exception as e:  # noqa: BLE001 - unknown is not safe: a person looks
+        unfit = [{"start": 0.0, "phrase": f"(the subtitles could not be checked: {type(e).__name__})"}]
+    return {"unfit": unfit, "at": round(time.time(), 3)}
+
+
 def _rel(clip_dir: Path, p: str) -> str:
     return os.path.relpath(p, clip_dir)
 
@@ -198,6 +215,7 @@ async def _render_final(engine, clip_id: int, lang: str, notify: bool = True) ->
                                                                 "final_failed_at": time.time()}})
         return
     store.mark(clip_id, f"final_{lang}")
+    fitted = await asyncio.to_thread(subtitle_fit, engine.clip_dir(clip_id), clip, lang)
     with store._lock:
         c = store.clip(clip_id)
         files = c["files"]
@@ -211,6 +229,10 @@ async def _render_final(engine, clip_id: int, lang: str, notify: bool = True) ->
         caps[lang].pop("final_error", None)
         caps[lang].pop("final_failed_at", None)
         caps[lang]["final_render_s"] = round(time.time() - t0, 2)
+        if fitted is None:
+            caps[lang].pop("fit", None)
+        else:
+            caps[lang]["fit"] = fitted
         store.update("clips", clip_id, files=files, captions=caps)
     engine.emit("clip", {"id": clip_id})
     if notify:
@@ -764,7 +786,7 @@ async def apply_edit(engine, clip_id: int, *, layout: dict | None = None, trim: 
             for lang in langs:                       # renders read the staged ASS
                 if (stage / "captions" / f"{lang}.ass").exists():
                     caps.setdefault(lang, {})["ass"] = f".edit/captions/{lang}.ass"
-            outs = {}
+            outs, fits = {}, {}
             if layout is not None or trim is not None:
                 rc, err = await render_video(engine, new, stage / "preview.mp4", height=engine.settings.preview_height)
                 if rc != 0:
@@ -777,6 +799,7 @@ async def apply_edit(engine, clip_id: int, *, layout: dict | None = None, trim: 
                 if rc != 0:
                     raise RuntimeError(f"{lang} render failed: {err}")
                 outs[f"final_{lang}.mp4"] = stage / f"final_{lang}.mp4"
+                fits[lang] = await asyncio.to_thread(subtitle_fit, d, new, lang)
         except BaseException:
             shutil.rmtree(stage, ignore_errors=True)
             if before_sel:                            # nothing changed: the earlier decisions stand again
@@ -789,6 +812,11 @@ async def apply_edit(engine, clip_id: int, *, layout: dict | None = None, trim: 
             refs = ({"srt": f"captions/{lang}.srt", "vtt": f"captions/{lang}.vtt", "ass": f"captions/{lang}.ass"}
                     if (stage / "captions" / f"{lang}.srt").exists() else {})  # never name files not written
             caps[lang] = {**caps.get(lang, {}), **refs, "final_status": "ready"}
+            if lang in fits:
+                if fits[lang] is None:
+                    caps[lang].pop("fit", None)
+                else:
+                    caps[lang]["fit"] = fits[lang]
             if f"final_{lang}.mp4" in outs:
                 files.setdefault("final", {})[lang] = f"final_{lang}.mp4"
                 fv[lang] = int(fv.get(lang, 0)) + 1

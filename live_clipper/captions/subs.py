@@ -5,6 +5,7 @@ Cue = {"start": float, "end": float, "text": "line1\\nline2", "words": [{"start"
 """
 from __future__ import annotations
 
+import math
 import re
 
 from .translate import distribute_words
@@ -219,8 +220,31 @@ def _ass_color(c: str, alpha: int = 0) -> str:
     return f"&H{alpha:02X}{b}{g}{r}".upper()
 
 
+# The part of a vertical post that TikTok, Reels and Shorts overlays leave free, as shares of the picture (on
+# 1080 x 1920: 150 px on each side, 270 at the top, 520 at the bottom), the same box as adaptive_layout.SAFE_*.
+SAFE_SIDE, SAFE_TOP, SAFE_BOTTOM = 150 / 1080, 270 / 1920, 520 / 1920
+
+
+def safe_margins(st: dict, play_res) -> dict:
+    """For a vertical picture, the style's margins raised (never lowered) so every pixel of a subtitle, outline
+    and shadow included, stays inside the safe area; libass wraps a line that would be wider. The top or bottom
+    margin follows the alignment (a middle-aligned style keeps its own). Other pictures: unchanged."""
+    w, h = play_res
+    if h <= w:
+        return st
+    pad = float(st["outline"]) + float(st["shadow"])
+    side = math.ceil(w * SAFE_SIDE + pad)
+    out = {**st, "margin_l": max(int(st["margin_l"]), side), "margin_r": max(int(st["margin_r"]), side)}
+    a = int(st["alignment"])
+    if a <= 3:
+        out["margin_v"] = max(int(st["margin_v"]), math.ceil(h * SAFE_BOTTOM + pad))
+    elif a >= 7:
+        out["margin_v"] = max(int(st["margin_v"]), math.ceil(h * SAFE_TOP + pad))
+    return out
+
+
 def to_ass(cues, style: dict | None = None, play_res=(720, 1280)) -> str:
-    st = {**default_style(play_res), **(style or {})}
+    st = safe_margins({**default_style(play_res), **(style or {})}, play_res)
     w, h = play_res
     head = f"""[Script Info]
 ScriptType: v4.00+

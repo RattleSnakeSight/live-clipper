@@ -559,7 +559,8 @@ class EditService:
 
             e, items = self._e(), []
             sql = ("SELECT id FROM clips WHERE json_array_length(captions, '$.asr.timing_review') > 0 "
-                   "ORDER BY created_at DESC")
+                   "OR json_array_length(captions, '$.en.fit.unfit') > 0 "
+                   "OR json_array_length(captions, '$.es.fit.unfit') > 0 ORDER BY created_at DESC")
             for row in e.store.q(sql):
                 c = e.store.clip(row["id"])
                 if not c or SR.gone(c) or not SR.pending(c):
