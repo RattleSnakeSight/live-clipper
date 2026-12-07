@@ -1,0 +1,218 @@
+"""Adaptive vertical layouts for chat, conversation and video-call clips: which layout to use from moment to
+moment, where the crop goes and where subtitles may sit. Pure (numbers in, numbers out); not used by the app
+yet: the private prototypes render with it for review.
+
+Layouts, chosen from who is on camera:
+  * follow: one person, framed close with room above the head, the crop following them;
+  * camera: one person in a small camera window (a video call): that window shown whole, enlarged;
+  * group:  two people who fit in one 9:16 frame;
+  * stack:  two people too far apart: the host on top, the other below;
+  * wide:   no one clearly on camera: the whole picture, flagged for a person.
+A change shorter than MIN_HOLD seconds does not flip the layout when keeping the layout shows no one who is
+gone: a person looking away for a moment between two identical layouts (in a two-person layout only up to
+DROPOUT seconds), or someone appearing only briefly. Any
+change that would otherwise show an absent person is shown when it happens, however short: when a call
+participant leaves, the other one gets a single-person layout at once (no empty panel); when the host leaves,
+the remaining person is followed; when nobody is left, the whole picture is shown and flagged."""
+
+from __future__ import annotations
+
+MIN_HOLD = 2.0  # seconds a layout is kept at least
+DROPOUT = 1.0  # a two-person layout hides an absence only up to this long (a missed detection, a glance away)
+PRESENT = 0.6  # a person counts as present in a moment when seen in this share of the frames around it
+WINDOW = 1.0  # seconds around each moment used to judge who is present
+SMALL_FACE = 0.1  # a face under this share of the picture height sits in a small camera window
+LINK = 0.15  # how far (share of the picture) a face may move between sightings and still be the same person
+OUT_W, OUT_H = 1080, 1920
+
+
+def tracks(faces: list[list[dict]], fps: float) -> list[dict[int, dict]]:
+    """People over time: face boxes (normalised x, y, w, h) linked frame to frame by position; a person may be
+    missed for up to two seconds without becoming a new one. Longest first."""
+    out: list[dict[int, dict]] = []
+    for i, fs in enumerate(faces):
+        for f in sorted(fs, key=lambda f: -f["h"]):
+            cx, cy = f["x"] + f["w"] / 2, f["y"] + f["h"] / 2
+            best, gap = None, None
+            for t in out:
+                if i in t:  # one face per person per frame: two faces at once are two people
+                    continue
+                j = max(t)
+                dx = abs(t[j]["x"] + t[j]["w"] / 2 - cx)
+                dy = abs(t[j]["y"] + t[j]["h"] / 2 - cy)
+                if i - j <= 2 * fps and dx < LINK and dy < LINK and (gap is None or dx + dy < gap):
+                    best, gap = t, dx + dy
+            if best is not None:
+                best[i] = f
+            else:
+                out.append({i: f})
+    return sorted((t for t in out if len(t) >= 2), key=len, reverse=True)
+
+
+def _median(boxes: list[dict]) -> dict:
+    vals = {k: sorted(b[k] for b in boxes) for k in ("x", "y", "w", "h")}
+    return {k: v[len(v) // 2] for k, v in vals.items()}
+
+
+def _apart(a: dict, b: dict, src_w: int, src_h: int) -> bool:
+    """Too far apart for one 9:16 frame of a sensible size."""
+    span = max(a["x"] + a["w"], b["x"] + b["w"]) - min(a["x"], b["x"])
+    return span * src_w > src_h * 9 / 16 * 0.95
+
+
+def plan(faces: list[list[dict]], fps: float, src_w: int, src_h: int) -> list[dict]:
+    """Segments [{start, end, kind, people: [box...], cam, flags, why}] covering the clip, in seconds."""
+    n = len(faces)
+    if not n:
+        return []
+    T = tracks(faces, fps)
+    host = T[0] if T else None
+    half = max(1, int(round(WINDOW * fps / 2)))
+
+    def present(t, i):
+        lo, hi = max(0, i - half), min(n, i + half + 1)
+        return sum(1 for k in range(lo, hi) if k in t) >= PRESENT * (hi - lo)
+
+    want = []  # the layout each frame asks for, before holding
+    for i in range(n):
+        here = [t for t in T if present(t, i)]
+        if host in here:  # the host first, always
+            here = [host] + [t for t in here if t is not host]
+        want.append(tuple(id(t) for t in here[:2]))
+    runs = []  # (first frame, last frame, who)
+    for i, who in enumerate(want):
+        if runs and runs[-1][2] == who:
+            runs[-1][1] = i
+        else:
+            runs.append([i, i, who])
+    hold = max(1, int(round(MIN_HOLD * fps)))
+    merged = []
+    for k, r in enumerate(runs):
+        brief = r[1] - r[0] + 1 < hold
+        # a dropout between the same layout: up to the hold for one person (the crop still covers where they
+        # were), only up to DROPOUT for two (a panel of someone who is gone must not stay up)
+        limit = hold if len(merged[-1][2] if merged else ()) <= 1 else max(1, int(round(DROPOUT * fps)))
+        between_same = (
+            merged and k + 1 < len(runs) and merged[-1][2] == runs[k + 1][2] and r[1] - r[0] + 1 < limit
+        )
+        only_present = merged and set(merged[-1][2]) <= set(r[2])  # keeping it shows no one who is gone
+        if merged and (merged[-1][2] == r[2] or (brief and (between_same or only_present))):
+            merged[-1][1] = r[1]  # a brief change that hides no one's absence keeps the layout
+        else:
+            merged.append(list(r))
+    if len(merged) > 1 and merged[0][1] - merged[0][0] + 1 < hold and set(merged[1][2]) <= set(merged[0][2]):
+        merged[1][0] = merged[0][0]  # a brief opening with someone extra: start with the next layout
+        merged.pop(0)
+    by_id = {id(t): t for t in T}
+    out = []
+    for a, b, who in merged:
+        people = []
+        for tid in who:
+            boxes = [by_id[tid][i] for i in range(a, b + 1) if i in by_id[tid]]
+            if boxes:
+                people.append(
+                    {
+                        **_median(boxes),
+                        "top": min(x["y"] for x in boxes),
+                        "bottom": max(x["y"] + x["h"] for x in boxes),
+                        "host": by_id[tid] is host,
+                    }
+                )
+        extents = []  # (time, top, bottom) of the people's faces, frame by frame, for placing each phrase
+        for i in range(a, b + 1):
+            fs = [by_id[tid][i] for tid in who if i in by_id[tid]]
+            if fs:
+                extents.append((round(i / fps, 3), min(f["y"] for f in fs), max(f["y"] + f["h"] for f in fs)))
+        seg = {
+            "start": round(a / fps, 3),
+            "end": round((b + 1) / fps, 3),
+            "people": people,
+            "flags": [],
+            "extents": extents,
+        }
+        seg.update(_layout(people, src_w, src_h))
+        if not any(p["host"] for p in people) and people and host is not None:
+            seg["flags"].append("the host is not on camera here: the other person is followed")
+        out.append(seg)
+    return out
+
+
+def _layout(people: list[dict], src_w: int, src_h: int) -> dict:
+    if not people:
+        return {
+            "kind": "wide",
+            "why": "no one clearly on camera: the whole picture",
+            "flags": ["no one clearly on camera"],
+        }
+    if len(people) == 1:
+        p = people[0]
+        if p["h"] < SMALL_FACE:
+            return {
+                "kind": "camera",
+                "cam": camera_window(p, src_w, src_h),
+                "why": "one person in a small camera window: that window, whole, enlarged",
+                "flags": ["the camera window is estimated from the face"],
+            }
+        return {"kind": "follow", "why": "one person: framed close, following them", "flags": []}
+    if not _apart(people[0], people[1], src_w, src_h):
+        return {"kind": "group", "why": "both fit in one frame", "flags": []}
+    return {"kind": "stack", "why": "two people too far apart: the host on top, the other below", "flags": []}
+
+
+def camera_window(p: dict, src_w: int, src_h: int) -> list[float]:
+    """A small webcam window estimated from its face (16:9, the face about a third of its height)."""
+    wh = min(1.0, p["h"] * 3.3)
+    ww = min(1.0, wh * src_h * 16 / 9 / src_w)
+    cx, cy = p["x"] + p["w"] / 2, p["y"] + p["h"] / 2
+    return [min(max(cx - ww / 2, 0.0), 1 - ww), min(max(cy - 0.42 * wh, 0.0), 1 - wh), ww, wh]
+
+
+def crop(seg: dict, src_w: int, src_h: int) -> tuple[int, int, int, int]:
+    """(x, y, w, h) in source pixels of the 9:16 crop for follow/group: close on the people, faces about 38 %
+    down so there is room above the head, as far as the source allows."""
+    ps = seg["people"]
+    fh = max(p["h"] for p in ps) * src_h
+    left, right = min(p["x"] for p in ps) * src_w, max(p["x"] + p["w"] for p in ps) * src_w
+    ch = int(min(src_h, max(0.45 * src_h, fh * 4.2, (right - left) * 1.25 * 16 / 9))) // 2 * 2
+    cw = int(ch * 9 / 16) // 2 * 2
+    cx = (left + right) / 2
+    cy = sum(p["y"] + p["h"] / 2 for p in ps) / len(ps) * src_h
+    x = int(min(max(cx - cw / 2, 0), src_w - cw))
+    y = int(min(max(cy - 0.38 * ch, 0), src_h - ch))
+    return x, y, cw, ch
+
+
+def panel(p: dict, src_w: int, src_h: int) -> tuple[int, int, int, int]:
+    """(x, y, w, h) of one 9:8 stack panel around a person, face about 42 % down."""
+    ch = min(src_h, int(p["h"] * src_h * 3.2) // 2 * 2)
+    cw = min(src_w, int(ch * 9 / 8) // 2 * 2)
+    ch = int(cw * 8 / 9) // 2 * 2
+    x = int(min(max((p["x"] + p["w"] / 2) * src_w - cw / 2, 0), src_w - cw))
+    y = int(min(max((p["y"] + p["h"] / 2) * src_h - ch * 0.42, 0), src_h - ch))
+    return x, y, cw, ch
+
+
+def caption_y(seg: dict, src_w: int, src_h: int, at: float | None = None) -> int:
+    """Where a phrase's centre sits in the 1080 x 1920 output, never on a face: the seam of a stack; below the
+    enlarged camera window; otherwise below the faces at chest height at least, or above them when low. The
+    faces counted are every position seen from 1.5 s before to 3 s after `at` (the phrase's start), so a face
+    missed while the head is bowed is still avoided; without `at`, the whole segment."""
+    if seg["kind"] == "stack":
+        return OUT_H // 2
+    if seg["kind"] == "wide":
+        return int(OUT_H * 0.78)
+    if seg["kind"] == "camera":
+        cam = seg["cam"]
+        fg = OUT_W * (cam[3] * src_h) / (cam[2] * src_w)
+        return int(OUT_H / 2 + fg / 2 + 140)
+    x, y, cw, ch = crop(seg, src_w, src_h)
+    near = [(tp, bt) for tm, tp, bt in seg.get("extents", []) if at is None or at - 1.5 <= tm <= at + 3.0]
+    if not near:
+        near = [(p["top"], p["bottom"]) for p in seg["people"]]
+    top = (min(tp for tp, _ in near) * src_h - y) / ch
+    bottom = (max(bt for _, bt in near) * src_h - y) / ch
+    if bottom + 0.16 <= 0.88:
+        return int(max(bottom + 0.11, 0.80) * OUT_H)
+    if top - 0.09 >= 0.1:  # room above the highest face
+        return int((top - 0.09) * OUT_H)
+    return int(0.92 * OUT_H)  # faces from top to bottom: as low as the picture allows, never on a face
