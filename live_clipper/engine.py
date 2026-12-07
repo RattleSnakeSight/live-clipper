@@ -800,6 +800,20 @@ class Engine:
             n += 1
         return n
 
+    def route(self, m: Monitor, ev: dict) -> dict | None:
+        """The routing stamp for a capture made now (live_clipper.routing); None when routing is off."""
+        import json
+
+        from . import formats, routing
+
+        db = self.selection.db
+        on = bool(formats._kv_get(db, routing.ROUTE_ON))
+        if not on:
+            return None
+        docs = {r[0]: json.loads(r[1] or "{}") for r in db.execute("SELECT id, data_json FROM select_formats")}
+        chosen = list(formats._kv_get(db, routing.ROUTE_IDS) or [])
+        return routing.decide(True, chosen, m.ch.get("format_id"), ev, m.fmt.topic_states.unverified, docs)
+
     def on_trigger(self, m: Monitor, trig: Trigger) -> int | None:
         if not m.gate_open:
             return None
@@ -809,7 +823,8 @@ class Engine:
             return None
         from . import moments
         ev = m.topic_evidence()
-        res = self.selection.resolve(m.id, kind=trig.kind, topic=ev)
+        route = self.route(m, ev)
+        res = self.selection.resolve(m.id, kind=trig.kind, topic=ev, format_id=(route or {}).get("format_id"))
         v = res["values"]
         start, end = self.window_for(m, trig.action_time, v)
         ids = self.simulcast_channels(m)
@@ -838,7 +853,15 @@ class Engine:
         if clip_id is None:
             return None
         moments.moment_id(self.store, clip_id)
-        self.store.merge_json("clips", clip_id, "trigger", {"format_id": res["format_id"]})
+        stamp = {"format_id": res["format_id"]}
+        if route is not None:  # routing is on: how this capture's format was chosen, for good
+            stamp["routing"] = route
+            if route.get("by") == "category" and route.get("format_id"):
+                from . import formats
+
+                fmt = formats.effective_format(res)  # the topic state in the routed format's own terms
+                stamp["topic"] = {"state": fmt.topic_states.category, "state_before_routing": ev.get("state")}
+        self.store.merge_json("clips", clip_id, "trigger", stamp)
         plat = m.ch.get("platform") or ""
         if plat not in ("twitch", "kick") and not m.gated and not m._official_task and "why" in ev:
             ev["why"] = f"no public title/category lookup exists for {plat or 'this kind of'} sources"

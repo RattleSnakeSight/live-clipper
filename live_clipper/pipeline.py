@@ -95,12 +95,15 @@ class Selection:
         return channel_key(ch), ctx
 
     def resolve(self, channel_id: int, clip: dict | None = None, *, kind: str | None = None,
-                topic: dict | None = None, language: str | None = None) -> dict:
+                topic: dict | None = None, language: str | None = None, format_id: str | None = None) -> dict:
+        """format_id: the format a new capture was routed to (live_clipper.routing), at capture only."""
         t = (clip or {}).get("trigger") or {}
         key, chan = self.context(channel_id, topic if topic is not None else t.get("topic"))
         ctx = chan
         if clip and t.get("format_id"):  # the format in effect at capture, not the channel's current one
             ctx = {**chan, "format_id": t["format_id"]}
+        elif format_id:
+            ctx = {**chan, "format_id": format_id}
         facts: dict[str, Any] = {"kind": kind or (clip or {}).get("kind") or t.get("kind")}
 
         def run(facts: dict) -> dict:
@@ -176,10 +179,15 @@ class Selection:
         asr = (c.get("captions") or {}).get("asr")
         if why := language_policy.auto_ineligible(asr, pref, lang, fmt):
             reasons.append(why)
-        from . import subtitle_review
+        from . import routing, subtitle_review
         if subtitle_review.pending(c):
             reasons.append(subtitle_review.HOLD)
-        decision = "rejected" if ev["state"] == "rejected" else "held" if reasons else "qualified"
+        known = {r[0] for r in self.db.execute("SELECT id FROM select_formats").fetchall()}
+        if routed_hold := routing.hold_reason(c, known):  # never judged by the default format instead
+            reasons.insert(0, routed_hold)
+            decision = "held"
+        else:
+            decision = "rejected" if ev["state"] == "rejected" else "held" if reasons else "qualified"
         self.record(c, decision, reasons, res, lang, moments.moment_id(self.store, clip_id))
         return {"decision": decision, "reasons": reasons, "result": res, "evidence": ev}
 
