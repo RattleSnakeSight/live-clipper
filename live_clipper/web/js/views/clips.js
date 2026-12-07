@@ -369,6 +369,7 @@ async function renderClip(main, id) {
   }
 
   const statusSlot = h('span', {}, pill(CLIP_STATES, status));
+  const framing = framingPanel(clip, enc, removed);
   updateDecision();
   main.append(
     titleRow(clipName(clip, chName), h('p', {}, `${clipTitle(clip)} · ${fmtTime(clip.created_at)} · ${fmtDuration(len)} · `, statusSlot),
@@ -379,10 +380,74 @@ async function renderClip(main, id) {
         h('section', { class: 'panel', 'aria-labelledby': 'rv-title' }, h('h2', { id: 'rv-title' }, 'Decision'),
           decision,
           reviewActions, reviewOut),
+        framing.el,
         h('section', { class: 'panel', 'aria-labelledby': 'dh-title' }, h('h2', { id: 'dh-title' }, 'Where it was posted'), history)),
       editor));
   await loadHistory();
-  return poll(loadHistory, 8000);
+  const stopHistory = poll(loadHistory, 8000);
+  return () => { stopHistory(); framing.stop(); };
+}
+
+// Automatic framing: a PRIVATE preview (camera on top, game filling the rest). Never posted: posting, Automatic
+// included, keeps sending the standard video. Everything it makes stays in the clip's framing/ folder.
+const POSTED_LOOK = { split: 'camera on top, the whole game frame below', fit: 'the whole frame', crop: 'a centre crop', stack: 'camera and game stacked' };
+function framingPanel(clip, enc, removed) {
+  const status = h('p', { class: 'small', role: 'status', 'aria-live': 'polite' }, 'Looking for a framing preview…');
+  const posted = h('p', { class: 'small' });
+  const why = h('div');
+  const video = h('video', { controls: true, preload: 'metadata', hidden: true, 'aria-label': 'Automatic framing preview (private)',
+    style: 'display: block; width: 100%; max-width: 100%; max-height: 70vh; object-fit: contain; margin: 8px auto 0; background: #000; border-radius: 8px' });
+  const out = h('p', { class: 'error', role: 'alert' });
+  // the buttons follow the job itself (refresh disables them while it runs), not only the request
+  const make = (size) => async () => {
+    out.textContent = '';
+    previewBtn.disabled = fullBtn.disabled = true;
+    try { await post(`/clips/${enc}/framing`, { size }); } catch (e) { out.textContent = e.message; }
+    await refresh().catch(() => {});
+  };
+  const previewBtn = h('button', { type: 'button', class: 'btn small', help: 'Make a private preview of this clip with automatic framing. Nothing is posted and the standard video is not changed.' }, 'Make framing preview');
+  const fullBtn = h('button', { type: 'button', class: 'btn small ghost', help: 'Make the same framing at full size, privately. It is not posted.' }, 'Make full-size version');
+  const fullLink = h('a', { class: 'btn small ghost', hidden: true, download: '', 'aria-label': 'Download the private full-size version' }, 'Download full size');
+  previewBtn.addEventListener('click', make('preview'));
+  fullBtn.addEventListener('click', make('full'));
+  const el = h('section', { class: 'panel', id: 'clip-framing', 'aria-labelledby': 'fr-title' },
+    h('h2', { id: 'fr-title' }, 'Automatic framing (preview only)'),
+    h('p', { class: 'small' }, 'A private look at this clip with the camera on top and the game filling the rest. It is never posted.'),
+    posted, status, why, video,
+    h('div', { class: 'row', style: 'margin-top: 8px' }, previewBtn, fullBtn, fullLink), out);
+  let shownUrl = null;
+  let timer = null;
+  async function refresh() {
+    clearTimeout(timer);
+    if (removed()) { el.hidden = true; return; }
+    let s;
+    try { s = await get(`/clips/${enc}/framing`); } catch (e) { status.textContent = `The framing preview cannot be checked right now (${e.message}).`; return; }
+    const look = POSTED_LOOK[s.posting_layout?.mode] || s.posting_layout?.mode || 'the standard layout';
+    posted.textContent = `Posting is not affected: the standard video (${look}) is what gets posted, also in Automatic mode.`;
+    const d = s.decision;
+    const pv = s.outputs.preview;
+    const running = s.state === 'running';
+    status.textContent = running ? `Making the ${s.running_size === 'full' ? 'full-size version' : 'framing preview'}… This can take a minute.`
+      : s.state === 'failed' ? `The framing preview could not be made: ${s.error}`
+        : s.state === 'stale' ? 'Out of date: the clip changed since this preview was made. Make it again.'
+          : s.state === 'ready' ? `Preview made ${fmtTime(pv?.made_at || s.outputs.full?.made_at)}.` : 'No framing preview yet.';
+    why.replaceChildren(d ? h('ul', { class: 'small' },
+      h('li', {}, d.status === 'automatic' ? 'Framed automatically.' : 'Needs a person to look: the framing is uncertain.'),
+      d.camera ? h('li', {}, `Camera found: ${Math.round(d.camera.inset[0] * 100)}–${Math.round((d.camera.inset[0] + d.camera.inset[2]) * 100)} % of the width.`) : null,
+      d.game ? h('li', {}, `Game: ${d.game.note}.`) : null,
+      [...(d.uncertain || []), ...(d.fallbacks || [])].map((r) => h('li', {}, r))) : '');
+    const full = s.outputs.full && !s.outputs.full.stale ? s.outputs.full.url : null;
+    const url = (pv && !pv.stale ? pv.url : null) || full;              // a full-size version alone is shown too
+    if (url !== shownUrl) { shownUrl = url; video.hidden = !url; if (url) video.src = url; else video.removeAttribute('src'); }
+    fullLink.hidden = !full;
+    if (full) fullLink.href = full;
+    previewBtn.textContent = pv ? 'Make the preview again' : 'Make framing preview';
+    previewBtn.disabled = running || clip.status !== 'ready';
+    fullBtn.disabled = running || clip.status !== 'ready';
+    if (running) timer = setTimeout(() => { refresh().catch(() => {}); }, 2000);
+  }
+  refresh().catch(() => {});
+  return { el, refresh, stop: () => clearTimeout(timer) };
 }
 
 function postNewButton(clip, dest, refresh) {

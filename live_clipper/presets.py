@@ -162,6 +162,13 @@ class Languages(_M):
             "Spanish."))
 
 
+class Framing(_M):
+    auto_preview: bool = Field(
+        False, description=(
+            "Make an automatic framing preview (camera on top, game filling the rest) for each new clip. "
+            "Previews are private: posting keeps using the clip's normal video."))
+
+
 class Preset(_M):
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$",
                     description=(
@@ -175,6 +182,8 @@ class Preset(_M):
     captions: Captions = Field(description="Look of the burned-in subtitles.")
     title: Title = Field(description="The title text shown over the start of the clip.")
     languages: Languages = Field(description="Which language versions are rendered.")
+    framing: Framing = Field(default_factory=Framing,
+                             description="Automatic framing previews (private, never used for posting).")
 
 
 @lru_cache

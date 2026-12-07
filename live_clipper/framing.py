@@ -1,0 +1,560 @@
+"""Automatic framing for gaming clips with a camera inset: a PRIVATE preview, never used for posting.
+
+Off by default. A person asks for it on a clip's page, or a preset turns on `framing.auto_preview` (then a
+preview is made after the clip's first final). Everything this module writes lives in the clip's own
+`framing/` folder: `decision.json` (what was decided and why), `preview.mp4` (preview size) and `full.mp4`
+(final size, on request). It never writes `final_*` files and never changes the clip's layout, files or
+captions in the database; nothing in publishing reads the `framing/` folder, so posting keeps using the clip's
+normal finished video.
+
+The decision, from the clip's own frames only:
+  * the streamer's face: the face (YuNet, live_clipper.faces) found at the same place in most frames;
+  * the camera inset: from that face outward to the nearest border that stays put through the clip (the
+    frame edge counts); a second border just outside is reported and the game crop keeps clear of it;
+  * rejected (whole frame kept, "needs review", nothing hidden) when no steady face is found, the box has an
+    implausible size, or it differs between the two halves of the clip;
+  * camera panel: one still crop for the clip, the face at about 45 % of the panel height and 45 % down;
+  * game panel: filled and centred, or moved just clear of the stream's camera; if that is impossible, the
+    camera is hidden in the game picture and the clip needs review.
+Bounded: at most MAX_FRAMES small frames per clip, one decode after the cut, one framing job at a time.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+log = logging.getLogger(__name__)
+
+VERSION = 1
+FOLDER = "framing"
+OUTPUTS = {"preview": "preview.mp4", "full": "full.mp4"}
+MAX_FRAMES = 48
+HEADLINE_S = 5.0  # the headline under the seam shows for the first 5 s in framing renders
+PREFS = {
+    "camera_share": 0.33,
+    "face_y": 0.45,
+    "face_h": 0.45,
+    "inset_w": (0.08, 0.45),
+    "inset_h": (0.10, 0.60),
+    "outer_look": 0.08,
+    "outer_gap": 0.012,            # a second border must be at least this far out (not the same thick line)
+    "margin": 0.005,
+    "min_face_share": 0.5,
+    "min_halves": 0.8,
+}
+_jobs: dict = {}  # clip id -> running task
+_sizes: dict = {}  # clip id -> the size that task makes
+_gate: asyncio.Semaphore | None = None
+
+
+# ---------------------------------------------------------------------------------------------------- analysi
+def _streamer_face(per_frame: list) -> tuple[list | None, float]:
+    """The most persistent face as a per-frame track [cx, cy, w, h] (normalised), and the share of frames
+    with it."""
+    import numpy as np
+
+    pts = [(i, d["x"] + d["w"] / 2, d["y"] + d["h"] / 2) for i, f in enumerate(per_frame) for d in f]
+    if not pts:
+        return None, 0.0
+    P = np.array(pts)
+    best, best_n = None, 0
+    for _, cx, cy in pts:
+        near = P[(np.abs(P[:, 1] - cx) < 0.06) & (np.abs(P[:, 2] - cy) < 0.06)]
+        n = len(set(near[:, 0].astype(int)))
+        if n > best_n:
+            best, best_n = (cx, cy), n
+    track: list = [None] * len(per_frame)
+    for i, f in enumerate(per_frame):
+        near = [
+            d
+            for d in f
+            if abs(d["x"] + d["w"] / 2 - best[0]) < 0.06 and abs(d["y"] + d["h"] / 2 - best[1]) < 0.06
+        ]
+        if near:
+            d = max(near, key=lambda d: d["w"] * d["h"])
+            track[i] = [d["x"] + d["w"] / 2, d["y"] + d["h"] / 2, d["w"], d["h"]]
+    return track, best_n / len(per_frame)
+
+
+def _inset(L, face: list) -> tuple[list, dict, list]:
+    """(inset, sides found, outer box): from the face outward to persistent borders (normalised boxes)."""
+    import numpy as np
+
+    n, h, w = L.shape
+    q = 20 if n >= 5 else 0
+    Pv = np.percentile(np.abs(L[:, :, 1:] - L[:, :, :-1]), q, axis=0)
+    Ph = np.percentile(np.abs(L[:, 1:, :] - L[:, :-1, :]), q, axis=0)
+    tv, th = max(8.0, 3 * float(np.median(Pv))), max(8.0, 3 * float(np.median(Ph)))
+    cx, cy, fw, fh = face[0] * w, face[1] * h, face[2] * w, face[3] * h
+    col = (Pv[int(max(0, cy - fh)) : int(min(h - 1, cy + fh))] > tv).mean(axis=0)
+    row = (Ph[:, int(max(0, cx - fw)) : int(min(w - 2, cx + fw))] > th).mean(axis=1)
+
+    def scan(score, start, step, stop):
+        i = int(start)
+        while 0 <= i < len(score) and (stop is None or i != stop):
+            if score[i] >= 0.6:
+                return i + (1 if step > 0 else 0), True
+            i += step
+        return (0 if step < 0 else len(score)), False
+
+    (left, lb), (right, rb) = scan(col, cx - fw, -1, None), scan(col, cx + fw, 1, None)
+    (top, tb), (bottom, bb) = scan(row, cy - fh, -1, None), scan(row, cy + fh, 1, None)
+    box = [left / w, top / h, (right - left) / w, (bottom - top) / h]
+    sides = {
+        "left": lb or left == 0,
+        "right": rb or right >= w - 1,
+        "top": tb or top == 0,
+        "bottom": bb or bottom >= h - 1,
+    }
+    look, gap, outer = int(PREFS["outer_look"] * w), max(3, int(PREFS["outer_gap"] * w)), list(box)
+    if rb and right < w - 2:
+        nxt, ok = scan(col, right + gap, 1, min(len(col), right + look))
+        if ok:
+            outer[2] = (nxt - left) / w
+    if lb and left > 1:
+        nxt, ok = scan(col, left - gap, -1, None)
+        if ok and left - nxt <= look:
+            outer[0], outer[2] = nxt / w, outer[2] + (left - nxt) / w
+    return box, sides, outer
+
+
+def _iou(a, b) -> float:
+    ix = max(0.0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    return inter / (a[2] * a[3] + b[2] * b[3] - inter) if inter else 0.0
+
+
+def _camera(face: list, bounds: list, src_w: int, src_h: int, out_w: int, out_h: int) -> list:
+    """Normalised crop for the camera panel: the face at the target height and position, inside `bounds`."""
+    ph = out_h * PREFS["camera_share"]
+    aspect = out_w / ph
+    bx, by, bw, bh = bounds[0] * src_w, bounds[1] * src_h, bounds[2] * src_w, bounds[3] * src_h
+    ch = face[3] * src_h / PREFS["face_h"]
+    cw = ch * aspect
+    k = min(1.0, bw / cw, bh / ch)
+    cw, ch = cw * k, ch * k
+    x = min(max(face[0] * src_w - cw / 2, bx), bx + bw - cw)
+    y = min(max(face[1] * src_h - PREFS["face_y"] * ch, by), by + bh - ch)
+    return [round(x / src_w, 4), round(y / src_h, 4), round(cw / src_w, 4), round(ch / src_h, 4)]
+
+
+def _game(outer: list | None, src_w: int, src_h: int, out_w: int, out_h: int) -> dict:
+    gh = out_h - out_h * PREFS["camera_share"]
+    cw = min(src_w, src_h * out_w / gh)
+    x0, note, hide = (src_w - cw) / 2, "centred", None
+    if outer:
+        il, ir = outer[0] * src_w, (outer[0] + outer[2]) * src_w
+        if il < x0 + cw and ir > x0:
+            m = PREFS["margin"] * src_w
+            if ir + m + cw <= src_w and outer[0] + outer[2] / 2 < 0.5:
+                x0, note = ir + m, "moved just right of the stream's camera"
+            elif il - m - cw >= 0:
+                x0, note = il - m - cw, "moved just left of the stream's camera"
+            else:
+                note, hide = "the stream's camera stays inside the crop and is hidden there", list(outer)
+    return {
+        "crop": [round(x0 / src_w, 4), 0.0, round(cw / src_w, 4), 1.0],
+        "note": note,
+        "hide": hide,
+        "framing_percent": round((x0 + cw / 2) / src_w * 100, 1),
+    }
+
+
+def analyze(
+    F, src_w: int, src_h: int, detect: Callable | None = None, out_w: int = 1080, out_h: int = 1920
+) -> dict:
+    """The framing decision for analysis frames F (n, h, w, 3), from those frames alone. Pure apart
+    from `detect` (the face detector, faces.detect_faces by default)."""
+    import numpy as np
+
+    if detect is None:
+        from . import faces
+
+        detect = faces.detect_faces
+    res: dict = {
+        "version": VERSION,
+        "source": [int(src_w), int(src_h)],
+        "frames": int(len(F)),
+        "camera": None,
+        "uncertain": [],
+        "fallbacks": [],
+    }
+    if src_w <= src_h * 1.2 or len(F) < 4:
+        res["fallbacks"].append("portrait source or too few frames: the whole frame is kept")
+        return _finish(res, None)
+    track, share = _streamer_face([detect(f) for f in F])
+    if not track or share < PREFS["min_face_share"]:
+        res["fallbacks"].append("no steady streamer face found: the whole frame is kept")
+        return _finish(res, None)
+    known = np.array([t for t in track if t])
+    med = [float(v) for v in np.median(known, axis=0)]
+    L = F.astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
+    inset, sides, outer = _inset(L, med)
+    half = len(F) // 2
+    halves = min(_iou(_inset(L[:half], med)[0], inset), _iou(_inset(L[half:], med)[0], inset))
+    plausible = (
+        PREFS["inset_w"][0] <= inset[2] <= PREFS["inset_w"][1]
+        and PREFS["inset_h"][0] <= inset[3] <= PREFS["inset_h"][1]
+    )
+    if not plausible or halves < PREFS["min_halves"]:
+        res["rejected"] = {
+            "inset": [round(v, 4) for v in inset],
+            "halves_overlap": round(halves, 2),
+            "plausible_size": plausible,
+        }
+        res["fallbacks"].append(
+            "the camera box was implausible or changed during the clip: the whole frame is kept, "
+            "nothing is hidden"
+        )
+        return _finish(res, None)
+    res["camera"] = {
+        "face_share": round(share, 3),
+        "face": [round(v, 4) for v in med],
+        "inset": [round(v, 4) for v in inset],
+        "outer": [round(v, 4) for v in outer],
+        "sides": sides,
+        "halves_overlap": round(halves, 2),
+        "crop": _camera(med, outer, src_w, src_h, out_w, out_h),
+    }
+    if share < 0.8:
+        res["uncertain"].append(f"the face was found in only {round(share * 100)} % of the sampled frames")
+    if not all(sides.values()):
+        res["uncertain"].append("the camera's border was not found on every side: its edge is estimated")
+    if outer != inset:
+        res["uncertain"].append(
+            "a second border lies just outside the camera: it may be larger, so the game crop "
+            "keeps clear of the outer edge"
+        )
+    game = _game(outer, src_w, src_h, out_w, out_h)
+    if game["hide"]:
+        res["fallbacks"].append(
+            "the stream's camera is hidden inside the game picture: check that no action is covered"
+        )
+    return _finish(res, game)
+
+
+def _finish(res: dict, game: dict | None) -> dict:
+    res["game"] = game
+    res["status"] = "review" if res["uncertain"] or res["fallbacks"] else "automatic"
+    if res["camera"] and game:
+        res["layout"] = {
+            "mode": "fill",
+            "camera": res["camera"]["crop"],
+            "game": game["crop"],
+            "hide": game["hide"],
+            "facecam_frac": PREFS["camera_share"],
+            "source": res["source"],
+        }
+    else:
+        res["layout"] = {"mode": "fit"}
+    return res
+
+
+# ---------------------------------------------------------------------------------------------------- files
+def folder(engine, clip_id: int) -> Path:
+    return engine.clip_dir(clip_id) / FOLDER
+
+
+def _stat(p: Path | None) -> list:
+    try:
+        s = p.stat() if p else None
+    except OSError:
+        s = None
+    return [s.st_size, s.st_mtime_ns] if s else [0, 0]
+
+
+def fingerprint(engine, clip: dict) -> dict:
+    """What a framing output depends on; a different value means the output is out of date: the
+    source file (size and modification time, so a same-size replacement counts), the window, the language, its
+    title and captions file, and the clip's effective render settings."""
+    import hashlib
+
+    f = clip.get("files") or {}
+    d = engine.clip_dir(clip["id"])
+    lang = clip.get("source_lang") or "en"
+    cap = (clip.get("captions") or {}).get(lang) or {}
+    settings = json.dumps(getattr(engine.settings, "values", {}) or {}, sort_keys=True, default=str)
+    return {
+        "version": VERSION,
+        "source": f.get("source"),
+        "source_stat": _stat(d / f["source"] if f.get("source") else None),
+        "trim_in": round(float(f.get("trim_in") or 0), 3),
+        "duration": round(float(f.get("duration") or 0), 3),
+        "lang": lang,
+        "title": cap.get("title") or "",
+        "captions_stat": _stat(d / cap["ass"] if cap.get("ass") else None),
+        "settings": hashlib.sha256(settings.encode()).hexdigest()[:16],
+    }
+
+
+def read(engine, clip_id: int) -> dict | None:
+    p = folder(engine, clip_id) / "decision.json"
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _write(engine, clip_id: int, data: dict) -> bool:
+    """Write decision.json; never recreates a clip folder that is gone (removed by a cleanup meanwhile)."""
+    if not engine.clip_dir(clip_id).is_dir():
+        return False
+    d = folder(engine, clip_id)
+    d.mkdir(exist_ok=True)
+    tmp = d / "decision.json.tmp"
+    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    os.replace(tmp, d / "decision.json")
+    return True
+
+
+def state(engine, clip: dict) -> dict:
+    """What the clip page shows: none | running | ready | stale | failed, the decision, and the outputs."""
+    from . import render
+
+    cid = clip["id"]
+    data = read(engine, cid) or {}
+    fp = fingerprint(engine, clip) if (clip.get("files") or {}).get("source") else None
+    outs = {}
+    for size, name in OUTPUTS.items():
+        o = (data.get("outputs") or {}).get(size)
+        if o and (folder(engine, cid) / name).is_file():
+            outs[size] = {
+                "url": f"/api/clips/{cid}/framing/media/{size}?v={int((o.get('made_at') or 0) * 1000)}",
+                "made_at": o.get("made_at"),
+                "stale": o.get("fingerprint") != fp,
+            }
+    t = _jobs.get(cid)
+    running = t is not None and not t.done()
+    st = (
+        "running"
+        if running
+        else "failed"
+        if data.get("error")
+        else "stale"
+        if outs and all(o["stale"] for o in outs.values())
+        else "ready"
+        if outs
+        else "none"
+    )
+    posted = render.snapshot(clip.get("layout"))
+    return {
+        "state": st,
+        "decision": data.get("decision"),
+        "error": data.get("error"),
+        "outputs": outs,
+        "running_size": _sizes.get(cid) if running else None,
+        "posting_layout": {"mode": posted["mode"], "fallback": posted["fallback"]},
+    }
+
+
+# ---------------------------------------------------------------------------------------------------- jobs
+def servable(engine, clip: dict, size: str) -> Path | None:
+    """The output file of this size only while it is tracked and current; an untracked, superseded or
+    out-of-date file is never served."""
+    o = ((read(engine, clip["id"]) or {}).get("outputs") or {}).get(size)
+    p = folder(engine, clip["id"]) / OUTPUTS[size]
+    if not o or not p.is_file() or o.get("fingerprint") != fingerprint(engine, clip):
+        return None
+    return p
+
+
+def running(clip_id: int) -> bool:
+    t = _jobs.get(clip_id)
+    return t is not None and not t.done()
+
+
+def start(engine, clip_id: int, size: str = "preview") -> asyncio.Task:
+    """Start one framing job for this clip (the caller checked that none is running)."""
+    global _gate
+    if _gate is None:
+        _gate = asyncio.Semaphore(1)  # one framing job at a time, beside the normal renders
+    coro = _run(engine, clip_id, size)
+    # registered as the clip's task: edits answer "busy" and the cleanup leaves the clip's folder alone
+    # meanwhile
+    t = (
+        engine.spawn(clip_id, coro)
+        if hasattr(engine, "spawn")
+        else asyncio.get_running_loop().create_task(coro)
+    )
+    _jobs[clip_id], _sizes[clip_id] = t, size
+    t.add_done_callback(lambda _t: _jobs.pop(clip_id, None) if _jobs.get(clip_id) is _t else None)
+    return t
+
+
+async def _run(engine, clip_id: int, size: str) -> None:
+    assert _gate is not None
+    async with _gate:
+        try:
+            await make(engine, clip_id, size)
+        except Exception as e:  # noqa: BLE001 - a failed preview never affects the clip itself
+            log.warning("framing preview of clip %s failed: %s", clip_id, e)
+            data = read(engine, clip_id) or {}
+            _write(
+                engine, clip_id, {**data, "error": f"{type(e).__name__}: {e}"[:300], "failed_at": time.time()}
+            )
+
+
+async def frames(
+    src: Path,
+    trim_in: float,
+    duration: float,
+    src_w: int,
+    src_h: int,
+    n: int = MAX_FRAMES,
+    timeout: float = 90.0,
+):
+    """(frames (n, h, 640, 3), their source times): ONE bounded decode spread over the whole window, at
+    low priority. A timeout or a short read raises; nothing is guessed from part of a clip."""
+    import numpy as np
+
+    from .proc import LOW_PRIO, niced
+
+    aw = 640
+    ah = max(2, int(round(aw * src_h / src_w / 2)) * 2)
+    dur = max(0.5, float(duration))
+    rate = n / dur
+    cmd = niced(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            f"{float(trim_in):.3f}",
+            "-t",
+            f"{dur:.3f}",
+            "-i",
+            str(src),
+            "-vf",
+            f"fps={rate:.5f},scale={aw}:{ah}",
+            "-frames:v",
+            str(n),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-",
+        ],
+        8,
+    )
+    p = await asyncio.create_subprocess_exec(
+        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **LOW_PRIO
+    )
+    try:
+        out, _ = await asyncio.wait_for(p.communicate(), timeout)
+    except (TimeoutError, asyncio.CancelledError):
+        if p.returncode is None:
+            p.kill()
+            await p.wait()
+        raise
+    size = aw * ah * 3
+    got = len(out) // size
+    times = [round(float(trim_in) + (i + 0.5) / rate, 3) for i in range(got)]
+    # the whole window must be covered: a decoder error, missing frames or a missing tail mean no decision
+    if p.returncode != 0 or got < n - 1 or not times or times[-1] < float(trim_in) + dur - 2.5 / rate:
+        raise RuntimeError(f"the clip could not be read completely for analysis ({got} of {n} frames)")
+    F = np.frombuffer(out[: got * size], np.uint8).reshape(got, ah, aw, 3)
+    return F, times
+
+
+def _gone(engine, clip_id: int) -> bool:
+    c = engine.store.clip(clip_id)
+    return (
+        not c
+        or c.get("status") == "expired"
+        or bool((c.get("trigger") or {}).get("media_removed"))
+        or not engine.clip_dir(clip_id).is_dir()
+    )
+
+
+async def make(engine, clip_id: int, size: str = "preview") -> dict:
+    """Analyse the clip (or reuse a current decision) and render the private output of this size. The
+    output is kept only if the clip did not change while it was made."""
+    from . import facecam, postprocess
+
+    if _gone(engine, clip_id):
+        return {}
+    clip = engine.store.clip(clip_id)
+    f = clip["files"] or {}
+    d = engine.clip_dir(clip_id)
+    cold = getattr(engine, "cold", None)
+    if cold is not None and f.get("source"):  # an original released to the cold tier comes back first
+        await cold.ensure_local_async(clip_id, f["source"])
+    src = d / f["source"]
+    if not src.is_file():
+        raise RuntimeError("the clip's source recording is not available on this computer")
+    fp = fingerprint(engine, clip)
+    data = read(engine, clip_id) or {}
+    data.pop("error", None)
+    dec = data.get("decision")
+    if not dec or data.get("fingerprint") != fp:
+        info = await asyncio.to_thread(facecam.probe, src)
+        if not info:
+            raise RuntimeError("the clip's source could not be read")
+        dur = float(f.get("duration") or 1)
+        F, times = await frames(
+            src,
+            float(f.get("trim_in") or 0),
+            dur,
+            info["w"],
+            info["h"],
+            max(8, min(MAX_FRAMES, int(dur * 1.5))),
+        )
+        dec = await asyncio.to_thread(analyze, F, info["w"], info["h"])
+        dec["sampled"] = [times[0], times[-1], len(times)]
+        for name in OUTPUTS.values():                # outputs of an earlier decision are superseded: removed
+            (folder(engine, clip_id) / name).unlink(missing_ok=True)
+        data = {"decision": dec, "fingerprint": fp, "decided_at": time.time(), "outputs": {}}
+    out = folder(engine, clip_id) / OUTPUTS[size]
+    height = engine.settings.preview_height if size == "preview" else engine.settings.final_height
+    lang = clip.get("source_lang") or "en"
+    title = ((clip.get("captions") or {}).get(lang) or {}).get("title")
+    view = {**clip, "layout": dec["layout"], "_staged": True}  # a copy: the clip's own layout is not touched
+    async with engine.render_lock(clip_id):
+        if _gone(engine, clip_id):
+            return {}
+        out.parent.mkdir(exist_ok=True)
+        rc, err = await postprocess.render_video(
+            engine, view, out, height=height, lang=lang, title=title, private=True, title_secs=HEADLINE_S
+        )
+    if rc != 0:
+        raise RuntimeError(f"the framing render failed: {(err or '')[-200:]}")
+    now = engine.store.clip(clip_id)
+    if (
+        _gone(engine, clip_id) or fingerprint(engine, now) != fp
+    ):  # changed meanwhile: never show a stale output
+        out.unlink(missing_ok=True)
+        if not _gone(engine, clip_id):
+            _write(
+                engine,
+                clip_id,
+                {
+                    **data,
+                    "error": "the clip changed while the preview was made; make it again",
+                    "failed_at": time.time(),
+                },
+            )
+        return {}
+    data.setdefault("outputs", {})[size] = {"made_at": time.time(), "fingerprint": fp, "height": height}
+    _write(engine, clip_id, data)
+    return data
+
+
+def maybe_auto(engine, clip_id: int) -> None:
+    """After a clip's first final: start a preview when the clip's preset asks for it (default off)."""
+    try:
+        on = bool(((engine.settings.values or {}).get("framing") or {}).get("auto_preview"))
+    except AttributeError:
+        on = False
+    if on and not running(clip_id):
+        try:
+            start(engine, clip_id, "preview")
+        except RuntimeError:  # no running loop (tests calling synchronously)
+            pass

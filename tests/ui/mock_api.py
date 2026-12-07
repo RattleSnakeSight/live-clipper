@@ -761,6 +761,40 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
     def clip_media(cid: int, kind: str):
         return Response(status_code=404)
 
+    # automatic framing (private previews): a job "runs" for one look, then the preview is ready
+    FRAMING_DECISION = {"status": "review", "camera": {"inset": [0.0, 0.36, 0.28, 0.28]},
+                        "game": {"note": "moved just right of the stream's camera"},
+                        "uncertain": ["a second border lies just outside the camera: it may be larger"], "fallbacks": []}
+
+    @app.get("/api/clips/{cid}/framing")
+    def clip_framing(cid: int):
+        c = clip(cid)
+        f = store.setdefault("framing", {}).get(str(cid)) or {"state": "none"}
+        if f["state"] == "running":
+            f["looks"] = f.get("looks", 0) + 1
+            if f["looks"] > 1:
+                f.update(state="ready", outputs={f["size"]: {"url": f"/api/clips/{cid}/framing/media/{f['size']}?v=1",
+                                                             "made_at": NOW, "stale": False}})
+                save()
+        return {"state": f["state"], "decision": FRAMING_DECISION if f["state"] == "ready" else None, "error": None,
+                "outputs": f.get("outputs", {}), "running_size": f.get("size") if f["state"] == "running" else None,
+                "posting_layout": {"mode": ((c.get("layout") or {}).get("resolved") or {}).get("mode", "split"),
+                                   "fallback": None}}
+
+    @app.post("/api/clips/{cid}/framing")
+    def make_clip_framing(cid: int, body: dict = Body(default={})):
+        usable(clip(cid))
+        size = body.get("size", "preview")
+        if size not in ("preview", "full"):
+            raise HTTPException(400, "size must be preview or full")
+        store.setdefault("framing", {})[str(cid)] = {"state": "running", "size": size, "looks": 0}
+        save()
+        return {"ok": True, "status": "started", "size": size}
+
+    @app.get("/api/clips/{cid}/framing/media/{size}")
+    def clip_framing_media(cid: int, size: str):
+        return Response(status_code=404)
+
     @app.post("/api/clips/{cid}/render")
     def render(cid: int, body: dict = Body(default={})):
         c = usable(clip(cid))

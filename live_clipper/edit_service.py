@@ -583,6 +583,42 @@ class EditService:
                 raise HTTPException(404, f"no {kind} for this clip")
             return FileResponse(p, media_type=MEDIA_TYPES.get(p.suffix, "application/octet-stream"))
 
+        # automatic framing: private previews in the clip's framing/ folder, never used for posting
+        @r.get("/api/clips/{cid}/framing")
+        def clip_framing(cid: int):
+            from . import framing
+
+            c = self._clip(cid)
+            return framing.state(self._e().for_clip(c), c)
+
+        @r.post("/api/clips/{cid}/framing")
+        async def make_clip_framing(cid: int, body: dict = Body(default={})):
+            """Make the private framing output: {"size": "preview" | "full"}. Writes only to framing/; the
+            clip's finished videos, layout and posting are untouched."""
+            from . import framing
+
+            size = (body or {}).get("size", "preview")
+            if size not in framing.OUTPUTS:
+                raise HTTPException(400, "size must be preview or full")
+            e = self._e()
+            c = self._usable(cid)
+            if c["status"] not in ("ready", "preview_ready") or not (c["files"] or {}).get("source"):
+                raise HTTPException(409, f"clip is {c['status']}; framing previews need a finished cut")
+            if framing.running(cid) or e.busy(cid) or (c["files"] or {}).get("editing"):
+                raise HTTPException(409, "another render of this clip is running; try again when it finishes")
+            framing.start(e.for_clip(c), cid, size)
+            return {"ok": True, "status": "started", "size": size}
+
+        @r.get("/api/clips/{cid}/framing/media/{size}")
+        def clip_framing_media(cid: int, size: Literal["preview", "full"]):
+            from . import framing
+
+            c = self._clip(cid)
+            p = framing.servable(self._e().for_clip(c), c, size)
+            if p is None:
+                raise HTTPException(404, f"no current framing {size} for this clip")
+            return FileResponse(p, media_type="video/mp4", headers={"Cache-Control": "no-store"})
+
         @r.post("/api/clips/{cid}/render")
         async def render_clip(cid: int, body: dict = Body(default={})):
             """Re-render with a per-clip override: trim [a, b] (seconds from the clip start), layout, srt

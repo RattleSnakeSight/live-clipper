@@ -19,6 +19,22 @@ so you can keep re-editing a clip while its original is still around.
 Then click Render again. The app makes a new video from the original recording with your changes. A clip
 whose original is gone (expired or discarded) can no longer be edited.
 
+## Automatic framing (preview only)
+
+For gaming clips with the streamer's camera in a corner, the clip page can make a private preview with the
+camera on top and the game filling the rest of the picture. Click "Make framing preview" (or "Make full-size
+version"). The app finds the streamer's face and the edges of the camera in the clip itself, keeps the game
+crop clear of the camera, and lists what it decided and anything it was unsure about.
+
+- The preview is never posted. Posting, Automatic mode included, keeps sending the clip's standard video; the
+  panel says which layout that is.
+- When the camera cannot be found, moves during the clip or looks unusual, the preview keeps the whole frame
+  and says the clip needs a person to look. Nothing is hidden on a guess.
+- A preview goes out of date when the clip changes (trim, captions, title or preset); make it again.
+- The files stay in the clip's own folder and are removed with the clip by storage cleanup.
+- A preset can make a preview for every new clip: turn on "Auto preview" under Framing in the preset. It is
+  off by default.
+
 ## Rules of the editor
 
 - A clip can be edited when it is ready (the preview or final video exists). A clip still being cut cannot.

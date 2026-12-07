@@ -110,6 +110,8 @@ ORIGINAL_NAME = "source.ts"
 OWN_TOP = ("source.ts", "preview.mp4", "audio.wav", "final_*.mp4", "transcript.json", "thumbnail.jpg")
 OWN_CAPTIONS = ("*.srt", "*.vtt", "*.ass")            # in captions/
 OWN_EDIT = ("COMMIT.json", "COMMIT.json.tmp", "*.in.srt")   # in .edit/, beside staged copies of the names above
+OWN_FRAMING = ("decision.json", "decision.json.tmp", "preview.mp4", "full.mp4",   # in framing/ (live_clipper.framing)
+               "preview.*.*.part.mp4", "full.*.*.part.mp4")
 FOREIGN = "its folder holds a file that is not this clip's"   # such a folder is never removed as a whole
 UNREAD = "a part of its folder could not be read, so it is left alone"
 
@@ -122,6 +124,8 @@ def own_name(rel: str, staged: bool = False) -> bool:
                                           for pat in OWN_TOP + (OWN_EDIT if staged else ()))
     if len(parts) == 2 and parts[0] == "captions":
         return any(fnmatch.fnmatch(parts[1], pat) for pat in OWN_CAPTIONS)
+    if len(parts) == 2 and parts[0] == "framing":
+        return any(fnmatch.fnmatch(parts[1], pat) for pat in OWN_FRAMING)
     return parts[0] == ".edit" and not staged and own_name("/".join(parts[1:]), staged=True)
 TERMINAL = {"published", "failed", "cancelled", "canceled", "skipped"}
 SENT = ("published", "private", "draft")             # a delivery that reached the platform and is settled

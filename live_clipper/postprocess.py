@@ -70,12 +70,19 @@ async def run_ffmpeg(args: list[str], cwd: str | None = None) -> tuple[int, str]
 
 
 async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str | None = None,
-                       title: str | None = None) -> tuple[int, str]:
+                       title: str | None = None, private: bool = False,
+                       title_secs: float | None = None) -> tuple[int, str]:
+    """private=True only for live_clipper.framing's previews (the "fill" layout); every other render treats a "fill"
+    layout as the whole frame, so it can never reach a final that is posted."""
     d = engine.clip_dir(clip["id"])
     f = clip["files"]
     s = engine.settings                        # optional preset values default to the original constants
     ass = str(d / clip["captions"][lang]["ass"]) if lang and clip["captions"].get(lang, {}).get("ass") else None
     hook = f"hook_{lang or 'x'}_{os.getpid()}_{time.monotonic_ns() % 10**9}.txt" if title else None
+    if hook and private:                       # framing previews: one short line per card, LF only (no CR glyphs)
+        lines = wrap_title(title, 26).splitlines()
+        hook = [f"hook_{lang or 'x'}{chr(97 + i)}_{os.getpid()}_{time.monotonic_ns() % 10**9}.txt"
+                for i in range(len(lines))]
     tmp = out.with_name(f"{out.stem}.{os.getpid()}.{time.monotonic_ns()}.part.mp4")   # unique per render
     temps: list = []
     mt = getattr(engine, "maintenance", None)
@@ -83,7 +90,10 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
     if cold is not None and f.get("source"):   # an original released to the cold tier comes back (verified) first
         await cold.ensure_local_async(clip["id"], f["source"])
     try:                                       # temp files are removed on every path, exceptions included
-        if hook:
+        if isinstance(hook, list):
+            for name, line in zip(hook, lines):
+                (d / name).write_bytes(line.encode("utf-8"))
+        elif hook:
             # the hook goes to a UTF-8 file with a fixed safe name; ffmpeg runs in the clip folder and reads it via
             # drawtext textfile=, so no punctuation in the text can reach the filtergraph parser
             (d / hook).write_text(wrap_title(title, getattr(s, "title_wrap", 20)), encoding="utf-8")
@@ -101,8 +111,8 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
                 split_name = f"split_{lang or 'x'}_{os.getpid()}_{time.monotonic_ns() % 10**9}.ass"
                 sub = render.split_ass(sub, d / split_name, lay)
                 temps.append(d / split_name)
-            graph = layout_filter(lay, height, ass=sub, title_file=hook, font=TITLE_FONT,
-                                  title_secs=getattr(s, "title_secs", 2.8),
+            graph = layout_filter(lay, height, ass=sub, title_file=hook, font=TITLE_FONT, private=private,
+                                  title_secs=title_secs if title_secs is not None else getattr(s, "title_secs", 2.8),
                                   fps=render.fps_cap(s.output_fps, (info or {}).get("fps")))
             seek = ["-ss", f"{f['trim_in']:.3f}", "-i", str(d / f["source"])]
             if getattr(s, "accurate_seek", False):  # opt-in: output-side seek, video starts exactly at trim_in
@@ -130,8 +140,8 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
             os.replace(tmp, out)
         return rc, err
     finally:
-        if hook:
-            (d / hook).unlink(missing_ok=True)
+        for name in hook if isinstance(hook, list) else [hook] if hook else []:
+            (d / name).unlink(missing_ok=True)
         for t_ in temps:
             t_.unlink(missing_ok=True)
         tmp.unlink(missing_ok=True)
@@ -182,6 +192,9 @@ async def _render_final(engine, clip_id: int, lang: str, notify: bool = True) ->
     engine.emit("clip", {"id": clip_id})
     if notify:
         _notify(engine, clip_id, [lang])
+    if lang == (c.get("source_lang") or lang):       # the preset may ask for a private framing preview (off by default)
+        from . import framing
+        framing.maybe_auto(engine, clip_id)
 
 
 def caption_style(engine, play_res) -> dict | None:

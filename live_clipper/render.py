@@ -10,6 +10,9 @@ layout dict:
         "fit"   full gameplay scaled to width over a blurred fill (nothing is cut off)
         "crop"  9:16 crop of the gameplay; cx (0..1) horizontal centre, zoom >= 1
         "stack" facecam region on top, gameplay crop below (older preset, kept as it was)
+        "fill"  automatic framing (live_clipper.framing; private previews only): camera crop on top (facecam_frac),
+                the game cropped to FILL the rest; `camera` and `game` are normalised source rects; `hide` (optional)
+                is the stream's camera, smoothed out of the game picture
   zoom: float        fit/crop zoom (fit: >1 crops the sides a bit for a bigger picture)
   dy: float          fit: vertical offset of the gameplay as a fraction of output height
   cx: float          crop centre x (0..1)
@@ -175,7 +178,8 @@ SAFE_NAME = __import__("re").compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 
 def layout_filter(layout: dict | None, out_h: int, *, ass: str | None = None,
-                  title_file: str | None = None, title_secs: float = 2.8, font: str | None = None, fps: int = 0) -> str:
+                  title_file: str | list | None = None, title_secs: float = 2.8, font: str | None = None,
+                  fps: int = 0, private: bool = False) -> str:
     """Return a -filter_complex graph from [0:v] to [v]. fps > 0 caps the output frame rate first.
     title_file: a plain file NAME (run ffmpeg with the clip folder as working directory) holding the UTF-8 hook text.
     The text itself never enters the filtergraph (quotes, commas, colons, percent signs or newlines in a hook used to
@@ -185,7 +189,32 @@ def layout_filter(layout: dict | None, out_h: int, *, ass: str | None = None,
     H = _even(out_h)
     W = _even(H * 9 / 16)
     mode = L["mode"]
-    if mode == "split" and raw.get("facecam"):
+    if mode == "fill" and not private:              # framing previews only: never a posted final
+        raw, L, layout = {}, {**DEFAULT_LAYOUT}, {"mode": "fit"}
+        mode = "fit"
+    if mode == "fill" and raw.get("camera") and raw.get("game"):
+        fh = _even(H * float(raw.get("facecam_frac", SPLIT_FRAC)))
+        gh = H - fh
+        cx, cy, cw, ch = (float(v) for v in raw["camera"])
+        gx, gy, gw, ghh = (float(v) for v in raw["game"])
+        src, hide = raw.get("source") or [], ""
+        if raw.get("hide") and len(src) == 2:
+            sw, sh = int(src[0]), int(src[1])
+            hx, hy, hw, hh = (float(v) for v in raw["hide"])
+            x0, y0 = max(1, int(hx * sw)), max(1, int(hy * sh))
+            x1, y1 = min(sw - 2, int((hx + hw) * sw)), min(sh - 2, int((hy + hh) * sh))
+            hide = f"delogo=x={x0}:y={y0}:w={max(1, x1 - x0)}:h={max(1, y1 - y0)}," if x1 > x0 and y1 > y0 else ""
+        g = (f"[0:v]split=2[fc][gp];"
+             f"[fc]crop=iw*{cw}:ih*{ch}:iw*{cx}:ih*{cy},"
+             f"scale={W}:{fh}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{fh}[top];"
+             f"[gp]{hide}crop=iw*{gw}:ih*{ghh}:iw*{gx}:ih*{gy},"
+             f"scale={W}:{gh}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{gh}[bot];"
+             f"[top][bot]vstack=2,setsar=1[base]")
+    elif mode == "fill":                            # no decision: never invent a crop
+        L["mode"] = mode = "fit"
+    if mode == "fill":
+        pass                                        # built above
+    elif mode == "split" and raw.get("facecam"):
         fh = _even(H * float(raw.get("facecam_frac", SPLIT_FRAC)))
         gh = H - fh
         fx, fy, fw, fhh = (float(v) for v in raw["facecam"])
@@ -209,7 +238,7 @@ def layout_filter(layout: dict | None, out_h: int, *, ass: str | None = None,
              f"[top][bot]vstack=2,setsar=1[base]")
     elif mode == "split":                           # no coordinates: never invent a camera
         L["mode"] = mode = "fit"
-    if mode == "split":
+    if mode in ("split", "fill"):
         pass                                        # built above
     elif mode == "crop":
         z = max(1.0, float(L["zoom"]))
@@ -239,6 +268,22 @@ def layout_filter(layout: dict | None, out_h: int, *, ass: str | None = None,
     if ass:
         g += f";{tail}ass='{_esc(ass)}'[subs]"         # split: pass split_ass() output (captions below the seam)
         tail = "[subs]"
+    if title_file and isinstance(title_file, (list, tuple)):     # fill (private previews): a card per line
+        fontfile = f":fontfile='{_esc(font)}'" if font else ""
+        size, lh = int(H * 0.032), int(H * 0.032 * 1.6)
+        if mode == "fill":                          # just below the seam
+            top = _even(H * float(raw.get("facecam_frac", SPLIT_FRAC))) + int(H * 0.012)
+        else:                                       # whole-frame fallback: centred in the empty band above the picture
+            band = (H - W * max(1.0, float(L["zoom"])) * 9 / 16) / 2 + float(L["dy"]) * H
+            top = max(int(H * 0.03), int((band - len(title_file) * lh) / 2))
+        for i, name in enumerate(title_file):
+            if not SAFE_NAME.match(name):
+                raise ValueError("title_file must be a plain safe file name")
+            g += (f";{tail}drawtext=textfile={name}:expansion=none{fontfile}:fontsize={size}:fontcolor=black:"
+                  f"box=1:boxcolor=white:boxborderw={size // 3}:x=(w-text_w)/2:y={top + i * lh}:"
+                  f"enable='lt(t,{title_secs})'[t{i}]")
+            tail = f"[t{i}]"
+        title_file = None
     if title_file:
         if not SAFE_NAME.match(title_file):
             raise ValueError("title_file must be a plain safe file name")
