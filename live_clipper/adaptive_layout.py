@@ -30,6 +30,14 @@ DEADBAND = 0.05  # share of the crop width the people may move before the crop f
 MARGIN = 0.12  # share of the crop width kept between a group's outermost face and the crop's edge
 EASE = 0.2  # seconds over which a crop movement starts and stops (centred, so it adds no delay)
 OUT_W, OUT_H = 1080, 1920
+# The part of a 1080 x 1920 post that platform overlays leave free, conservatively for TikTok, Reels and
+# Shorts together: below the top bar (tabs, live badge), left of the column of buttons on the right and above
+# the bottom block (name, caption, hashtags, music). Every subtitle pixel, outline included, stays inside this
+# box; phrases are centred, so their lines are at most SAFE_W wide.
+SAFE_LEFT, SAFE_RIGHT, SAFE_TOP, SAFE_BOTTOM = 150, 930, 270, 1400
+SAFE_W = SAFE_RIGHT - SAFE_LEFT
+PREFER_Y = 1180  # a phrase's usual centre when nothing is in the way: just below the middle, always
+FACE_PAD = 24  # pixels kept between a phrase and a face
 
 
 def tracks(faces: list[list[dict]], fps: float) -> list[dict[int, dict]]:
@@ -146,13 +154,13 @@ def plan(
                         "host": by_id[tid] is host,
                     }
                 )
-        extents = []  # (time, top, bottom) of the people's faces, frame by frame, for placing each phrase
+        extents = []  # (time, top, bottom) of each shown face, frame by frame, for placing each phrase
         path, last = [], {}  # (time, left, right) of the people shown, a missed sighting kept where it was
         for i in range(a, b + 1):
             at = round(times[i] if times else (i + 0.5) / fps, 3)
             fs = [by_id[tid][i] for tid in who if i in by_id[tid]]
             if fs:
-                extents.append((at, min(f["y"] for f in fs), max(f["y"] + f["h"] for f in fs)))
+                extents += [(at, f["y"], f["y"] + f["h"]) for f in fs]
             last.update({tid: by_id[tid][i] for tid in who if i in by_id[tid]})
             if last:
                 seen = last.values()
@@ -356,27 +364,60 @@ def panel(p: dict, src_w: int, src_h: int) -> tuple[int, int, int, int]:
     return x, y, cw, ch
 
 
+def face_rows(seg: dict, src_w: int, src_h: int, at: float | None = None) -> list[tuple[float, float]]:
+    """The rows (top, bottom) of the 1080 x 1920 output where the shown faces are: for follow and group every
+    position seen from 1.5 s before to 3 s after `at` (a phrase's start; without it, the whole segment), so a
+    face missed while the head is bowed is still avoided; for the other layouts where each face sits."""
+    kind, ps = seg["kind"], seg["people"]
+    if kind in ("follow", "group"):
+        _, y, _, ch = crop(seg, src_w, src_h)
+        near = [(tp, bt) for tm, tp, bt in seg.get("extents", []) if at is None or at - 1.5 <= tm <= at + 3.0]
+        return [((tp * src_h - y) / ch * OUT_H, (bt * src_h - y) / ch * OUT_H)
+                for tp, bt in near or [(p["top"], p["bottom"]) for p in ps]]
+    if kind == "stack":
+        rows = []
+        for k, p in enumerate(ps[:2]):
+            _, py, _, ph = panel(p, src_w, src_h)
+            rows.append((k * OUT_H / 2 + (p["top"] * src_h - py) / ph * OUT_H / 2,
+                         k * OUT_H / 2 + (p["bottom"] * src_h - py) / ph * OUT_H / 2))
+        return rows
+    if kind == "camera":
+        cx, cy, cw, chh = seg["cam"]
+        fg = OUT_W * (chh * src_h) / (cw * src_w)
+        top = OUT_H / 2 - fg / 2
+        return [(top + (p["top"] - cy) / chh * fg, top + (p["bottom"] - cy) / chh * fg) for p in ps]
+    return []
+
+
+def caption_place(
+    seg: dict, src_w: int, src_h: int, at: float | None = None, height: float = 200, prev: float | None = None
+) -> tuple[int, bool]:
+    """(centre y, clear) of a phrase `height` pixels tall (outlines included) in the 1080 x 1920 output. It
+    stays inside the platform-safe area (SAFE_*) and off the faces; it keeps the previous phrase's place
+    (`prev`) when that is still clear, so it does not jump, else the clear place nearest the usual one
+    (PREFER_Y, the seam of a stack). clear is False when no place in the safe area is off the faces: then the
+    place covering the least face is given and the phrase must be marked for review; it never moves into
+    the platform overlays."""
+    half = height / 2
+    lo, hi = SAFE_TOP + half, SAFE_BOTTOM - half
+    if lo > hi:  # taller than the safe area: centred in it, for review
+        return int((SAFE_TOP + SAFE_BOTTOM) / 2), False
+    rows = [(t - FACE_PAD, b + FACE_PAD) for t, b in face_rows(seg, src_w, src_h, at)]
+
+    def covered(y):
+        return sum(max(0.0, min(b, y + half) - max(t, y - half)) for t, b in rows)
+
+    prefer = OUT_H / 2 if seg["kind"] == "stack" else PREFER_Y
+    cands = [lo + k * 4 for k in range(int((hi - lo) // 4) + 1)] + [hi]
+    cands += [prefer] if lo <= prefer <= hi else []
+    if prev is not None and lo <= prev <= hi and not covered(prev):
+        return int(prev), True
+    clear = [y for y in cands if not covered(y)]
+    if clear:
+        return int(min(clear, key=lambda y: abs(y - prefer))), True
+    return int(min(cands, key=lambda y: (covered(y), abs(y - prefer)))), False
+
+
 def caption_y(seg: dict, src_w: int, src_h: int, at: float | None = None) -> int:
-    """Where a phrase's centre sits in the 1080 x 1920 output, never on a face: the seam of a stack; below the
-    enlarged camera window; otherwise below the faces at chest height at least, or above them when low. The
-    faces counted are every position seen from 1.5 s before to 3 s after `at` (the phrase's start), so a face
-    missed while the head is bowed is still avoided; without `at`, the whole segment."""
-    if seg["kind"] == "stack":
-        return OUT_H // 2
-    if seg["kind"] == "wide":
-        return int(OUT_H * 0.78)
-    if seg["kind"] == "camera":
-        cam = seg["cam"]
-        fg = OUT_W * (cam[3] * src_h) / (cam[2] * src_w)
-        return int(OUT_H / 2 + fg / 2 + 140)
-    x, y, cw, ch = crop(seg, src_w, src_h)
-    near = [(tp, bt) for tm, tp, bt in seg.get("extents", []) if at is None or at - 1.5 <= tm <= at + 3.0]
-    if not near:
-        near = [(p["top"], p["bottom"]) for p in seg["people"]]
-    top = (min(tp for tp, _ in near) * src_h - y) / ch
-    bottom = (max(bt for _, bt in near) * src_h - y) / ch
-    if bottom + 0.16 <= 0.88:
-        return int(max(bottom + 0.11, 0.80) * OUT_H)
-    if top - 0.09 >= 0.1:  # room above the highest face
-        return int((top - 0.09) * OUT_H)
-    return int(0.92 * OUT_H)  # faces from top to bottom: as low as the picture allows, never on a face
+    """caption_place for a two-line phrase."""
+    return caption_place(seg, src_w, src_h, at)[0]

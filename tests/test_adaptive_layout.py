@@ -268,3 +268,41 @@ def test_samples_are_timed_at_the_moment_they_show():
     assert xs[0][0] == 0.125 and seg["extents"][0][0] == 0.125  # sample i shows (i + 0.5) / fps
     exact = A.plan(clip_at(2, lambda t: [HOST], 4), 4, W, H, times=[i / 4 for i in range(8)])[0]
     assert A.pan(exact, W, H)[1][0] == 0.25 and exact["extents"][1][0] == 0.25  # or the times given
+
+
+# ---------------------------------------------------------------- subtitles clear of platform overlays
+def _inside_safe(y, height):
+    return A.SAFE_TOP <= y - height / 2 and y + height / 2 <= A.SAFE_BOTTOM
+
+
+def test_every_phrase_stays_inside_the_platform_safe_area_in_every_layout():
+    cases = [
+        clip(6, lambda t: [HOST]),
+        clip(6, lambda t: [{**HOST, "y": 0.05}]),
+        clip(6, lambda t: [{**HOST, "y": 0.60}]),
+        clip(6, lambda t: [HOST, GUEST]),
+        clip(6, lambda t: [SMALL]),
+        clip(6, lambda t: []),
+    ]
+    for faces in cases:
+        seg = A.plan(faces, FPS, W, H)[0]
+        for height in (110, 200, 300):
+            y, clear = A.caption_place(seg, W, H, at=2.0, height=height)
+            assert _inside_safe(y, height), (seg["kind"], y, height)
+            if clear:
+                assert all(y + height / 2 <= t or y - height / 2 >= b for t, b in A.face_rows(seg, W, H, 2.0))
+
+
+def test_faces_from_top_to_bottom_give_a_flag_not_a_place_under_the_platform_captions():
+    tall = {"x": 0.42, "y": 0.02, "w": 0.16, "h": 0.6}  # a face filling the frame from top to bottom
+    seg = A.plan(clip(6, lambda t: [tall]), FPS, W, H)[0]
+    y, clear = A.caption_place(seg, W, H, at=2.0, height=200)
+    assert not clear and _inside_safe(y, 200)  # marked for review, never moved into the bottom overlay (0.92)
+
+
+def test_a_phrase_keeps_the_previous_place_while_it_is_clear():
+    seg = A.plan(clip(6, lambda t: [HOST]), FPS, W, H)[0]
+    first, _ = A.caption_place(seg, W, H, at=1.0)
+    nearby = first - 60
+    assert A.caption_place(seg, W, H, at=2.0, prev=nearby) == (nearby, True)  # no jump back to the usual
+    assert A.caption_place(seg, W, H, at=2.0, height=A.SAFE_BOTTOM)[1] is False  # too tall to fit: for review
