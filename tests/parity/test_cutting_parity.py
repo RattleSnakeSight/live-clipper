@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -376,17 +377,27 @@ def test_captions_and_render_facts(adapter, tmp_path):
     tr = INP["caption_transcript"]
     cues = adapter.build_cues([words_uniform(s) for s in tr["segments"]])
     exp = REF["captions"]
-    assert cues == exp["cues"]
+    # Changed on purpose (docs/DEVIATIONS.md, "Word-timed captions"): cues end at every sentence end and hold at
+    # most 8 words / 3 s, and the burned-in ASS reveals each word at its onset. What stays the same is compared
+    # with the original exactly: the words and their order, the cue line format, the ASS header and styles, the
+    # split layout's style rewrite.
+    words = lambda cs: " ".join(c["text"] for c in cs).split()  # noqa: E731
+    assert words(cues) == words(exp["cues"])
+    assert all(len(c["text"].split()) <= 8 and len(c["text"].split("\n")) <= 2 for c in cues)
+    assert all(a["end"] <= b["start"] for a, b in zip(cues, cues[1:], strict=False))
     fp = adapter.captions_files(tmp_path / "preview", "en", cues, tr["play_res_preview"])
     ff = adapter.captions_files(tmp_path / "final", "en", cues, tr["play_res_final"])
-    assert Path(fp["srt"]).read_text(encoding="utf-8") == exp["srt"]
-    assert Path(fp["vtt"]).read_text(encoding="utf-8") == exp["vtt"]
-    assert Path(fp["ass"]).read_text(encoding="utf-8") == exp["ass_720x1280"]
-    assert Path(ff["ass"]).read_text(encoding="utf-8") == exp["ass_1080x1920"]
+    srt = Path(fp["srt"]).read_text(encoding="utf-8")
+    assert re.sub(r"[\d:,]+ --> [\d:,]+", "T", srt).split("\n")[:2] == re.sub(
+        r"[\d:,]+ --> [\d:,]+", "T", exp["srt"]).split("\n")[:2]  # same block format
+    assert Path(fp["vtt"]).read_text(encoding="utf-8").startswith(exp["vtt"].split("\n\n")[0])
+    head = lambda s: s.split("[Events]")[0]  # noqa: E731
+    assert head(Path(fp["ass"]).read_text(encoding="utf-8")) == head(exp["ass_720x1280"])
+    assert head(Path(ff["ass"]).read_text(encoding="utf-8")) == head(exp["ass_1080x1920"])
     sp = adapter.split_ass(
         Path(ff["ass"]), tmp_path / "split_en.ass", {"mode": "split", "facecam": [0, 0, 0.25, 0.3]}
     )
-    assert Path(sp).read_text(encoding="utf-8") == exp["split_ass_1080x1920"]
+    assert head(Path(sp).read_text(encoding="utf-8")) == head(exp["split_ass_1080x1920"])
     R, facts = adapter.render, REF["render_facts"]
     assert {str(h): list(R.size_for(h)) for h in (1280, 1920, 640)} == facts["size_for"]
     assert {

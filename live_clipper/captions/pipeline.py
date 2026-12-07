@@ -1,6 +1,7 @@
 """caption_clip: transcribe -> source-language captions asap -> translate -> other language."""
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
@@ -14,13 +15,26 @@ def _write(out_dir: Path, lang: str, cues, style, play_res) -> dict:
     paths["srt"].write_text(subs.to_srt(cues), encoding="utf-8")
     paths["vtt"].write_text(subs.to_vtt(cues), encoding="utf-8")
     paths["ass"].write_text(subs.to_ass(cues, style, play_res), encoding="utf-8")
+    words = [w for c in cues for w in subs.cue_words(c)[0] if subs.cue_words(c)[1]]  # spoken times only
+    (d / f"{lang}.words.json").write_text(json.dumps(words), encoding="utf-8")  # spoken times, kept for edits
     return {k: str(v) for k, v in paths.items()}
 
 
-def regenerate_from_srt(srt_path, out_dir, lang, style=None, play_res=(720, 1280)) -> dict:
-    """Operator edited cue text/times in an SRT: rebuild vtt/ass (and keep the srt)."""
-    cues = subs.parse_srt(Path(srt_path).read_text(encoding="utf-8"))
+def regenerate_from_srt(srt_path, out_dir, lang, style=None, play_res=(720, 1280), words=None) -> dict:
+    """Operator edited cue text/times in an SRT: rebuild vtt/ass (and keep the srt). words: the spoken words'
+    times on the same clock as the SRT; a cue whose text still matches them keeps them."""
+    cues = subs.attach_words(subs.parse_srt(Path(srt_path).read_text(encoding="utf-8")), words or [])
     return _write(Path(out_dir), lang, cues, style, play_res)
+
+
+def load_words(captions_dir, lang, shift: float = 0.0) -> list[dict]:
+    """The spoken words' times saved with a language's captions, moved by -shift (a trim); [] when none."""
+    p = Path(captions_dir) / f"{lang}.words.json"
+    try:
+        ws = json.loads(p.read_text(encoding="utf-8")) if p.exists() else []
+    except ValueError:
+        return []
+    return [{**w, "start": w["start"] - shift, "end": w["end"] - shift} for w in ws if w["end"] - shift > 0]
 
 
 def caption_clip(wav_path, out_dir, transcriber, translator, play_res=(720, 1280), style=None,

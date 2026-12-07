@@ -97,7 +97,8 @@ def _keep_terms(src_text: str, mt_text: str, g: Glossary) -> str:
 
 
 def distribute_words(text: str, start: float, end: float) -> list[dict]:
-    """Spread target words over [start, end] proportionally to character length."""
+    """Spread target words over [start, end] proportionally to character length. These are not spoken times:
+    each word is marked approx (captions never highlight it as being spoken)."""
     words = text.split()
     if not words:
         return []
@@ -107,6 +108,6 @@ def distribute_words(text: str, start: float, end: float) -> list[dict]:
     out, t = [], start
     for w, wt in zip(words, weights):
         d = dur * wt / total
-        out.append({"start": round(t, 3), "end": round(t + d, 3), "word": w})
+        out.append({"start": round(t, 3), "end": round(t + d, 3), "word": w, "approx": True})
         t += d
     return out

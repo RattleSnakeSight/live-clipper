@@ -202,7 +202,11 @@ def _seed_clips() -> tuple[dict, dict]:
                                    if i in CATEGORIES else {})},
                     "title": "", "source_lang": "en",
                     "captions": {"en": {"status": "ready", "title": title, "title_base": title, "srt": "captions/en.srt",
-                                        "final_status": "ready" if status == "ready" else "pending"}},
+                                        "final_status": "ready" if status == "ready" else "pending"},
+                                 **({"asr": {"timing_review": [{"phrase": "nice shot.", "start": 12.3, "copies": 4,
+                                                                "heard_alone": 2,
+                                                                "action": "removed 2 repeat(s) not heard on a second listen"}]}}
+                                    if i == 5 else {})},
                     "layout": {}, "timings": {}, "files": files, "error": "render failed: ffmpeg exited 1" if status == "failed" else "",
                     "preset_id": "default", "overrides": {},
                     "media": {"preview": f"{base}/preview", "thumbnail": f"{base}/thumbnail",

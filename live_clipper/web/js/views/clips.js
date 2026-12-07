@@ -378,6 +378,8 @@ async function renderClip(main, id) {
     h('div', { id: 'clip-editor', class: 'grid-main wide-side' },
       h('div', { class: 'stack' }, h('div', { class: 'stage' }, video, noVideo),
         clip.error ? h('p', { class: 'note bad' }, clip.error) : null,
+        ...(clip.captions?.asr?.timing_review || []).map((r) => h('p', { class: 'note' },
+          `Subtitle timing to check at ${r.start} s ("${r.phrase}", said ${r.copies} times in the recognised speech): ${r.action}.`)),
         h('section', { class: 'panel', 'aria-labelledby': 'rv-title' }, h('h2', { id: 'rv-title' }, 'Decision'),
           decision,
           reviewActions, reviewOut),

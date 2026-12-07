@@ -29,7 +29,8 @@ def resolve_title_font() -> str | None:
 
 TITLE_FONT = resolve_title_font()
 ASR_KEYS = ("language", "language_probability", "language_share_en_es", "top_language", "top_language_probability",
-            "speech_s", "no_speech_prob", "speech_status", "speech_note", "windows", "check_pending", "original_check")
+            "speech_s", "no_speech_prob", "speech_status", "speech_note", "windows", "check_pending", "original_check",
+            "timing_review")
 CHECKED = "__original_language_checked__"
 LANGS = ("en", "es")
 
@@ -697,8 +698,8 @@ async def apply_edit(engine, clip_id: int, *, layout: dict | None = None, trim: 
     """Transactional edit: new captions and videos are produced in a staging area and swapped in only when
     every render succeeded. On any failure the existing clip (files, captions, DB row) is left untouched.
     Inputs must already be validated by validate_edit()."""
-    from .captions.pipeline import regenerate_from_srt
-    from .captions.subs import parse_srt, to_srt
+    from .captions.pipeline import load_words, regenerate_from_srt
+    from .captions.subs import attach_words, parse_srt, shift_cues, to_srt
     store = engine.store
     d = engine.clip_dir(clip_id)
     stage = d / ".edit"
@@ -743,13 +744,16 @@ async def apply_edit(engine, clip_id: int, *, layout: dict | None = None, trim: 
                 for lang in LANGS:
                     c = caps.get(lang) or {}
                     if c.get("srt") and (lang not in (srt or {})):
-                        cues = _shift(parse_srt(contained(d, c["srt"]).read_text(encoding="utf-8")), -shift, b - a)
+                        cues = parse_srt(contained(d, c["srt"]).read_text(encoding="utf-8"))
+                        cues = shift_cues(attach_words(cues, load_words(d / "captions", lang)), -shift, b - a)
                         (stage / f"{lang}.in.srt").write_text(to_srt(cues), encoding="utf-8")
-                        regenerate_from_srt(stage / f"{lang}.in.srt", stage, lang, style=style, play_res=play_res)
+                        regenerate_from_srt(stage / f"{lang}.in.srt", stage, lang, style=style, play_res=play_res,
+                                            words=[w for x in cues for w in x.get("words", [])])
                         langs.add(lang)
             for lang, text in (srt or {}).items():
                 (stage / f"{lang}.in.srt").write_text(text, encoding="utf-8")
-                regenerate_from_srt(stage / f"{lang}.in.srt", stage, lang, style=style, play_res=play_res)
+                regenerate_from_srt(stage / f"{lang}.in.srt", stage, lang, style=style, play_res=play_res,
+                                    words=load_words(d / "captions", lang, shift))
                 caps[lang] = {**caps.get(lang, {}), "status": "ready", "edited": True}
                 langs.add(lang)
             for lang, t in (title or {}).items():    # a new hook title re-renders that language's final only
@@ -869,15 +873,6 @@ def recover_edit(engine, clip_id: int) -> str:
     store.merge_json("clips", clip_id, "files", {"editing": False})
     store.log(f"clip {clip_id}: edit interrupted by a restart -> {result.replace('_', ' ')}", "warn", clip_id=clip_id)
     return result
-
-
-def _shift(cues: list[dict], delta: float, dur: float) -> list[dict]:
-    out = []
-    for c in cues:
-        s, e = c["start"] + delta, c["end"] + delta
-        if e > 0 and s < dur:
-            out.append({**c, "start": max(0.0, s), "end": min(dur, e)})
-    return out
 
 
 def _duration(p: Path) -> float:

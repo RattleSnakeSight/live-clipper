@@ -149,6 +149,24 @@ the same size as the original's output.
 - Only `buffer_start` / `gap_before` from `resolve()` are stored as `truncated`; the cut loop's `gap_after`,
   `stream_ended` and `segment_evicted` overwrite them, as before.
 
+### Changed on purpose: word-timed captions
+
+- **Burned-in captions follow the speech.** The ASS file shows each word from its spoken onset only, in the
+  highlight colour (`#FFE600`, a caption style may set `highlight`) while it is said, then in the primary colour;
+  the line layout is the full cue's from the start. A spoken cue clears 0.12 s after its last word in the picture
+  (the SRT/VTT keep the 0.8 s minimum). Words without spoken times (translations, typed or edited lines,
+  recognition without word times) appear in order, spread over the cue, never highlighted.
+- **Cues are shorter.** A cue ends at every sentence end and holds at most 8 words and 3 s (was 3.5 s), never
+  ending before its last word starts; consecutive cues may touch (no 0.02 s gap).
+- **Word times are kept for edits** in `captions/<lang>.words.json`; a trim keeps the times of the words that
+  remain and removes the cut words from the line.
+- **Recognised word times are cleaned up**: a start inside the silence before a phrase moves to the detected
+  speech onset; a run of words sharing one instant is spread over the span it shares with its neighbours;
+  repeats of a short phrase with squeezed times get a second listen, and a copy is removed only with its own
+  evidence (otherwise kept and noted on the clip as `captions.asr.timing_review`).
+- Evidence: `tests/test_word_reveal.py`; the parity test compares the words, the cue line format, the ASS header
+  and styles and the split layout's style rewrite with the original exactly, and checks the new cue rules.
+
 ### Platform and packaging differences
 
 - **Title font.** The original hard-coded the Debian path `/usr/share/fonts/opentype/inter/Inter-ExtraBold.otf`.

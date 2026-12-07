@@ -1,6 +1,7 @@
 """Caption cues + SRT/VTT/ASS writers and parsers.
 
-Cue = {"start": float, "end": float, "text": "line1\\nline2"}
+Cue = {"start": float, "end": float, "text": "line1\\nline2", "words": [{"start", "end", "word"}, ...]}
+("words": the spoken words' times when known; the ASS file shows each word from its onset only)
 """
 from __future__ import annotations
 
@@ -12,7 +13,8 @@ PUNCT_END = ".!?…"
 PUNCT_SOFT = ",;:—-"
 PAD = 0.12          # seconds a cue lingers after the last word (kept inside speech gap)
 GAP_BREAK = 0.6     # pause between words that forces a cue break
-MIN_GAP = 0.02
+MIN_GAP = 0.0       # cues may touch: the last word of a quick cue keeps its whole moment
+HIGHLIGHT = "#FFE600"   # the word being spoken (a caption style may set "highlight")
 
 
 # words a cue should not end on (articles, prepositions, conjunctions) - en + es
@@ -42,7 +44,7 @@ def _words(segments) -> list[dict]:
             t = w["word"].strip()
             if t:
                 out.append({"start": float(w["start"]), "end": float(w["end"]), "word": t,
-                            "seg_end": False})
+                            "seg_end": False, "approx": bool(w.get("approx"))})
         if out and ws:
             out[-1]["seg_end"] = True
     return out
@@ -80,13 +82,15 @@ def _balance(words: list[str], max_chars: int, max_lines: int) -> list[str]:
 
 
 def build_cues(segments, max_chars: int = 32, max_lines: int = 2, min_dur: float = 0.8,
-               max_dur: float = 3.5) -> list[dict]:
+               max_dur: float = 3.0, max_words: int = 8) -> list[dict]:
     words = _words(segments)
     if not words:
         return []
     cap = max_chars * max_lines
 
     def fits(ws) -> bool:
+        if len(ws) > max_words:                     # compact: a phone reads a few words at a glance
+            return False
         ls = _balance([x["word"] for x in ws], max_chars, max_lines)
         return len(ls) <= max_lines and all(len(l) <= max_chars for l in ls)
     groups: list[list[dict]] = []
@@ -112,7 +116,7 @@ def build_cues(segments, max_chars: int = 32, max_lines: int = 2, min_dur: float
         chars = len(" ".join(x["word"] for x in cur))
         last = w["word"][-1]
         gap = (nxt["start"] - w["end"]) if nxt else 99
-        if (last in PUNCT_END and chars >= 12) or gap >= GAP_BREAK or w["seg_end"] \
+        if last in PUNCT_END or gap >= GAP_BREAK or w["seg_end"] \
                 or (last in PUNCT_SOFT and chars >= cap * 0.6):
             flush()
         elif nxt and not fits(cur + [nxt]):
@@ -133,7 +137,7 @@ def build_cues(segments, max_chars: int = 32, max_lines: int = 2, min_dur: float
             gap = g[0]["start"] - p[-1]["end"]
             tail = len(g) <= 2 or len(" ".join(x["word"] for x in g)) < 12
             orphan = tail and p[-1]["word"][-1] not in PUNCT_END     # e.g. "...into the gas" + "station."
-            if fits(p + g) and gap < GAP_BREAK and (
+            if fits(p + g) and gap < GAP_BREAK and p[-1]["word"][-1] not in PUNCT_END and (
                     (dur_p < min_dur and g[-1]["end"] - p[0]["start"] <= max_dur)
                     or (orphan and g[-1]["end"] - p[0]["start"] <= max_dur + 1.5)):
                 merged[-1] = p + g
@@ -144,7 +148,9 @@ def build_cues(segments, max_chars: int = 32, max_lines: int = 2, min_dur: float
     for g in merged:
         lines = _balance([x["word"] for x in g], max_chars, max_lines)
         cues.append({"start": g[0]["start"], "end": g[-1]["end"] + PAD, "text": "\n".join(lines),
-                     "_last_word_end": g[-1]["end"]})
+                     "_last_word_end": g[-1]["end"], "_last_word_start": g[-1]["start"],
+                     "words": [{"start": round(x["start"], 3), "end": round(x["end"], 3), "word": x["word"],
+                                **({"approx": True} if x["approx"] else {})} for x in g]})
     # timing: min duration, hard max, no overlap
     for i, c in enumerate(cues):
         nxt_start = cues[i + 1]["start"] if i + 1 < len(cues) else None
@@ -152,12 +158,18 @@ def build_cues(segments, max_chars: int = 32, max_lines: int = 2, min_dur: float
         c["end"] = min(c["end"], limit)
         if c["end"] - c["start"] < min_dur:
             c["end"] = min(c["start"] + min_dur, limit)
-        if c["end"] - c["start"] > max_dur:
-            c["end"] = c["start"] + max_dur
+        if c["end"] - c["start"] > max_dur:          # never before its last word is shown and said
+            c["end"] = max(c["start"] + max_dur, min(c["_last_word_end"] + PAD, limit))
         if c["end"] <= c["start"]:
             c["end"] = c["start"] + 0.2
+        # every word is on screen for a moment, without running into the next cue
+        c["end"] = max(c["end"], min(c["_last_word_start"] + 0.1, limit), c["_last_word_start"] + 0.02)
+    for p, c in zip(cues, cues[1:]):                   # a word said as the next cue starts: that cue waits
+        c["start"] = max(c["start"], p["end"])
+        c["end"] = max(c["end"], c["start"] + 0.02)
     for c in cues:
         c.pop("_last_word_end", None)
+        c.pop("_last_word_start", None)
         c["start"] = round(c["start"], 3)
         c["end"] = round(c["end"], 3)
     return cues
@@ -227,9 +239,57 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     lines = []
     for c in cues:
-        text = c["text"].replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", "\\N")
-        lines.append(f"Dialogue: 0,{_ass_ts(c['start'])},{_ass_ts(c['end'])},Default,,0,0,0,,{text}")
+        for a, b, text in _reveal(c, _ass_color(st["primary"]), _ass_color(st.get("highlight", HIGHLIGHT))):
+            lines.append(f"Dialogue: 0,{a},{b},Default,,0,0,0,,{text}")
     return head + "\n".join(lines) + "\n"
+
+
+def cue_words(c: dict) -> tuple[list[dict], bool]:
+    """The cue's words with their times, and whether those are the spoken times. Without them (an edited text,
+    an SRT, a translation) the words are spread over the cue by length, ending a little before it clears."""
+    toks = c["text"].split()
+    ws = c.get("words") or []
+    if ws and [w["word"] for w in ws] == toks:
+        return ws, not any(w.get("approx") for w in ws)
+    span = max(0.0, c["end"] - c["start"])
+    return distribute_words(" ".join(toks), c["start"], c["start"] + span - min(0.3, span * 0.2)), False
+
+
+def _reveal(c: dict, white: str, yellow: str) -> list[tuple[str, str, str]]:
+    """ASS events for one cue: a word is invisible before its onset, highlighted while spoken, then white; the
+    line layout is the full cue's from the start, so nothing moves as words appear."""
+    ws, spoken = cue_words(c)
+    if not ws:
+        return []
+    # one highlight at a time: a word stops being "spoken" when the next one starts
+    ends = [min(w["end"], nxt["start"]) if nxt else w["end"] for w, nxt in zip(ws, [*ws[1:], None])]
+    clean = [w["word"].replace("\\", "").replace("{", "(").replace("}", ")") for w in ws]
+    breaks, n = set(), 0
+    for line in c["text"].split("\n")[:-1]:
+        n += len(line.split())
+        breaks.add(n)                                 # a line break before word n
+    # approximate times: words appear in order, none highlighted (one event per word, bounded by the cue)
+    # spoken: the picture clears PAD after the last word (the SRT keeps its readable minimum duration)
+    stop = max(c["start"] + 0.01, min(c["end"], ws[-1]["end"] + PAD)) if spoken else c["end"]
+    inner = (t for w, e in zip(ws, ends) for t in ((w["start"], e) if spoken else (w["start"],))
+             if c["start"] < t < stop)
+    edges = sorted({c["start"], stop, *inner})
+    out: list[tuple[str, str, str]] = []
+    for t0, t1 in zip(edges, edges[1:]):
+        a, b = _ass_ts(t0), _ass_ts(t1)
+        if a == b:
+            continue
+        mid, parts = (t0 + t1) / 2, []
+        for j, (w, e, tok) in enumerate(zip(ws, ends, clean)):
+            tag = ("\\alpha&HFF&" if mid < w["start"] else
+                   f"\\alpha&H00&\\1c{yellow}&" if spoken and mid < e else f"\\alpha&H00&\\1c{white}&")
+            parts.append(("\\N" if j in breaks else " " if j else "") + "{" + tag + "}" + tok)
+        text = "".join(parts)
+        if out and out[-1][2] == text:                # same look: one longer event
+            out[-1] = (out[-1][0], b, text)
+        else:
+            out.append((a, b, text))
+    return out
 
 
 def _ass_ts(t: float) -> str:
@@ -238,6 +298,39 @@ def _ass_ts(t: float) -> str:
     m, cs = divmod(cs, 6000)
     s, cs = divmod(cs, 100)
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
+
+
+def attach_words(cues: list[dict], words: list[dict]) -> list[dict]:
+    """Give each cue the spoken words that fall in it (same clock). cue_words() uses them only while the cue's
+    text still matches them."""
+    for c in cues:
+        c["words"] = [w for w in words if c["start"] - 0.05 <= w["start"] < c["end"]]
+    return cues
+
+
+def shift_cues(cues: list[dict], delta: float, dur: float, max_chars: int = 32,
+               max_lines: int = 2) -> list[dict]:
+    """Move cues by delta and keep what lies in [0, dur]. A cue with spoken word times loses the words that were
+    cut away (text included) and keeps the times of the rest; any other cue is only clipped."""
+    out = []
+    for c in cues:
+        s, e = c["start"] + delta, c["end"] + delta
+        if e <= 0 or s >= dur:
+            continue
+        ws, spoken = cue_words(c)
+        n = {**c, "start": max(0.0, s), "end": min(dur, e)}
+        n.pop("words", None)
+        if spoken:
+            kept = [{**w, "start": round(w["start"] + delta, 3), "end": round(w["end"] + delta, 3)} for w in ws
+                    if w["end"] + delta > 0.05 and w["start"] + delta < dur - 0.05]
+            if not kept:
+                continue
+            if len(kept) < len(ws):
+                n["text"] = "\n".join(_balance([w["word"] for w in kept], max_chars, max_lines))
+                n["start"] = max(n["start"], min(kept[0]["start"], n["end"]))
+            n["words"] = kept
+        out.append(n)
+    return out
 
 
 # ---------------------------------------------------------------- parsers
