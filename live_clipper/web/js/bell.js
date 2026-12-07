@@ -71,6 +71,7 @@ export function initBell() {
     } catch {
       if (mine !== seq) return;
       failed = true;
+      if (items === null) btn.setAttribute('aria-label', 'Notifications: could not load');  // never a false "nothing"
       if (isOpen()) fill();
       return;
     }
@@ -125,5 +126,6 @@ export function initBell() {
   window.addEventListener('hashchange', () => refresh());
   window.addEventListener('lc:subtitle-review', () => refresh());
   setInterval(() => { if (document.visibilityState === 'visible') refresh(); }, 15000);
+  btn.disabled = false;  // the page starts with it disabled: a click before this point would do nothing
   refresh();
 }

@@ -133,12 +133,12 @@ async function boot() {
   if (signedOut) return;
   if (isGated(update)) { showGate(update); return; }
   if (gateShown()) hideGate();
+  initBell(); // as soon as the app may make requests: the bell is on screen (disabled until it can answer)
   try {
     setupDone = (await appState('setup.completed')) === true;
   } catch {
     if (signedOut || gateShown()) return;
   }
-  initBell(); // before the first page: the bell is on screen from the start, so it must answer a click at once
   window.addEventListener('hashchange', render);
   await render();
   if (gateShown()) return;

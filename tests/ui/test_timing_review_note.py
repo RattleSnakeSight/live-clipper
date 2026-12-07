@@ -186,3 +186,38 @@ def test_the_bell_answers_a_click_while_the_first_page_is_still_loading(seeded_s
     page.wait_for_timeout(500)
     expect(panel).to_be_visible()
     assert not page.js_errors
+
+
+def test_the_bell_is_disabled_until_it_can_answer_and_never_claims_nothing_when_it_could_not_load(
+    seeded_server, make_page
+):
+    page = make_page()
+    held = []
+    page.route("**/api/update/check", lambda route: held.append(route))  # the startup update check waits
+    page.goto(seeded_server.url + "/#/dashboard", wait_until="domcontentloaded")
+    bell = page.locator("#review-bell")
+    expect(bell).to_be_disabled()
+    expect(bell).to_have_attribute("aria-label", "Notifications: loading")
+    page.wait_for_timeout(300)
+    assert held  # no other request before the update check: the bell waits for it
+    for route in held:
+        route.continue_()
+    page.unroute("**/api/update/check")
+    expect(bell).to_be_enabled()
+
+    other = make_page()
+    later = []
+    other.route("**/api/app-state/setup.completed", lambda route: later.append(route))  # a slow answer
+    other.goto(seeded_server.url + "/#/dashboard", wait_until="domcontentloaded")
+    obell, opanel = other.locator("#review-bell"), other.locator("#review-panel")
+    expect(obell).to_be_enabled()
+    obell.click()  # while setup state is still unanswered
+    expect(opanel).to_be_visible()
+    for route in later:
+        route.continue_()
+
+    failing = make_page()
+    failing.route("**/api/attention", lambda route: route.fulfill(status=500, body="down"))
+    failing.goto(seeded_server.url + "/#/dashboard")
+    expect(failing.locator("#review-bell")).to_have_attribute("aria-label", "Notifications: could not load")
+    assert not page.js_errors and not other.js_errors and not failing.js_errors
