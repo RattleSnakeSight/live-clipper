@@ -1,48 +1,96 @@
-"""Where a clip stands on each platform comes only from recorded deliveries and the Metricool sender's claims:
-a ready or qualified clip is never shown as posted. Synthetic rows."""
+"""Where a clip stands on each platform comes only from recorded evidence: a ready or qualified clip is never
+shown as posted, a private or draft upload is not public, a released Metricool claim is not a post, a failed
+or unknown attempt is never hidden, and a platform without any record says so. Synthetic rows and a real
+schema."""
 
-from live_clipper.posting_status import outcome
+import time
 
+import publish_util
+from test_publish_storage_reject import Rig, outside_claim, qualify, with_outside_sender
+
+from live_clipper.posting_status import collect, outcome
+
+sb, no_keyring = publish_util.sb, publish_util.no_keyring
 QUAL = {"en": {"decision": "qualified", "reasons": []}}
+ALL = ["youtube", "tiktok", "instagram"]
 
 
-def test_nothing_sent_says_why_from_the_selection_and_never_claims_a_post():
-    assert outcome([], [], QUAL)["summary"] == "Qualified, not sent yet"
+def test_nothing_recorded_says_why_without_promising_a_send():
+    assert outcome([], [], ALL, QUAL)["summary"] == "Qualified for posting; no send is recorded"
     held = {"en": {"decision": "held", "reasons": ["below the 3x threshold"]}}
-    assert outcome([], [], held)["summary"] == "Held: below the 3x threshold"
-    assert outcome([], [], {"any": {"decision": "rejected", "reasons": ["camera view"]}})["summary"] == (
-        "Not chosen for posting: camera view"
+    assert outcome([], [], ALL, held)["summary"] == "Held: below the 3x threshold"
+    rej = {"any": {"decision": "rejected", "reasons": ["camera view"]}}
+    assert outcome([], [], ALL, rej)["summary"] == "Not chosen for posting: camera view"
+    quiet = {"asr": {"speech_status": "no_speech"}}
+    assert (
+        outcome([], [], ALL, None, quiet)["summary"] == "No posting decision: no speech was found in the clip"
     )
-    assert outcome([], [], None)["summary"] == "Not sent: no posting decision yet"
+    assert outcome([], [], ALL, None)["summary"] == "No posting decision is recorded"
+    assert {v["state"] for v in outcome([], [], ALL, QUAL)["platforms"].values()} == {"none"}
 
 
-def test_each_platform_shows_its_recorded_state_direct_and_through_metricool():
-    ds = [
-        {"provider": "youtube", "status": "published", "url": "https://example.com/v"},
-        {"provider": "test", "status": "published"},
-    ]
-    cl = [{"network": "tiktok", "pending": 1}, {"network": "instagram", "pending": 0}]
-    got = outcome(ds, cl, QUAL)
+def test_only_public_evidence_counts_as_posted_and_worrying_attempts_stay_visible():
+    def st(status):
+        got = outcome([{"provider": "youtube", "status": status}], [], ["youtube"], QUAL)
+        return got["platforms"]["youtube"]
+
+    assert st("private")["label"] == "uploaded as private, not public"
+    assert st("draft")["label"] == "saved as a draft, not public"
+    assert st("uploading")["state"] == "uploading" and st("cancelled")["state"] == "cancelled"
+    assert st("needs_confirmation")["label"] == "result not known"
+    two = outcome(
+        [
+            {"provider": "youtube", "status": "published", "url": "https://example.com/v"},
+            {"provider": "youtube", "status": "failed"},
+        ],
+        [],
+        ["youtube"],
+        QUAL,
+    )
+    yt = two["platforms"]["youtube"]
+    assert yt["state"] == "posted" and yt["url"] == "https://example.com/v" and yt["also"] == ["failed"]
+    assert "another attempt: failed" in two["summary"]
+    unsafe = outcome(
+        [{"provider": "youtube", "status": "published", "url": "javascript:alert(1)"}], [], [], QUAL
+    )
+    assert unsafe["platforms"]["youtube"]["url"] is None
+
+
+def test_metricool_claims_count_only_when_the_sender_settled_them():
+    cl = [
+        {"owner": "metricool:9:tiktok", "network": "tiktok", "occupies": 1, "pending": 0},
+        {"owner": "metricool:9:instagram", "network": "instagram", "occupies": 1, "pending": 1},
+        {"owner": "metricool:8:instagram", "network": "instagram", "occupies": 0, "pending": 0},
+        {"owner": "native:3", "network": "youtube", "occupies": 1, "pending": 0},
+    ]  # the app's own row: ignored
+    p = outcome([], cl, ALL, QUAL)["platforms"]
+    assert p["tiktok"]["label"] == "posted (confirmed by the Metricool sender)"
+    assert p["instagram"]["state"] == "claimed"  # a pending claim beats a released one, and is not a post
+    assert p["youtube"]["state"] == "none"  # intended, nothing recorded
+    released = outcome([], [cl[2]], ["instagram"], QUAL)["platforms"]["instagram"]
+    assert released["state"] == "released" and "not posted" in released["label"]
+
+
+def test_reading_the_real_schema_one_posted_one_failed_and_a_platform_with_nothing(sb, tmp_path):
+    r = Rig(sb, tmp_path)
+    with_outside_sender(r)
+    cid = r.clip()
+    qualify(r, cid)
+    r.deliver(cid)
+    r.w.drain(horizon=0)  # the sandbox YouTube publishes it
+    outside_claim(r, cid, "tiktok", 0)
+    r.db.execute("UPDATE local_english_claims SET occupies=0 WHERE clip_id=? AND network='tiktok'", (cid,))
+    yt = r.db.execute("SELECT destination_id FROM publish_deliveries WHERE clip_id=?", (cid,)).fetchone()[0]
+    r.db.execute(
+        "INSERT INTO publish_deliveries (clip_id, destination_id, language, idempotency_key, status, "
+        "mode, last_error, version, created_at, updated_at) VALUES (?, ?, 'en', 'retry', 'failed', 'auto', "
+        "'refused', 2, ?, ?)",
+        (cid, yt, time.time(), time.time()),
+    )
+    got = collect(r.clips.q, r.clips.clip(cid), {"publish_platforms": ALL})
     p = got["platforms"]
-    assert p["youtube"]["state"] == "confirmed" and p["youtube"]["url"] == "https://example.com/v"
-    assert p["tiktok"] == {
-        "state": "accepted",
-        "label": "sent, not confirmed yet",
-        "via": "metricool",
-        "url": None,
-    }
-    assert p["instagram"]["label"] == "posted by the Metricool sender"
-    assert got["summary"] == (
-        "Instagram posted by the Metricool sender · TikTok sent, not confirmed yet · YouTube posted"
-    )
-    for status, state in (
-        ("needs_confirmation", "unknown"),
-        ("held", "you"),
-        ("paused", "blocked"),
-        ("failed", "failed"),
-        ("queued", "waiting"),
-    ):
-        assert (
-            outcome([{"provider": "youtube", "status": status}], [], QUAL)["platforms"]["youtube"]["state"]
-            == state
-        )
+    assert p["youtube"]["state"] == "posted" and p["youtube"]["also"] == [
+        "failed"
+    ]  # the failed attempt shows
+    assert p["tiktok"]["state"] == "released"  # given back: never read as posted
+    assert p["instagram"]["state"] == "none"

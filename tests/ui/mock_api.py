@@ -758,10 +758,12 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
     def posting(c: dict) -> dict:  # the same rule as the app: live_clipper.posting_status
         from live_clipper.posting_status import outcome
 
-        ds = [{"provider": db["destinations"][d["destination_id"]]["provider"], "status": d["status"], "url": d.get("url")}
-              for d in db["deliveries"].values() if d["clip_id"] == c["id"]
-              and not db["destinations"][d["destination_id"]]["test"]]
-        return outcome(ds, c.get("_claims") or [], (c.get("trigger") or {}).get("selection"))
+        ds = [{"provider": db["destinations"][d["destination_id"]]["provider"], "status": d["status"],
+               "url": d.get("url")} for d in db["deliveries"].values()
+              if d["clip_id"] == c["id"] and not db["destinations"][d["destination_id"]]["test"]]
+        intended = (db["channels"].get(c["channel_id"]) or {}).get("publish_platforms") or []
+        return outcome(ds, c.get("_claims") or [], intended, (c.get("trigger") or {}).get("selection"),
+                       c.get("captions"))
 
     from live_clipper import subtitle_review as SR
 

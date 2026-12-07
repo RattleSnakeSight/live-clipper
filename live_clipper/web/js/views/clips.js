@@ -380,7 +380,9 @@ async function renderClip(main, id) {
     const held = clip.subtitle_review?.pending
       ? h('p', { class: 'small' }, 'Held: the subtitles need a check before this clip can be posted (see below).') : null;
     decision.replaceChildren(held || '', routedNote(clip.trigger?.routing),
-      clip.posting ? h('p', { class: 'small', id: 'posting-outcome' }, `Posting: ${clip.posting.summary}.`) : '',
+      clip.posting ? h('p', { class: 'small', id: 'posting-outcome' }, `Posting: ${clip.posting.summary}.`,
+        Object.entries(clip.posting.platforms || {}).filter(([, v]) => v.url).map(([p, v]) => [' ',
+          h('a', { href: v.url, target: '_blank', rel: 'noopener noreferrer', help: `Open the post on ${p}.` }, `Open the ${p} post`)])) : '',
       reasons.length ? h('ul', { class: 'small' }, reasons.map((r) => h('li', {}, r)))
         : h('p', { class: 'small muted' }, 'No posting decision yet.'));
     statusSlot.replaceChildren(pill(CLIP_STATES, clipStatus(clip)));

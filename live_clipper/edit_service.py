@@ -923,23 +923,11 @@ class EditService:
                 "posting": self._posting(c)}
 
     def _posting(self, c: dict) -> dict:
-        """Where this clip stands on each platform: its deliveries and the Metricool sender's claims only."""
-        from .posting_status import outcome
+        """Where this clip stands on each platform it is meant for, from recorded evidence only."""
+        from .posting_status import collect
 
         store = self._e().store
-        try:
-            ds = store.q("SELECT t.provider AS provider, d.status AS status, d.provider_url AS url "
-                         "FROM publish_deliveries d JOIN publish_destinations t ON t.id = d.destination_id "
-                         "WHERE d.clip_id = ? AND t.provider != 'test'", c["id"])
-        except Exception:  # noqa: BLE001 - publishing tables not set up (a test install): nothing sent
-            ds = []
-        try:
-            cl = store.q("SELECT network, pending FROM local_english_claims WHERE clip_id = ? "
-                         "AND owner NOT LIKE 'native:%'", c["id"])
-        except Exception:  # noqa: BLE001 - no sender claims table: only direct deliveries count
-            cl = []
-        sel = (c.get("trigger") or {}).get("selection")
-        return outcome([dict(d) for d in ds], [dict(x) for x in cl], sel)
+        return collect(store.q, c, store.channel(c["channel_id"]))
 
 
 def _404(what: str):

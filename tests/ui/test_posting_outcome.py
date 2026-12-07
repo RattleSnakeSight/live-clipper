@@ -15,7 +15,9 @@ def test_the_library_and_clip_page_show_the_posting_outcome(tmp_path, monkeypatc
 
     def with_claims():
         clips, deliveries = seed()
-        clips[2]["_claims"] = [{"network": "tiktok", "pending": 0}]
+        clips[2]["_claims"] = [
+            {"owner": "metricool:2:tiktok", "network": "tiktok", "occupies": 1, "pending": 0}
+        ]
         return clips, deliveries
 
     monkeypatch.setattr(mock_api, "_seed_clips", with_claims)
@@ -25,16 +27,18 @@ def test_the_library_and_clip_page_show_the_posting_outcome(tmp_path, monkeypatc
         page.goto(srv.url + "/#/clips")
         lib = page.locator("#clip-library")
         expect(lib.locator('[data-key="clip-3"]').locator("xpath=ancestor::tr")).to_contain_text(
-            "Qualified, not sent yet"
+            "Qualified for posting; no send is recorded"
         )
         expect(lib.locator('[data-key="clip-2"]').locator("xpath=ancestor::tr")).to_contain_text(
-            "TikTok posted by the Metricool sender"
+            "TikTok posted (confirmed by the Metricool sender)"
         )
         expect(lib.locator('[data-key="clip-1"]').locator("xpath=ancestor::tr")).to_contain_text(
             "YouTube waiting for you to press Post"
         )
         page.goto(srv.url + "/#/clips/3")
-        expect(page.locator("#posting-outcome")).to_have_text("Posting: Qualified, not sent yet.")
+        expect(page.locator("#posting-outcome")).to_have_text(
+            "Posting: Qualified for posting; no send is recorded."
+        )
         assert not page.js_errors
     finally:
         srv.stop()
