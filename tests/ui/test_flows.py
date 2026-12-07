@@ -150,7 +150,7 @@ def test_a_clip_goes_by_streamer_category_and_number_and_search_finds_name_or_ti
     page.goto(seeded_server.url + "/#/clips/6")
     expect(page.locator("main h1")).to_contain_text(named_text)
     expect(page.locator("main .title-row")).to_contain_text("Chase ends in a harbour crash 6")
-    expect(page.locator("#clip-editor video")).to_have_attribute("aria-label", re.compile(named_text))
+    expect(page.locator("#clip-editor .stage video")).to_have_attribute("aria-label", re.compile(named_text))
     page.goto(seeded_server.url + "/#/")
     recent = page.locator("section").filter(has=page.get_by_role("heading", name="Recent clips"))
     expect(recent.locator('a[href="#/clips/6"]')).to_contain_text(named_text)
@@ -425,7 +425,7 @@ def test_a_clip_without_a_finished_video_requests_none_and_offers_no_post(seeded
     expect(page.get_by_text("Where it was posted")).to_be_visible()
     expect(page.get_by_text("Also post to:")).to_have_count(0)
     expect(page.get_by_role("button", name="Post anyway")).to_have_count(0)
-    expect(page.locator("#clip-editor video")).to_have_attribute("src", "/api/clips/2/media/preview")
+    expect(page.locator("#clip-editor .stage video")).to_have_attribute("src", "/api/clips/2/media/preview")
     assert finals == []
 
 
@@ -455,7 +455,7 @@ def test_clip_without_preview_or_original_final(seeded_server, make_page, final)
     page.route("**/api/clips/2", clip_media)
     page.goto(seeded_server.url + "/#/clips/2")
     expect(page.get_by_text("Where it was posted")).to_be_visible()
-    video = page.locator("#clip-editor video")
+    video = page.locator("#clip-editor .stage video")
     if final:
         expect(video).to_have_attribute("src", final)
     else:

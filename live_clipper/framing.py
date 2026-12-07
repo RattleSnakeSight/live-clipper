@@ -43,7 +43,9 @@ PREFS = {
     "inset_w": (0.08, 0.45),
     "inset_h": (0.10, 0.60),
     "outer_look": 0.08,
-    "outer_gap": 0.012,            # a second border must be at least this far out (not the same thick line)
+    "outer_gap": 0.012,  # a second border must be at least this far out (not the same thick line)
+    "motion_band": 8,  # columns or rows compared on each side of a candidate border
+    "motion_ratio": 1.5,  # beyond a real border the game changes at least this much more than the camera side
     "margin": 0.005,
     "min_face_share": 0.5,
     "min_halves": 0.8,
@@ -83,7 +85,8 @@ def _streamer_face(per_frame: list) -> tuple[list | None, float]:
 
 
 def _inset(L, face: list) -> tuple[list, dict, list]:
-    """(inset, sides found, outer box): from the face outward to persistent borders (normalised boxes)."""
+    """(inset, sides found, outer box): from the face outward to the nearest persistent border whose far side
+    moves clearly more than the camera side (normalised boxes); the frame edge counts as a border."""
     import numpy as np
 
     n, h, w = L.shape
@@ -92,19 +95,33 @@ def _inset(L, face: list) -> tuple[list, dict, list]:
     Ph = np.percentile(np.abs(L[:, 1:, :] - L[:, :-1, :]), q, axis=0)
     tv, th = max(8.0, 3 * float(np.median(Pv))), max(8.0, 3 * float(np.median(Ph)))
     cx, cy, fw, fh = face[0] * w, face[1] * h, face[2] * w, face[3] * h
-    col = (Pv[int(max(0, cy - fh)) : int(min(h - 1, cy + fh))] > tv).mean(axis=0)
-    row = (Ph[:, int(max(0, cx - fw)) : int(min(w - 2, cx + fw))] > th).mean(axis=1)
+    y0, y1 = int(max(0, cy - fh)), int(min(h - 1, cy + fh))
+    x0, x1 = int(max(0, cx - fw)), int(min(w - 2, cx + fw))
+    col = (Pv[y0:y1] > tv).mean(axis=0)
+    row = (Ph[:, x0:x1] > th).mean(axis=1)
+    # how much each column / row changes over the clip: the game beyond a real camera border moves more than
+    # the streamer's room inside it, so a still line in the room (a shelf, a door) is not taken for the border
+    M = L.std(axis=0)
+    mcol, mrow = M[y0:y1].mean(axis=0), M[:, x0:x1].mean(axis=1)
 
-    def scan(score, start, step, stop):
+    def border(motion, i, step):
+        k = PREFS["motion_band"]
+        inner = motion[max(0, i - k):max(0, i - 1)] if step > 0 else motion[i + 2:i + 2 + k]
+        outer = motion[i + 2:i + 2 + k] if step > 0 else motion[max(0, i - k):max(0, i - 1)]
+        if not len(outer) or not len(inner):
+            return True                               # at the frame edge: nothing beyond to compare
+        return float(outer.mean()) >= PREFS["motion_ratio"] * float(inner.mean()) + 1.0
+
+    def scan(score, start, step, stop, motion=None):
         i = int(start)
         while 0 <= i < len(score) and (stop is None or i != stop):
-            if score[i] >= 0.6:
+            if score[i] >= 0.6 and (motion is None or border(motion, i, step)):
                 return i + (1 if step > 0 else 0), True
             i += step
         return (0 if step < 0 else len(score)), False
 
-    (left, lb), (right, rb) = scan(col, cx - fw, -1, None), scan(col, cx + fw, 1, None)
-    (top, tb), (bottom, bb) = scan(row, cy - fh, -1, None), scan(row, cy + fh, 1, None)
+    (left, lb), (right, rb) = scan(col, cx - fw, -1, None, mcol), scan(col, cx + fw, 1, None, mcol)
+    (top, tb), (bottom, bb) = scan(row, cy - fh, -1, None, mrow), scan(row, cy + fh, 1, None, mrow)
     box = [left / w, top / h, (right - left) / w, (bottom - top) / h]
     sides = {
         "left": lb or left == 0,
@@ -358,6 +375,8 @@ def state(engine, clip: dict) -> dict:
 def servable(engine, clip: dict, size: str) -> Path | None:
     """The output file of this size only while it is tracked and current; an untracked, superseded or
     out-of-date file is never served."""
+    if clip.get("status") == "expired" or (clip.get("trigger") or {}).get("media_removed"):
+        return None                                  # a removed clip shows nothing, even if bytes remain
     o = ((read(engine, clip["id"]) or {}).get("outputs") or {}).get(size)
     p = folder(engine, clip["id"]) / OUTPUTS[size]
     if not o or not p.is_file() or o.get("fingerprint") != fingerprint(engine, clip):
@@ -375,14 +394,13 @@ def start(engine, clip_id: int, size: str = "preview") -> asyncio.Task:
     global _gate
     if _gate is None:
         _gate = asyncio.Semaphore(1)  # one framing job at a time, beside the normal renders
-    coro = _run(engine, clip_id, size)
-    # registered as the clip's task: edits answer "busy" and the cleanup leaves the clip's folder alone
-    # meanwhile
-    t = (
-        engine.spawn(clip_id, coro)
-        if hasattr(engine, "spawn")
-        else asyncio.get_running_loop().create_task(coro)
-    )
+    t = asyncio.get_running_loop().create_task(_run(engine, clip_id, size))
+    # its own registry, never in place of the clip's task: edits answer "busy", the cleanup leaves the clip's
+    # folder alone and shutdown cancels it (EditEngine.framing_tasks)
+    reg = getattr(engine, "framing_tasks", None)
+    if isinstance(reg, dict):
+        reg[clip_id] = t
+        t.add_done_callback(lambda _t: reg.pop(clip_id, None) if reg.get(clip_id) is _t else None)
     _jobs[clip_id], _sizes[clip_id] = t, size
     t.add_done_callback(lambda _t: _jobs.pop(clip_id, None) if _jobs.get(clip_id) is _t else None)
     return t

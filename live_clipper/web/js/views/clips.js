@@ -348,6 +348,7 @@ async function renderClip(main, id) {
       showMedia(finished);
       updateDecision();
     }
+    framing.refresh().catch(() => {});           // the framing panel follows the same look (removal, edits, auto previews)
     const rows = list(await get(`/publish/deliveries?clip_id=${enc}`), 'deliveries');
     if (mine !== turn) return;
     const used = new Set(rows.map((d) => d.destination_id));
@@ -417,9 +418,23 @@ function framingPanel(clip, enc, removed) {
     h('div', { class: 'row', style: 'margin-top: 8px' }, previewBtn, fullBtn, fullLink), out);
   let shownUrl = null;
   let timer = null;
+  // a preview that is no longer current: stop playback, drop what was buffered, and remove the download link
+  function unload() {
+    shownUrl = null;
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    video.hidden = true;
+    fullLink.hidden = true;
+    fullLink.removeAttribute('href');
+  }
   async function refresh() {
     clearTimeout(timer);
-    if (removed()) { el.hidden = true; return; }
+    if (removed()) {                              // nothing here can be shown any more: drop the player and the link
+      el.hidden = true;
+      unload();
+      return;
+    }
     let s;
     try { s = await get(`/clips/${enc}/framing`); } catch (e) { status.textContent = `The framing preview cannot be checked right now (${e.message}).`; return; }
     const look = POSTED_LOOK[s.posting_layout?.mode] || s.posting_layout?.mode || 'the standard layout';
@@ -438,9 +453,11 @@ function framingPanel(clip, enc, removed) {
       [...(d.uncertain || []), ...(d.fallbacks || [])].map((r) => h('li', {}, r))) : '');
     const full = s.outputs.full && !s.outputs.full.stale ? s.outputs.full.url : null;
     const url = (pv && !pv.stale ? pv.url : null) || full;              // a full-size version alone is shown too
-    if (url !== shownUrl) { shownUrl = url; video.hidden = !url; if (url) video.src = url; else video.removeAttribute('src'); }
+    if (url !== shownUrl) {
+      if (url) { shownUrl = url; video.hidden = false; video.src = url; } else unload();
+    }
     fullLink.hidden = !full;
-    if (full) fullLink.href = full;
+    if (full) fullLink.href = full; else fullLink.removeAttribute('href');
     previewBtn.textContent = pv ? 'Make the preview again' : 'Make framing preview';
     previewBtn.disabled = running || clip.status !== 'ready';
     fullBtn.disabled = running || clip.status !== 'ready';

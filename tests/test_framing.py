@@ -21,7 +21,7 @@ from live_clipper.edit_service import EditService
 from live_clipper.paths import get_paths
 from live_clipper.server import create_app, ensure_token
 from live_clipper.services import build_context
-from tests.edit_util import needs_ffmpeg, source_clip
+from tests.edit_util import make_engine, needs_ffmpeg, source_clip
 
 W, H = 640, 360
 CAM = (0, 120, 180, 180)  # x, y, w, h of the synthetic camera inset (2 px white border)
@@ -334,6 +334,12 @@ def test_a_framing_preview_is_private_and_leaves_the_clip_alone(api):
     assert c.get(s["outputs"]["preview"]["url"]).status_code == 404  # an out-of-date output is not served
     (d / "framing" / "full.mp4").write_bytes(b"not tracked")
     assert c.get(f"/api/clips/{cid}/framing/media/full").status_code == 404  # nor an untracked file
+    # a fresh preview, then the clip is removed while its bytes are still on disk: nothing is served
+    assert c.post(f"/api/clips/{cid}/framing", json={"size": "preview"}).status_code == 200
+    s = _wait(c, cid)
+    assert c.get(s["outputs"]["preview"]["url"]).status_code == 200
+    eng.store.update("clips", cid, status="expired")
+    assert c.get(s["outputs"]["preview"]["url"]).status_code == 404
 
 
 @needs_ffmpeg
@@ -343,3 +349,68 @@ def test_a_removed_clip_folder_is_never_recreated(api):
     shutil.rmtree(d)
     assert asyncio.run(framing.make(eng.for_clip(cid), cid, "preview")) == {}
     assert not d.exists()
+
+
+def test_a_still_line_inside_the_streamers_room_is_not_taken_for_the_border():
+    F = frames_with_camera()
+    F[:, 130:290, 120:123] = 250  # a shelf edge inside the camera: persistent, the room around it still
+    d = framing.analyze(F, 1920, 1080, detect=face_in((0, 120, 180, 180)))
+    assert d["status"] == "automatic", d
+    assert abs(d["camera"]["inset"][2] - 180 / W) < 0.02  # the real border at 180 px, not the shelf at 120
+
+
+def test_still_gameplay_keeps_the_whole_frame_and_asks_for_review():
+    F = frames_with_camera()
+    F[:, :, 180:] = F[0, :, 180:]  # a menu or paused game: nothing beyond the camera moves
+    d = framing.analyze(F, 1920, 1080, detect=face_in(CAM))
+    assert d["status"] == "review" and d["layout"] == {"mode": "fit"}
+
+
+@pytest.mark.parametrize("first", ["framing", "parent"])
+def test_a_framing_job_never_displaces_the_clips_own_task(monkeypatch, first):
+    eng = make_engine()
+    gates = {}
+
+    async def fake_run(engine, cid, size):
+        await gates["framing"].wait()
+
+    monkeypatch.setattr(framing, "_run", fake_run)
+
+    async def main():
+        gates["framing"], gates["parent"] = asyncio.Event(), asyncio.Event()
+
+        async def parent():
+            await gates["parent"].wait()
+
+        eng.spawn(5, parent())
+        framing.start(eng, 5, "preview")
+        await asyncio.sleep(0)
+        assert eng.busy(5) and 5 in eng.clip_tasks and 5 in eng.framing_tasks
+        gates[first].set()
+        await asyncio.sleep(0.05)
+        assert eng.busy(5), "the other task is still running"
+        gates["parent" if first == "framing" else "framing"].set()
+        await asyncio.sleep(0.05)
+        assert not eng.busy(5) and 5 not in eng.clip_tasks and 5 not in eng.framing_tasks
+
+    asyncio.run(main())
+
+
+def test_shutdown_cancels_framing_jobs(monkeypatch):
+    svc = EditService()
+    svc.engine = make_engine()
+
+    async def fake_run(engine, cid, size):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(framing, "_run", fake_run)
+
+    async def main():
+        t = framing.start(svc.engine, 9, "preview")
+        await asyncio.sleep(0)
+        assert 9 in svc.status()["rendering"]
+        await svc.stop()
+        await asyncio.sleep(0)
+        assert t.cancelled()
+
+    asyncio.run(main())

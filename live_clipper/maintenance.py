@@ -476,7 +476,8 @@ class Maintenance:
         if edit is None:                               # the monitor's own edit engine, when no edit service runs
             edit = getattr(mon, "edit", None)
         try:
-            ids = {k for k in list(getattr(edit, "clip_tasks", None) or {}) if edit.busy(k)}
+            tasks = [*(getattr(edit, "clip_tasks", None) or {}), *(getattr(edit, "framing_tasks", None) or {})]
+            ids = {k for k in tasks if edit.busy(k)}
             ids |= set(list(getattr(mon, "clip_tasks", None) or {}))
             dirs = set()
             for k in ids:

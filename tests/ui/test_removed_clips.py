@@ -60,7 +60,8 @@ def test_the_page_of_a_removed_clip_says_what_is_known_and_keeps_only_its_histor
     expect(stage).not_to_contain_text(never)
     if how == "deleted":
         expect(stage).to_contain_text("posted more than 7 days ago")
-    expect(page.locator("#clip-editor video")).to_be_hidden()
+    expect(page.locator("#clip-editor .stage video")).to_be_hidden()
+    expect(page.locator("#clip-framing")).to_be_hidden()               # no private preview or download either
     for name in ("Render again", "Post anyway", "Approve", "Reject"):
         expect(page.get_by_role("button", name=name, exact=True)).to_be_hidden()
     expect(page.get_by_text("Also post to:")).to_have_count(0)
