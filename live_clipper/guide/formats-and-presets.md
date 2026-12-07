@@ -86,7 +86,7 @@ The preset's Captions settings control the rendered text. A format or rule can c
 | Facecam | Whether the app looks for a webcam inset, and how much of the height it gets in a split layout (32%). |
 | Captions | Font, bold, size, outline, shadow, margins, position, and the three colours. |
 | Title | How long the title shows (2.8 seconds) and how many characters per line (20). |
-| Languages | Render the original language only, or English and Spanish both. |
+| Languages | Render the original language only, or English and Spanish both. With the original language only, captions in the other language are not made at all, so no translation model is needed. |
 
 ## What each field means
 

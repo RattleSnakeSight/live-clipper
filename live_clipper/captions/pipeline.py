@@ -24,9 +24,10 @@ def regenerate_from_srt(srt_path, out_dir, lang, style=None, play_res=(720, 1280
 
 
 def caption_clip(wav_path, out_dir, transcriber, translator, play_res=(720, 1280), style=None,
-                 glossary_terms=(), on_ready=None, before_translate=None) -> dict:
+                 glossary_terms=(), on_ready=None, before_translate=None, translate=None) -> dict:
     """before_translate(transcript): optional hook run after the source-language captions are ready and BEFORE
-    the (optional) translation, e.g. to evaluate the original language first."""
+    the (optional) translation, e.g. to evaluate the original language first. translate(transcript) -> bool:
+    whether the other language is wanted at all (None: always); without it no translation model is loaded."""
     t0 = time.perf_counter()
     out_dir = Path(out_dir)
     if glossary_terms:
@@ -56,6 +57,9 @@ def caption_clip(wav_path, out_dir, transcriber, translator, play_res=(720, 1280
         before_translate(transcript)
         timings["original_check_s"] = time.perf_counter() - t_chk
 
+    if translate is not None and not translate(transcript):
+        timings["total_s"] = time.perf_counter() - t0
+        return {"source_lang": src, "transcript": transcript, "cues": cues, "files": files, "timings": timings}
     t1 = time.perf_counter()
     translated = translator.translate_segments(transcript["segments"], src, tgt)
     timings["translate_s"] = time.perf_counter() - t1

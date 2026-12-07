@@ -74,6 +74,7 @@ def test_single_channel_spike_to_published_clip(app, streams):
     assert abs(c["window_start"] - (trig["action_time"] - 18.0)) < 0.05 and not c["truncated"]
     assert abs(c["window_end"] - (trig["action_time"] + 12.0)) < 0.05
     assert c["preset_id"] == "default" and c["status"] == "ready"
+    assert c["captions"]["es"]["status"] == "not_made" and not c.get("error")  # original language only: no translation
     d = service(ctx, "edit").engine.clip_dir(c["id"])
     prev, final = probe(d / c["files"]["preview"]), probe(d / c["files"]["final"]["en"])
     assert (prev["width"], prev["height"]) == (720, 1280) and (final["width"], final["height"]) == (1080, 1920)

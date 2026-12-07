@@ -295,8 +295,10 @@ async def post_cut(engine, clip_id: int) -> None:
     def work():
         from .captions.pipeline import caption_clip
         tr, tl = get_captioner(engine)
+        # the other language only when the preset makes both finals and there is speech to translate
         return caption_clip(wav_path, d, _Keep(tr), tl, play_res=play_res, glossary_terms=glossary,
-                            on_ready=on_ready, before_translate=check_original, style=style)
+                            on_ready=on_ready, before_translate=check_original, style=style,
+                            translate=lambda t: render_both and t.get("speech_status") == "speech")
 
     fut = asyncio.wrap_future(engine.asr_pool.submit(work))
     ready: set[str] = set()
@@ -367,6 +369,10 @@ async def post_cut(engine, clip_id: int) -> None:
     patch = {"asr": asr}
     if asr.get("speech_status") == "no_speech":
         patch.update({l: {"status": "no_speech", "note": asr.get("speech_note", "")} for l in LANGS})
+    else:                                           # not made on purpose: neither pending nor failed
+        patch.update({l: {"status": "not_made", "final_status": "not_made",
+                          "note": "only the spoken language is made (preset: original language)"}
+                      for l in LANGS if l not in res["files"]})
     store.merge_json("clips", clip_id, "captions", patch)
     (d / "transcript.json").write_text(json.dumps(res["transcript"], ensure_ascii=False))
     store.merge_json("clips", clip_id, "timings", {"caption_detail": {k: round(v, 3) for k, v in res["timings"].items()
