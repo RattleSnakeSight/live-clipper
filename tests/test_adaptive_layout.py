@@ -165,3 +165,62 @@ def test_with_faces_near_the_top_and_low_the_phrase_goes_to_the_bottom_not_on_a_
         top = (face["y"] * H - y) / ch * A.OUT_H
         bottom = ((face["y"] + face["h"]) * H - y) / ch * A.OUT_H
         assert not (top - 80 <= cy <= bottom + 80), (face, cy, top, bottom)
+
+
+# ---------------------------------------------------------------- transitions, extra people, overlays
+def test_fades_only_between_long_segments_and_never_across_a_scene_change():
+    segs = [
+        {"start": 0, "end": 5},
+        {"start": 5, "end": 22.75},
+        {"start": 22.75, "end": 23.5},
+        {"start": 23.5, "end": 30},
+    ]
+    assert A.transitions(segs, []) == ["fade", "cut", "cut"]  # no two fades 0.75 s apart around a short part
+    assert A.transitions(segs[:2], [5.1]) == ["cut"]  # the source itself cuts there: a clean cut
+
+
+def test_a_third_person_partly_in_the_frame_is_moved_out_or_flagged():
+    third = {
+        "x": 0.30,
+        "y": 0.10,
+        "w": 0.08,
+        "h": 0.15,
+    }  # beside the streamer, would be cut at the frame edge
+    seg = A.plan(clip(6, lambda t: [HOST, third]), FPS, W, H)[0]
+    seg = {**seg, "kind": "follow", "people": seg["people"][:1], "others": [third]}
+    x, y, cw, ch = A.crop(seg, W, H)
+    ol, orr = third["x"] * W, (third["x"] + third["w"]) * W
+    assert orr <= x or ol >= x + cw or (ol >= x and orr <= x + cw)  # fully out or fully in, never cut
+    host_l, host_r = HOST["x"] * W, (HOST["x"] + HOST["w"]) * W
+    assert x <= host_l and x + cw >= host_r  # the person shown stays in
+    squeezed = {
+        **seg,
+        "others": [{"x": 0.30, "y": 0.1, "w": 0.32, "h": 0.15}],
+    }  # overlaps the host, too wide to take in
+    assert "another person is partly in the frame" in A._crop(squeezed, W, H)[1]
+    # the host leans toward a wide extra person at some point: moving them out would cut the host, and they
+    # do not fit in beside the host
+    leaning = {
+        **seg,
+        "people": [{**seg["people"][0], "left": 0.36}],
+        "others": [{**third, "x": 0.22, "w": 0.16}],
+    }
+    assert "another person is partly in the frame" in A._crop(leaning, W, H)[1]
+
+
+def test_a_stream_overlay_along_the_bottom_is_kept_out_when_the_face_allows():
+    import numpy as np
+
+    rng = np.random.default_rng(1)
+    F = rng.integers(0, 255, (8, 90, 160, 3)).astype(np.uint8)  # a moving picture
+    F[:, 78:, 56:104] = rng.integers(0, 255, (12, 48, 3)).astype(np.uint8)  # the same centred scoreboard
+    top = A.overlay_top(F)
+    assert top is not None and 0.8 <= top <= 0.88
+    assert A.overlay_top(rng.integers(0, 255, (8, 90, 160, 3)).astype(np.uint8)) is None
+    seg = A.plan(clip(6, lambda t: [{**HOST, "y": 0.35}]), FPS, W, H, overlay_top=top)[0]
+    x, y, cw, ch = A.crop(seg, W, H)
+    assert y + ch <= top * H + 1 and y <= HOST["y"] * H  # overlay out, head still in
+    close = {**HOST, "y": 0.12, "h": 0.32}  # a streamer close to the camera: the crop is already full height
+    seg = A.plan(clip(6, lambda t: [close]), FPS, W, H, overlay_top=top)[0]
+    x, y, cw, ch = A.crop(seg, W, H)
+    assert y + ch <= top * H + 1 and y <= close["y"] * H and not seg["flags"]

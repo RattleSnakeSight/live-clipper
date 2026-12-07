@@ -60,7 +60,9 @@ def _apart(a: dict, b: dict, src_w: int, src_h: int) -> bool:
     return span * src_w > src_h * 9 / 16 * 0.95
 
 
-def plan(faces: list[list[dict]], fps: float, src_w: int, src_h: int) -> list[dict]:
+def plan(
+    faces: list[list[dict]], fps: float, src_w: int, src_h: int, overlay_top: float | None = None
+) -> list[dict]:
     """Segments [{start, end, kind, people: [box...], cam, flags, why}] covering the clip, in seconds."""
     n = len(faces)
     if not n:
@@ -115,6 +117,8 @@ def plan(faces: list[list[dict]], fps: float, src_w: int, src_h: int) -> list[di
                         **_median(boxes),
                         "top": min(x["y"] for x in boxes),
                         "bottom": max(x["y"] + x["h"] for x in boxes),
+                        "left": min(x["x"] for x in boxes),
+                        "right": max(x["x"] + x["w"] for x in boxes),
                         "host": by_id[tid] is host,
                     }
                 )
@@ -123,14 +127,27 @@ def plan(faces: list[list[dict]], fps: float, src_w: int, src_h: int) -> list[di
             fs = [by_id[tid][i] for tid in who if i in by_id[tid]]
             if fs:
                 extents.append((round(i / fps, 3), min(f["y"] for f in fs), max(f["y"] + f["h"] for f in fs)))
+        others = []  # people on camera in this part but not shown on purpose (a third person, a passer-by)
+        for t in T:
+            if id(t) not in who:
+                boxes = [t[i] for i in range(a, b + 1) if i in t]
+                if len(boxes) >= 0.2 * (
+                    b - a + 1
+                ):  # everywhere they were in this part, not where they mostly were
+                    lo, hi = min(x["x"] for x in boxes), max(x["x"] + x["w"] for x in boxes)
+                    others.append({**_median(boxes), "x": lo, "w": hi - lo})
         seg = {
             "start": round(a / fps, 3),
             "end": round((b + 1) / fps, 3),
             "people": people,
             "flags": [],
             "extents": extents,
+            "others": others,
+            "overlay_top": overlay_top,
         }
         seg.update(_layout(people, src_w, src_h))
+        if seg["kind"] in ("follow", "group"):
+            seg["flags"] += _crop_notes(seg, src_w, src_h)
         if not any(p["host"] for p in people) and people and host is not None:
             seg["flags"].append("the host is not on camera here: the other person is followed")
         out.append(seg)
@@ -169,17 +186,89 @@ def camera_window(p: dict, src_w: int, src_h: int) -> list[float]:
 
 def crop(seg: dict, src_w: int, src_h: int) -> tuple[int, int, int, int]:
     """(x, y, w, h) in source pixels of the 9:16 crop for follow/group: close on the people, faces about 38 %
-    down so there is room above the head, as far as the source allows."""
+    down so there is room above the head, as far as the source allows. Someone on camera who is not shown is
+    kept fully out of the frame, or taken fully in when that fits; a stream overlay along the bottom of the
+    source (seg["overlay_top"]) is kept out when the faces still fit with room above them."""
+    return _crop(seg, src_w, src_h)[0]
+
+
+def _crop(seg: dict, src_w: int, src_h: int) -> tuple[tuple[int, int, int, int], list[str]]:
+    notes = []
     ps = seg["people"]
     fh = max(p["h"] for p in ps) * src_h
     left, right = min(p["x"] for p in ps) * src_w, max(p["x"] + p["w"] for p in ps) * src_w
     ch = int(min(src_h, max(0.45 * src_h, fh * 4.2, (right - left) * 1.25 * 16 / 9))) // 2 * 2
     cw = int(ch * 9 / 16) // 2 * 2
-    cx = (left + right) / 2
+    x = int(min(max((left + right) / 2 - cw / 2, 0), src_w - cw))
+    # the people shown stay whole wherever they were in this part; an extra face partly inside is moved fully
+    # out, else taken fully in, else flagged
+    span_l = min(p.get("left", p["x"]) for p in ps) * src_w
+    span_r = max(p.get("right", p["x"] + p["w"]) for p in ps) * src_w
+    for o in seg.get("others", []):
+        ol, orr = o["x"] * src_w, (o["x"] + o["w"]) * src_w
+        if orr <= x or ol >= x + cw or (ol >= x and orr <= x + cw):
+            continue
+        options = [
+            nx
+            for nx in (int(orr) + 1, int(ol) - cw, int(min(ol, left)), int(max(orr, right)) - cw)
+            if 0 <= nx <= src_w - cw and nx <= span_l and nx + cw >= span_r
+        ]
+        clear = [nx for nx in options if orr <= nx or ol >= nx + cw or (ol >= nx and orr <= nx + cw)]
+        if clear:
+            x = min(clear, key=lambda nx: abs(nx - x))
+        else:
+            notes.append("another person is partly in the frame")
+    top = min(p["top"] for p in ps) * src_h
     cy = sum(p["y"] + p["h"] / 2 for p in ps) / len(ps) * src_h
-    x = int(min(max(cx - cw / 2, 0), src_w - cw))
     y = int(min(max(cy - 0.38 * ch, 0), src_h - ch))
-    return x, y, cw, ch
+    limit = seg.get("overlay_top")
+    if limit is not None and y + ch > limit * src_h:  # a stream overlay along the bottom of the source
+        ny = int(limit * src_h) - ch
+        if ny >= 0 and ny <= top - 0.08 * ch:
+            y = ny
+        else:
+            small = int(min(ch, limit * src_h - max(0.0, top - 0.12 * ch))) // 2 * 2
+            if small >= min(fh * 3.4, 0.85 * ch):  # a little closer, still with room above the head
+                ch, cw = small, int(small * 9 / 16) // 2 * 2
+                x = int(min(max((left + right) / 2 - cw / 2, 0), src_w - cw))
+                y = int(limit * src_h) - ch
+            else:
+                notes.append("a stream overlay along the bottom stays in the frame")
+    return (x, y, cw, ch), notes
+
+
+def _crop_notes(seg: dict, src_w: int, src_h: int) -> list[str]:
+    return _crop(seg, src_w, src_h)[1]
+
+
+def overlay_top(frames, still: float = 2.5, share: float = 0.6) -> float | None:
+    """Where a fixed overlay along the bottom of the source starts (share of the height), from frames
+    (n, h, w, 3): rows from the bottom up that never change across the middle of the picture, where the crops
+    sit (a scoreboard, a ticker). None when there is no such band."""
+    import numpy as np
+
+    g = np.asarray(frames, np.float32).mean(axis=3)
+    if len(g) < 4:
+        return None
+    w = g.shape[2]
+    rows = (g[:, :, int(w * 0.3) : int(w * 0.7)].std(axis=0) < still).mean(axis=1)
+    h = len(rows)
+    k = h
+    while k > int(h * 0.75) and rows[k - 1] >= share:
+        k -= 1
+    return None if k >= h - 2 else round(k / h, 3)
+
+
+def transitions(segs: list[dict], scene_changes: list[float], fade_min: float = 1.5) -> list[str]:
+    """For each change between segments: "fade" (0.3 s) only between two segments of at least fade_min
+    seconds each and away from a scene change in the source; otherwise a clean "cut", so there are never two
+    fades close together and a change of scene is not blurred into a double picture."""
+    out = []
+    for a, b in zip(segs, segs[1:], strict=False):
+        short = min(a["end"] - a["start"], b["end"] - b["start"]) < fade_min
+        scene = any(abs(t - b["start"]) <= 0.35 for t in scene_changes)
+        out.append("cut" if short or scene else "fade")
+    return out
 
 
 def panel(p: dict, src_w: int, src_h: int) -> tuple[int, int, int, int]:
