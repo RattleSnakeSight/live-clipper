@@ -43,7 +43,8 @@ def test_registered_in_registry():
 
 def test_formats_crud_export_import_reset(client):
     r = client.get("/api/formats").json()
-    assert r["active"] == "gta-vi" and [f["id"] for f in r["formats"]] == ["gta-vi"]
+    assert r["active"] == "gta-vi"
+    assert sorted(f["id"] for f in r["formats"]) == ["fortnite", "gta-vi", "marvel-rivals"]
     assert client.get("/api/status").json()["services"]["select"]["active_format"] == "gta-vi"
     exp = client.get("/api/formats/gta-vi/export")
     assert exp.status_code == 200 and "attachment" in exp.headers["content-disposition"]

@@ -50,13 +50,13 @@ def verdict(clip, fmt=None, visual=GAMEPLAY, transcript=None):
 
 # ---------------------------------------------------------------- storage
 def test_builtin_is_seeded_once_and_customer_edits_survive_reseeding(db):
-    assert [f["id"] for f in formats.list_formats(db)] == ["gta-vi"]
+    assert [f["id"] for f in formats.list_formats(db)] == ["fortnite", "gta-vi", "marvel-rivals"]
     doc = formats.get_format(db, "gta-vi")
     assert doc == json.loads(json.dumps(formats.builtin_doc("gta-vi")))
     formats.update_format(db, "gta-vi", {"scoring": {"min_score": 2.0}})
     assert formats.seed(db) == []                                       # never overwrites customer edits
     assert formats.get_format(db, "gta-vi")["scoring"]["min_score"] == 2.0
-    row = formats.list_formats(db)[0]
+    row = next(f for f in formats.list_formats(db) if f["id"] == "gta-vi")
     assert row["builtin"] and row["modified"] and row["active"]
     formats.reset_format(db, "gta-vi")                                  # explicit reset restores the defaults
     assert formats.get_format(db, "gta-vi")["scoring"]["min_score"] == 3.0

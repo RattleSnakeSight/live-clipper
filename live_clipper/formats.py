@@ -259,6 +259,10 @@ class LanguagePolicy(_M):
     names: dict[str, str] = Field(description="Display name for each language code, for example en: English.")
     min_window_prob: float = Field(
         ge=0, le=1, description="How sure speech detection must be (0 to 1) before its language is trusted.")
+    speech_prompt: dict[str, str] | None = Field(
+        None, description=(
+            "Words that help speech recognition per language code (the game's name and terms). Empty "
+            "keeps the original GTA VI words."))
 
     @model_validator(mode="after")
     def _auto(self):
@@ -739,7 +743,12 @@ def get_format(db, fid: str) -> dict:
     r = _row(db, fid)
     if r is None:
         raise NotFound(f"no selection format '{fid}'")
-    return json.loads(r["data_json"])
+    doc = json.loads(r["data_json"])
+    lang = doc.get("language")
+    if isinstance(lang, dict) and not lang.get("speech_prompt"):  # saved before formats had their own words
+        from .captions.asr import GTA_PROMPT
+        doc["language"] = {**lang, "speech_prompt": dict(GTA_PROMPT)}  # the words such a format uses
+    return doc
 
 
 def get_format_model(db, fid: str) -> SelectionFormat:

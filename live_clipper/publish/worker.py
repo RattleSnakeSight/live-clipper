@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import random
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -35,6 +36,14 @@ TEST = "test"
 SUCCESS = ("published", "private", "draft")
 PROVIDER_BUSY = ("uploading", "processing", "uncertain", "needs_confirmation")
 TERMINAL = ("published", "private", "draft", "failed", "cancelled")
+UNQUALIFIED = ("held: this clip is not qualified for posting in this language right now (it changed or is "
+               "being edited); check it and press Post to send it")
+EDITED = "held: the clip was edited after it was queued; check the new video and press Post to send it"
+UNVERIFIED = ("held: this was queued by an earlier version, which did not record which video was approved; "
+              "check the video and press Post to send it")
+EDITING = ("held: the clip is being edited, or its last edit did not finish; check the video once the edit is "
+           "done and press Post to send it")
+REREAD = "the clip file changed just now; it is read again before the upload"
 MANUAL_HOLD = "waiting for the user to press Post for this delivery"
 REJECTED = "the operator rejected this clip"
 HISTORY_MAX = 40
@@ -270,12 +279,44 @@ class Publisher:
         return bool(self.store.q1("SELECT 1 FROM monitor_clips WHERE id=? "
                                   "AND json_extract(trigger,'$.review.gameplay.state')='rejected'", clip_id))
 
+    def _clip_unqualified(self, clip_id, lang) -> bool:
+        """The clip's selection decision for this language exists and is not "qualified" (changed, being edited
+        or held). No decision recorded (publishing on its own, older clips) holds nothing."""
+        if not (isinstance(lang, str) and re.fullmatch(r"[a-z]{2,8}", lang)):
+            return False
+        if not self.store.q1("SELECT 1 FROM sqlite_master WHERE type='table' AND name='monitor_clips'"):
+            return False
+        row = self.store.q1("SELECT json_extract(trigger, '$.selection.' || ? || '.decision') AS dec "
+                            "FROM monitor_clips WHERE id=?", lang or "", clip_id)
+        dec = (row or {}).get("dec")
+        return dec is not None and dec != "qualified"
+
+    def _clip_editing(self, clip_id) -> bool:
+        """An edit is running, or the last one failed while swapping files: no approval sends this clip."""
+        if not self.store.q1("SELECT 1 FROM sqlite_master WHERE type='table' AND name='monitor_clips'"):
+            return False
+        row = self.store.q1("SELECT json_extract(files, '$.editing') AS e, json_extract(files, '$.edit_incomplete') "
+                            "AS i FROM monitor_clips WHERE id=?", clip_id) or {}
+        return bool(row.get("e") or row.get("i"))
+
     def _posting_hold(self, d: dict) -> tuple[str, str] | None:
         if self._clip_rejected(d["clip_id"]):
             return "cancelled", REJECTED
+        if self._clip_editing(d["clip_id"]):           # before the approval checks: a Post click does not bypass it
+            return "held", EDITING
         if not d["post_approved"] and (d["mode"] == "manual" or self.mode == "manual"):
             return "held", MANUAL_HOLD
+        if not d["post_approved"] and self._clip_unqualified(d["clip_id"], d.get("language")):
+            return "held", UNQUALIFIED
         return None
+
+    def _changed(self, d: dict, clip: dict | None) -> bool:
+        """The clip file is no longer the one this delivery was queued or approved for: an approval never carries
+        over to changed bytes. Never reads the file (the state must have been read before); unknown = changed."""
+        if not d.get("approved_fp"):
+            return False
+        size, digest = self._media(clip, read=False)
+        return not digest or f"v1:{size}:{digest[:16]}" != d["approved_fp"]
 
     def block_reason(self, dest: dict) -> str | None:
         """Why no provider effect may happen for this destination (None = allowed)."""
@@ -346,9 +387,12 @@ class Publisher:
                 return "destination deleted"
             if why := self.block_reason(row):
                 return why
-            current = self.store.q1("SELECT clip_id, mode, post_approved FROM publish_deliveries WHERE id=?", did)
+            current = self.store.q1("SELECT clip_id, mode, post_approved, language, approved_fp "
+                                    "FROM publish_deliveries WHERE id=?", did)
             if current is None:
                 return "delivery deleted"
+            if self._changed(current, clip):
+                return EDITED
             hold = self._posting_hold(current)
             return hold[1] if hold else None
         return PublishJob(did, d["idempotency_key"], self.video_path(clip) or Path("/nonexistent"), title, desc,
@@ -380,6 +424,7 @@ class Publisher:
 
     def _insert(self, clip: dict, dest: dict, language: str, mode: str, version: int,
                 *, explicit_post: bool = False) -> int:
+        fp = self.media_fp(clip)                      # read before the write lock
         with self.store._lock, self.store.tx():
             if self._clip_rejected(clip["clip_id"]):
                 raise PublishConflict(REJECTED)
@@ -387,7 +432,7 @@ class Publisher:
                                  "language=? AND version=?", clip["clip_id"], dest["id"], language, version)
             if same:
                 if explicit_post and same["status"] == "held":
-                    self.post(same["id"])
+                    self.post(same["id"], fp)
                 return same["id"]
             if not self.video_path(clip):
                 raise PublishConflict("the clip file does not exist (any more)")
@@ -399,8 +444,10 @@ class Publisher:
             note = "held for manual post" if status == "held" else f"enqueued ({mode})"
             hist = json.dumps([{"t": round(now, 3), "from": "", "to": status, "detail": note}])
             self.store.x("INSERT INTO publish_deliveries(clip_id,destination_id,language,idempotency_key,status,mode,"
-                         "history,created_at,updated_at,version,post_approved) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
-                         clip["clip_id"], dest["id"], language, key, status, mode, hist, now, now, version, int(explicit_post))
+                         "history,created_at,updated_at,version,post_approved,approved_fp) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+                         "ON CONFLICT DO NOTHING",
+                         clip["clip_id"], dest["id"], language, key, status, mode, hist, now, now, version, int(explicit_post),
+                         fp)
             row = self.store.q1("SELECT * FROM publish_deliveries WHERE clip_id=? AND destination_id=? AND language=? "
                                 "AND version=?", clip["clip_id"], dest["id"], language, version)
         self._emit(row)
@@ -419,8 +466,11 @@ class Publisher:
             raise ValueError("the provider is being contacted for this delivery right now; wait for the result")
         return d
 
-    def post(self, did: int) -> None:
-        """The user's Post click on a held delivery (manual mode)."""
+    def post(self, did: int, fp: str | None = None) -> None:
+        """The user's Post click on a held delivery (manual mode): approves the clip file as it is now."""
+        if fp is None:                                # read before the write lock
+            row = self.store.q1("SELECT clip_id, language FROM publish_deliveries WHERE id=?", did)
+            fp = self.media_fp(row and self.store.clip(row["clip_id"], row["language"]))
         with self.store._lock, self.store.atomic():
             d = self._guard(did)
             if d["status"] != "held":
@@ -429,7 +479,7 @@ class Publisher:
                 raise ValueError(REJECTED)
             dest = self.store.q1("SELECT * FROM publish_destinations WHERE id=?", d["destination_id"])
             self._set(did, "paused" if dest and dest["status"] == "needs_reconnect" else "queued",
-                      "released by the user (manual post)", mode="manual", post_approved=1,
+                      "released by the user (manual post)", mode="manual", post_approved=1, approved_fp=fp,
                       reconcile=int(bool(d["reconcile"] or d["provider_ref"] not in ("", "{}"))), next_attempt_at=0)
         self.wake()
 
@@ -777,6 +827,16 @@ class Publisher:
                 self._set(did, *hold, next_attempt_at=0)
                 return None
             clip = self.store.clip(d["clip_id"], d["language"])
+            if not d["reconcile"]:                    # a reconciliation is never discarded
+                if not d["approved_fp"]:              # queued before approvals named a file
+                    self._set(did, "held", UNVERIFIED, mode="manual", post_approved=0, next_attempt_at=0)
+                    return None
+                if not self._media(clip, read=False)[1]:  # this state of the file was not read yet
+                    self._set(did, "queued", REREAD, next_attempt_at=self.clock() + 2)
+                    return None
+                if self._changed(d, clip):
+                    self._set(did, "held", EDITED, mode="manual", post_approved=0, next_attempt_at=0)
+                    return None
             if self.social_blocked(dest):
                 self._block(did, "queued")
                 return None
@@ -827,13 +887,16 @@ class Publisher:
             # The adapter guarantees this attempt cannot become public without another write.
             if res.provider_ref and not job.ref.get("id"):
                 job.save(id=res.provider_ref)
-            state = "held" if res.detail.startswith(MANUAL_HOLD) else "cancelled"
+            review = (EDITED, UNQUALIFIED, UNVERIFIED, EDITING)   # nothing went out: it waits for a person
+            state = "held" if res.detail.startswith((MANUAL_HOLD, *review)) else "cancelled"
             if state == "held":
                 # Cancel and Reject are safe now. Post will reconcile any retained reference before sending.
+                again = {"post_approved": 0} if res.detail.startswith(review) else {}
                 with self.store._lock, self.store.atomic():
                     if self._clip_rejected(d["clip_id"]):
                         return self._set(did, "cancelled", REJECTED, reconcile=0, next_attempt_at=0)
-                    return self._set(did, state, res.detail[:300], mode="manual", reconcile=0, next_attempt_at=0)
+                    return self._set(did, state, res.detail[:300], mode="manual", reconcile=0, next_attempt_at=0,
+                                     **again)
             settled = {"reconcile": 0} if res.detail.startswith(REJECTED) else {}
             return self._set(did, state, res.detail[:300], next_attempt_at=0, last_error="", **settled)
         if res.provider_ref and not job.ref.get("id"):

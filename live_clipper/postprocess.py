@@ -125,8 +125,8 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
             # the preset's title duration; 0 turns the headline off for every layout. A filled layout shows it
             # for framing.HEADLINE_S (the approved 5 s) whenever it is on.
             secs = title_secs if title_secs is not None else getattr(s, "title_secs", 2.8)
-            if fill and secs > 0:
-                secs = framing.HEADLINE_S
+            if fill and secs > 0 and title_secs is None:
+                secs = framing.headline_s(s)
             graph = layout_filter(lay, height, ass=sub, title_file=write_hook(fill) if secs > 0 else None,
                                   font=TITLE_FONT, private=private, title_secs=secs,
                                   fps=render.fps_cap(s.output_fps, (info or {}).get("fps")))
@@ -256,6 +256,7 @@ async def post_cut(engine, clip_id: int) -> None:
                          {lang: {"status": "ready", **{k: _rel(d, v) for k, v in paths.items()}}})
         loop.call_soon_threadsafe(ready_q.put_nowait, lang)
 
+    prompts = speech_prompts(engine, store.clip(clip_id))
     early = engine.early_asr.pop(clip_id, None)
     if early and "future" not in early:
         early = None                               # early pass never got submitted; transcribe the whole clip
@@ -263,7 +264,7 @@ async def post_cut(engine, clip_id: int) -> None:
     class _Keep:                       # keeps the transcript so titles can be made before translation ends
         def __init__(self, tr): self.tr = tr
         def transcribe(self, wav):
-            t = split_transcribe(self.tr, wav, early, d) if early else self.tr.transcribe(wav)
+            t = split_transcribe(self.tr, wav, early, d, prompts) if early else _tx(self.tr, wav, prompts=prompts)
             if t.get("speech_status") == "no_speech":
                 # Whisper can hallucinate text over music/game audio: keep it for audit, caption nothing
                 t = {**t, "discarded_segments": t["segments"], "segments": []}
@@ -437,16 +438,37 @@ async def early_transcribe(engine, clip_id: int, d: Path, prog: dict) -> None:
     if engine.early_asr.get(clip_id, {}).get("pending") is not True:
         wav.unlink(missing_ok=True)                # cut finished first / clip gone: skip, don't waste ASR time
         return
-    fut = engine.asr_pool.submit(tr.transcribe, str(wav))
+    fut = engine.asr_pool.submit(_tx, tr, str(wav), None, speech_prompts(engine, engine.store.clip(clip_id)))
     engine.early_asr[clip_id] = {"split": split, "future": fut, "wav": wav, "t0": time.time()}
 
 
-def split_transcribe(tr, wav_full, early: dict, d: Path) -> dict:
+def speech_prompts(engine, clip: dict | None) -> dict | None:
+    """The clip's selection-format words for speech recognition, or None (the original GTA VI words)."""
+    sel = getattr(engine, "selection", None)
+    try:
+        fmt = sel.fmt(clip) if sel is not None and clip else None
+    except Exception:  # noqa: BLE001 - captions never fail on a format lookup
+        return None
+    return getattr(getattr(fmt, "language", None), "speech_prompt", None) or None
+
+
+def _tx(tr, wav, language: str | None = None, prompts: dict | None = None) -> dict:
+    """tr.transcribe with the format's words when there are any (fakes and older transcribers take none)."""
+    import inspect
+    kw = {"language": language} if language else {}
+    try:
+        takes = "prompts" in inspect.signature(tr.transcribe).parameters
+    except (TypeError, ValueError):
+        takes = False
+    return tr.transcribe(wav, **kw, prompts=prompts) if prompts is not None and takes else tr.transcribe(wav, **kw)
+
+
+def split_transcribe(tr, wav_full, early: dict, d: Path, prompts: dict | None = None) -> dict:
     """Pass B (tail only) merged with pass A at a pause between words near the split point."""
     import subprocess
     fut = early["future"]
     if not fut.done() or fut.exception() is not None:
-        return tr.transcribe(wav_full)
+        return _tx(tr, wav_full, prompts=prompts)
     a = fut.result()
     split = early["split"]
     words_a = [w for s in a["segments"] for w in s.get("words", [])]
@@ -459,7 +481,7 @@ def split_transcribe(tr, wav_full, early: dict, d: Path) -> dict:
     tail = d / "audio_tail.wav"
     subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{b_start:.3f}", "-i", str(wav_full),
                     "-c:a", "pcm_s16le", str(tail)], check=True)
-    b = tr.transcribe(str(tail), language=a["language"])
+    b = _tx(tr, str(tail), language=a["language"], prompts=prompts)
     segs = []
     for s in a["segments"]:
         ws = [w for w in s.get("words", []) if w["start"] < cut]
@@ -682,6 +704,14 @@ async def apply_edit(engine, clip_id: int, *, layout: dict | None = None, trim: 
             raise EditError(f"clip is {clip['status']}")
         shutil.rmtree(stage, ignore_errors=True)
         (stage / "captions").mkdir(parents=True)
+        # No sender may use the old qualification while this edit runs or after it changes the files: every
+        # language is held until the selection gate checks the new video (on_language_ready below). A failed
+        # edit leaves the files as they were and restores the decisions.
+        before_sel = (clip.get("trigger") or {}).get("selection") or {}
+        if before_sel:
+            store.merge_json("clips", clip_id, "trigger", {"selection": {
+                lg: {**v, "decision": "held", "reasons": ["the clip is being edited; it is checked again after"]}
+                for lg, v in before_sel.items() if isinstance(v, dict)}})
         new = json.loads(json.dumps(clip))           # in-memory candidate row
         new["_staged"] = True                        # renders stage an auto decision with the rest of the edit
         caps = new["captions"]
@@ -703,6 +733,7 @@ async def apply_edit(engine, clip_id: int, *, layout: dict | None = None, trim: 
                 f.update(trim_in=f["trim_in"] + a, duration=b - a)
                 new["window_start"] = clip["window_start"] + a
                 new["window_end"] = new["window_start"] + (b - a)
+                langs |= set(f.get("final") or {})   # every finished video follows the new cut, captions or not
                 for lang in LANGS:
                     c = caps.get(lang) or {}
                     if c.get("srt") and (lang not in (srt or {})):
@@ -737,13 +768,16 @@ async def apply_edit(engine, clip_id: int, *, layout: dict | None = None, trim: 
                 outs[f"final_{lang}.mp4"] = stage / f"final_{lang}.mp4"
         except BaseException:
             shutil.rmtree(stage, ignore_errors=True)
+            if before_sel:                            # nothing changed: the earlier decisions stand again
+                store.merge_json("clips", clip_id, "trigger", {"selection": before_sel})
             raise
         # ---- commit: journal first (so a crash can be rolled forward), then swap files, then update the row
         files = new["files"]
         fv = files.setdefault("final_version", {})
         for lang in langs:
-            caps[lang] = {**caps[lang], "srt": f"captions/{lang}.srt", "vtt": f"captions/{lang}.vtt",
-                          "ass": f"captions/{lang}.ass", "final_status": "ready"}
+            refs = ({"srt": f"captions/{lang}.srt", "vtt": f"captions/{lang}.vtt", "ass": f"captions/{lang}.ass"}
+                    if (stage / "captions" / f"{lang}.srt").exists() else {})  # never name files not written
+            caps[lang] = {**caps.get(lang, {}), **refs, "final_status": "ready"}
             if f"final_{lang}.mp4" in outs:
                 files.setdefault("final", {})[lang] = f"final_{lang}.mp4"
                 fv[lang] = int(fv.get(lang, 0)) + 1

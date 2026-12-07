@@ -1,0 +1,386 @@
+{
+  "id": "marvel-rivals",
+  "name": "Marvel Rivals",
+  "version": 1,
+  "description": "Optional selection format: Marvel Rivals gameplay, opinions and chat reactions.",
+  "labels": {
+    "game": "Marvel Rivals",
+    "game_short": "Marvel Rivals",
+    "game_title": "Marvel Rivals"
+  },
+  "match": {
+    "platforms": [],
+    "title_regex": "(?i)\\bmarvel\\s*rivals\\b",
+    "category_regex": "(?i)\\bmarvel\\s*rivals\\b",
+    "category_evidence": true,
+    "gate_on_title": true
+  },
+  "topic_states": {
+    "title": "live_marvel_rivals",
+    "category": "live_marvel_rivals_category",
+    "archive": "archive_marvel_rivals_category",
+    "off_topic": "live_off_topic",
+    "unverified": "unverified"
+  },
+  "evidence_keys": {
+    "vod_metadata": "marvel_rivals_metadata",
+    "mentions": "marvel_rivals_mentions"
+  },
+  "detector": {
+    "sensitivity": "medium",
+    "presets": {
+      "low": [
+        3.0,
+        8,
+        10.0
+      ],
+      "medium": [
+        2.2,
+        5,
+        6.0
+      ],
+      "high": [
+        1.6,
+        3,
+        4.0
+      ]
+    },
+    "per_user_cap": 2,
+    "window": 10.0,
+    "reaction_delay": 4.0,
+    "baseline_seconds": 300.0,
+    "baseline_floor": 3.0,
+    "merge_gap": 8.0,
+    "distinct_gap": 15.0,
+    "warmup": 20.0,
+    "max_burst": 90.0,
+    "ratio": null,
+    "min_unique": null,
+    "min_abs": null
+  },
+  "window": {
+    "pre": 18.0,
+    "post": 12.0
+  },
+  "keywords": {
+    "strong": "\\b(marvel\\s*rivals)\\b",
+    "game_terms": "\\b(ult|ults|ultimate|ulti|tank|healer|heal|heals|support|payload|cart|point|objective|push|dive|team|wipe|hero|heroes|team[- ]?up|vanguard|duelist|strategist|ranked|quick\\s*play|definitiva|curar|objetivo|carga)\\b",
+    "greet_speech": "\\b(what'?s up|wassup|hello|hi chat|hey chat|good (?:morning|evening|afternoon|night)|welcome|i'?m back|we'?re back|sorry (?:i'?m|for being) late|starting soon|let me (?:set|get)|food|eat|eating|slept|sleep|hours today|bathroom|can you hear|mic|hola|buenas|bienvenid\\w*|que tal|ya estoy|comida|dormi\\w*)\\b",
+    "greet_chat": "^(hi+|hey+|hello+|yo+|sup|hola+|buenas|wb|gm|o7|first|late|back|morning|holi+|welcome)\\b|\\b(late as always|king is back|is back|starts stream|starting soon|good morning|buenos dias|hola chat|hi chat|hello chat|welcome back)\\b",
+    "react_chat": "\\b(lol+|lmao+|lmfao|kekw|omegalul|lul|no way|wtf|pog\\w*|w+|clip\\s*it|jaja\\w*|xd+|insane|holy|no+o+|dead|bro+|que locura|no manches|omg|clutch|gg|team wipe|ult)\\b"
+  },
+  "editorial": {
+    "opening_s": 600.0,
+    "min_setup_s": 5.0,
+    "min_payoff_s": 3.0,
+    "gameplay_ratio": 0.5,
+    "camera_view_face_h": 0.3,
+    "opinion_words": 14,
+    "opinion_span_s": 12.0,
+    "statement_max_greeting": 0.3,
+    "surge_min_messages": 4,
+    "surge_greeting_share": 0.4,
+    "surge_max_reaction_share": 0.25,
+    "reaction_share": 0.25,
+    "speech_greeting_share": 0.2,
+    "face_dominant_ratio": 0.5,
+    "static_ratio": 0.6,
+    "min_pairs": 2,
+    "visual": {
+      "cols": 8,
+      "rows": 6,
+      "flat_std": 4.0,
+      "ncc": 0.6,
+      "active_frac": 0.35,
+      "static_frac": 0.1,
+      "min_usable": 0.5
+    }
+  },
+  "scoring": {
+    "fresh_half_life_h": 12.0,
+    "neutral_reaction": 1.0,
+    "min_score": 3.0
+  },
+  "language": {
+    "prefs": [
+      "auto",
+      "en",
+      "es"
+    ],
+    "names": {
+      "en": "English",
+      "es": "Spanish"
+    },
+    "min_window_prob": 0.5,
+    "speech_prompt": {
+      "en": "Marvel Rivals, ultimate, team-up, vanguard, duelist, strategist, payload, team wipe.",
+      "es": "Marvel Rivals, definitiva, habilidad de equipo, vanguardia, duelista, estratega, carga."
+    }
+  },
+  "titles": {
+    "max_len": 70,
+    "separator": " — ",
+    "phrase_max": 48,
+    "languages": [
+      "en",
+      "es"
+    ],
+    "actions": [
+      {
+        "key": "teamwipe",
+        "priority": 9,
+        "regex": "\\bteam\\s*wipe\\b|\\bwiped\\b|\\bace\\b|\\bpenta\\b|\\bquad\\b"
+      },
+      {
+        "key": "ultimate",
+        "priority": 8,
+        "regex": "\\bult(?:imate)?s?\\b|\\bulti\\b|definitiva"
+      },
+      {
+        "key": "clutch",
+        "priority": 8,
+        "regex": "\\bclutch(?:ed|es|ing)?\\b|\\b1v[2-5]\\b|\\bone v (?:two|three|four|five)\\b"
+      },
+      {
+        "key": "win",
+        "priority": 7,
+        "regex": "\\bwe won\\b|\\bvictory\\b|\\bganamos\\b|\\bvictoria\\b"
+      },
+      {
+        "key": "elim",
+        "priority": 7,
+        "regex": "\\bkill(?:ed|s)?\\b|\\belim(?:s|inated)?\\b|\\bknock(?:ed)?\\b|elimin|\\bmat[eé]\\b"
+      },
+      {
+        "key": "save",
+        "priority": 6,
+        "regex": "\\bheal(?:ed|ing|s)?\\b|\\bsaved?\\b|\\bcur(?:ar|[eé])\\b|\\bsalv"
+      },
+      {
+        "key": "objective",
+        "priority": 6,
+        "regex": "\\bpayload\\b|\\bobjective\\b|\\bcapture(?:d)?\\b|\\bcart\\b|objetivo|\\bcarga\\b"
+      }
+    ],
+    "context_actions": [],
+    "context_rules": [],
+    "stars_regex": "(?!x)x",
+    "stars_fallback_regex": "(?!x)x",
+    "numbers": {
+      "one": 1,
+      "two": 2,
+      "three": 3,
+      "four": 4,
+      "five": 5,
+      "uno": 1,
+      "dos": 2,
+      "tres": 3,
+      "cuatro": 4,
+      "cinco": 5
+    },
+    "vehicles": {},
+    "places": [],
+    "place_exclusions": [],
+    "templates": {
+      "en": {
+        "teamwipe": [
+          "Full team wipe",
+          "Wiping the whole enemy team",
+          "Team wipe out of nowhere",
+          "Full team wipe"
+        ],
+        "ultimate": [
+          "Game-changing ultimate",
+          "Ultimate at the perfect moment",
+          "Ultimate turns the fight",
+          "Game-changing ultimate"
+        ],
+        "clutch": [
+          "Clutch against the whole team",
+          "Impossible clutch",
+          "Clutch under pressure",
+          "Clutch against the whole team"
+        ],
+        "win": [
+          "Winning the fight at the last second",
+          "Victory secured",
+          "The comeback win",
+          "Winning the fight at the last second"
+        ],
+        "elim": [
+          "Clean eliminations",
+          "Picks back to back",
+          "Shutting down the enemy",
+          "Clean eliminations"
+        ],
+        "save": [
+          "Huge save at the last second",
+          "Healing through everything",
+          "Keeping the team alive",
+          "Huge save at the last second"
+        ],
+        "objective": [
+          "Holding the objective",
+          "Pushing the payload home",
+          "Last-second objective hold",
+          "Holding the objective"
+        ]
+      },
+      "es": {
+        "teamwipe": [
+          "Barrida del equipo completo",
+          "Eliminando a todo el equipo rival",
+          "Barrida que nadie esperaba",
+          "Barrida del equipo completo"
+        ],
+        "ultimate": [
+          "Definitiva decisiva",
+          "Definitiva en el momento justo",
+          "La definitiva cambia la pelea",
+          "Definitiva decisiva"
+        ],
+        "clutch": [
+          "Clutch contra todo el equipo",
+          "Clutch imposible",
+          "Clutch bajo presión",
+          "Clutch contra todo el equipo"
+        ],
+        "win": [
+          "Ganando la pelea en el último segundo",
+          "Victoria asegurada",
+          "La remontada",
+          "Ganando la pelea en el último segundo"
+        ],
+        "elim": [
+          "Eliminaciones limpias",
+          "Eliminaciones seguidas",
+          "Frenando al rival",
+          "Eliminaciones limpias"
+        ],
+        "save": [
+          "Salvada enorme en el último segundo",
+          "Curando contra todo",
+          "Manteniendo vivo al equipo",
+          "Salvada enorme en el último segundo"
+        ],
+        "objective": [
+          "Aguantando el objetivo",
+          "Empujando la carga",
+          "Aguantando el objetivo al final",
+          "Aguantando el objetivo"
+        ]
+      }
+    },
+    "context_text": {
+      "en": {},
+      "es": {}
+    },
+    "reactions": [
+      {
+        "key": "laugh",
+        "patterns": [
+          "(?i)\\bLUL\\w*|\\bOMEGALUL|\\bKEKW?\\b|\\blmf?ao\\b|\\blol\\b|\\bhaha+|\\bjaja+|😂|🤣|\\bXD+\\b"
+        ],
+        "text": {
+          "en": "chat loses it",
+          "es": "el chat se muere"
+        }
+      },
+      {
+        "key": "shock",
+        "patterns": [
+          "(?i)\\bno way\\b|\\bwtf\\b|\\bomg\\b|\\bmonka\\w+|😱|😳|\\bwhat\\b\\?*|\\bno puede ser\\b|\\bqu[eé] co[nñ]o\\b|\\bdios\\b"
+        ],
+        "text": {
+          "en": "chat can't believe it",
+          "es": "el chat no se lo cree"
+        }
+      },
+      {
+        "key": "hype",
+        "patterns": [
+          "(?i)\\bpog\\w*|\\bhype\\b|\\bletsgo+\\b|\\bclip (?:it|that)\\b|🔥|🙌|\\bvamos+\\b|\\bbrutal\\b|\\bclipea\\w*",
+          "\\bW\\b"
+        ],
+        "text": {
+          "en": "chat goes wild",
+          "es": "el chat enloquece"
+        }
+      },
+      {
+        "key": "rip",
+        "patterns": [
+          "(?i)\\brip\\b|\\bF\\b|\\bded\\b|o7"
+        ],
+        "text": {
+          "en": "chat pays respects",
+          "es": "el chat se despide"
+        }
+      }
+    ],
+    "reaction_min": 2,
+    "reaction_divisor": 8,
+    "stop_words": [
+      "a",
+      "an",
+      "and",
+      "at",
+      "but",
+      "chat",
+      "for",
+      "i",
+      "i'm",
+      "im",
+      "in",
+      "is",
+      "it",
+      "just",
+      "like",
+      "me",
+      "my",
+      "of",
+      "oh",
+      "ok",
+      "okay",
+      "on",
+      "or",
+      "so",
+      "that",
+      "the",
+      "they",
+      "this",
+      "to",
+      "was",
+      "we",
+      "with",
+      "yeah",
+      "you"
+    ],
+    "fallback": {
+      "en": {
+        "clip": "Clip from the stream",
+        "moment_suffix": " moment",
+        "at": "at "
+      },
+      "es": {
+        "clip": "Clip del directo",
+        "moment_suffix": "",
+        "at": "en "
+      }
+    }
+  },
+  "posting": {
+    "caption_template": "{title}. Gameplay by {creator} on {platform}. #MarvelRivals #GamingClips",
+    "hashtags": [
+      "#MarvelRivals",
+      "#GamingClips"
+    ]
+  },
+  "output": {
+    "decision": null,
+    "preset_id": null,
+    "title_template": null,
+    "caption_style": null,
+    "destinations": null
+  }
+}

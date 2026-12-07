@@ -18,7 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .db import register_migrations
 from .render import SPLIT_FRAC
@@ -164,14 +164,19 @@ class Languages(_M):
 
 class Framing(_M):
     posting: bool = Field(
-        False, description=(
+        False, json_schema_extra={"label": "Use automatic framing for gaming posts"}, description=(
             "Use automatic framing (camera on top, game filling the rest) for the posted video of NEW gaming "
             "clips. Only clips cut after this is turned on, only when the gameplay check found the game on "
             "screen and only when the camera is found with confidence; every other clip keeps the standard "
             "layout. The gameplay check looks for the game of the selection format, so a game needs a "
             "matching format before this can apply to it."))
+    headline_s: float = Field(
+        5.0, ge=0, le=30, json_schema_extra={"label": "Headline duration in framed videos (seconds)"},
+        description=(
+            "Seconds the headline shows in framed videos (posted and previews) when the title is on. The "
+            "title's own duration applies to every other layout; turning the title off turns this off too."))
     auto_preview: bool = Field(
-        False, description=(
+        False, json_schema_extra={"label": "Make private framing previews automatically"}, description=(
             "Make an automatic framing preview (camera on top, game filling the rest) for each new clip. "
             "Previews are private: posting keeps using the clip's normal video."))
 
@@ -189,8 +194,9 @@ class Preset(_M):
     captions: Captions = Field(description="Look of the burned-in subtitles.")
     title: Title = Field(description="The title text shown over the start of the clip.")
     languages: Languages = Field(description="Which language versions are rendered.")
-    framing: Framing = Field(default_factory=Framing,
-                             description="Automatic framing previews (private, never used for posting).")
+    framing: Framing = Field(default_factory=Framing, json_schema_extra={"label": "Automatic framing"},
+                             description=("Camera on top, game filling the rest: for posted gaming clips "
+                                          "(off by default) and for private comparison previews."))
 
 
 @lru_cache
@@ -232,15 +238,23 @@ class PresetStore:
                 (pid, d["name"], json.dumps(d), now, now),
             )
 
+    @staticmethod
+    def _complete(doc: dict) -> dict:
+        """A preset saved by an earlier version, with settings added since at their defaults (all off)."""
+        try:
+            return Preset.model_validate(doc).model_dump(mode="json", exclude_none=True)
+        except ValidationError:                       # shown as saved; a save reports what to fix
+            return doc
+
     def list(self) -> list[dict]:
         rows = self.db.execute(
             "SELECT data_json, builtin, updated_at FROM edit_presets ORDER BY builtin DESC, id"
         )
-        return [{**json.loads(r[0]), "builtin": bool(r[1]), "updated_at": r[2]} for r in rows]
+        return [{**self._complete(json.loads(r[0])), "builtin": bool(r[1]), "updated_at": r[2]} for r in rows]
 
     def get(self, pid: str) -> dict | None:
         r = self.db.execute("SELECT data_json FROM edit_presets WHERE id=?", (pid,)).fetchone()
-        return json.loads(r[0]) if r else None
+        return self._complete(json.loads(r[0])) if r else None
 
     def unique_id(self, want: str) -> str:
         pid, n = want, 2

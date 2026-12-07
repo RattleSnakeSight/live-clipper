@@ -52,22 +52,23 @@ export function docForm(doc, schema, groupSections = false) {
     if (path === 'output.caption_style') return null; // Legacy JSON field, preserved by read().
     const node = resolve(root, raw);
     const help = node.description || `Sets ${path}.`;
+    const name = node.label || human(key);           // a field may give its own readable label
     const id = nextId('d');
     const err = h('p', { class: 'error', id: `${id}-err`, role: 'alert' });
     errorSlots[path] = err;
-    const wrap = (control, label = human(key)) => h('div', { class: 'field', dataset: { path } },
+    const wrap = (control, label = name) => h('div', { class: 'field', dataset: { path } },
       h('label', { for: id }, label), h('p', { class: 'help', id: `${id}-help` }, help), control, err);
     const attrs = { id, help, readonly: path === 'id', 'aria-describedby': `${id}-help ${id}-err`, dataset: { path } };
     if (value && typeof value === 'object' && !Array.isArray(value)) {
       const group = h('fieldset', { class: 'panel', style: 'margin-top: 16px', dataset: { path } },
-        h('legend', { class: 'label' }, human(key)), h('p', { class: 'help', style: 'margin-bottom: 8px' }, help),
+        h('legend', { class: 'label' }, name), h('p', { class: 'help', style: 'margin-bottom: 8px' }, help),
         Object.entries(value).map(([k, v]) => field(`${path}.${k}`, k, v, child(root, node, k))), err);
       if (!groupSections || path.includes('.')) return group;
       return h('details', { class: 'more', name: groupName },
-        h('summary', { help: `Edit the ${human(key)} settings. ${help}` }, human(key)), group);
+        h('summary', { help: `Edit the ${name} settings. ${help}` }, name), group);
     }
     if (typeof value === 'boolean') {
-      const sw = switchField({ id, label: human(key), help, checked: value });
+      const sw = switchField({ id, label: name, help, checked: value });
       sw.input.dataset.path = path;
       readers.push([path, () => sw.input.checked]);
       return h('div', { class: 'field', dataset: { path } }, sw.el, err);

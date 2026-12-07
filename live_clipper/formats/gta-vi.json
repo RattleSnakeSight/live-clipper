@@ -111,7 +111,11 @@
    "en": "English",
    "es": "Spanish"
   },
-  "min_window_prob": 0.5
+  "min_window_prob": 0.5,
+  "speech_prompt": {
+   "en": "GTA, Los Santos, LSPD, heist, Zentorno, Oppressor, wanted level, Maze Bank, Vinewood, Sandy Shores.",
+   "es": "GTA, Los Santos, LSPD, atraco, Zentorno, Oppressor, nivel de búsqueda, Maze Bank, Vinewood, Sandy Shores."
+  }
  },
  "titles": {
   "max_len": 70,

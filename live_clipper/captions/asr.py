@@ -97,8 +97,9 @@ class Transcriber:
             self.load_s = time.perf_counter() - t0
         return self._model
 
-    def transcribe(self, wav_path, language: str | None = None) -> dict:
-        """language: skip detection (used for the tail pass of a split transcription)."""
+    def transcribe(self, wav_path, language: str | None = None, prompts: dict | None = None) -> dict:
+        """language: skip detection (used for the tail pass of a split transcription). prompts: the clip's
+        selection-format words per language (None keeps the original GTA VI words)."""
         with self._lock:
             model = self._load_locked()
             t0 = time.perf_counter()
@@ -110,7 +111,7 @@ class Transcriber:
                 lang, prob, probs = self._detect(model, audio)
             segs, _info = model.transcribe(
                 audio, language=lang, beam_size=self.beam_size, word_timestamps=True,
-                vad_filter=True, initial_prompt=GTA_PROMPT[lang],
+                vad_filter=True, initial_prompt=(prompts.get(lang) if prompts is not None else GTA_PROMPT.get(lang)),
                 condition_on_previous_text=False)
             segments = []
             nsp = []

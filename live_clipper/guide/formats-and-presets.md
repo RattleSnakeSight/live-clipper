@@ -3,7 +3,10 @@
 A format decides which moments become clips and how they are titled. A preset decides how a clip looks:
 layout, captions and length.
 
-Live Clipper ships one of each: the GTA VI format and the Default vertical clip preset. You can edit them,
+Live Clipper ships the GTA VI format (the default) and the Default vertical clip preset, plus two optional
+formats, Fortnite and Marvel Rivals. An optional format does nothing until you pick it for a channel; each
+has its own game name, matching, title wording, hashtags and words for speech recognition. A clip keeps the
+format it was captured with, even if the channel's format changes later. You can edit them,
 copy them, import one from a file or export yours to share. Rules can then change a format or preset for a
 particular streamer, platform, game or title. A setting you change on a single clip always wins. Which channels use a format, and the watch modes, are on
 [Monitoring](monitoring.md); changing one clip is on [Editing](editing.md).

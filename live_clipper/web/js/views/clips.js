@@ -407,15 +407,17 @@ function framingPanel(clip, enc, removed) {
     try { await post(`/clips/${enc}/framing`, { size }); } catch (e) { out.textContent = e.message; }
     await refresh().catch(() => {});
   };
-  const previewBtn = h('button', { type: 'button', class: 'btn small', help: 'Make a private preview of this clip with automatic framing. Nothing is posted and the standard video is not changed.' }, 'Make framing preview');
-  const fullBtn = h('button', { type: 'button', class: 'btn small ghost', help: 'Make the same framing at full size, privately. It is not posted.' }, 'Make full-size version');
+  const previewBtn = h('button', { type: 'button', class: 'btn small', help: 'Make a private comparison preview of this clip with automatic framing. Nothing is posted and the finished video is not changed.' }, 'Make private preview');
+  const fullBtn = h('button', { type: 'button', class: 'btn small ghost', help: 'Make the same private comparison at full size. It is not posted.' }, 'Make private full-size version');
   const fullLink = h('a', { class: 'btn small ghost', hidden: true, download: '', 'aria-label': 'Download the private full-size version' }, 'Download full size');
   previewBtn.addEventListener('click', make('preview'));
   fullBtn.addEventListener('click', make('full'));
   const el = h('section', { class: 'panel', id: 'clip-framing', 'aria-labelledby': 'fr-title' },
-    h('h2', { id: 'fr-title' }, 'Automatic framing (preview only)'),
-    h('p', { class: 'small' }, 'A private look at this clip with the camera on top and the game filling the rest.'),
-    posted, status, why, video,
+    h('h2', { id: 'fr-title' }, 'Automatic framing'),
+    posted,
+    h('h3', {}, 'Private comparison preview'),
+    h('p', { class: 'small' }, 'Optional: this clip with the camera on top and the game filling the rest. The preview is a separate private file and is never posted.'),
+    status, why, video,
     h('div', { class: 'row', style: 'margin-top: 8px' }, previewBtn, fullBtn, fullLink), out);
   let shownUrl = null;
   let timer = null;
@@ -444,10 +446,11 @@ function framingPanel(clip, enc, removed) {
     const name = (m) => POSTED_LOOK[m] || m || 'the standard layout';
     const parts = finals.map(([lg, x]) => (finals.length > 1 ? `${LANG_NAMES[lg] || lg}: ${name(x.mode)}` : name(x.mode)));
     const skipped = finals.map(([, x]) => x.framing_skipped).find(Boolean) || pl.framing_skipped;
-    posted.textContent = (finals.length ? `The finished video that posting sends uses ${parts.join('; ')}`
-      : `No finished video yet. When it is made it will use ${look}`) + ', also in Automatic mode.'
-      + (skipped ? ` Automatic framing was asked for but not used: ${skipped}.` : '')
-      + ' This preview is a separate private file and is never posted.';
+    // what posting sends is the finished video; before it exists nothing is promised
+    posted.textContent = (finals.length ? `Finished video (what posting sends, also in Automatic mode): ${parts.join('; ')}.`
+      : pl.asked ? 'No finished video yet. Automatic framing is asked for: it is used if this clip qualifies when the video is made, otherwise the standard layout is used.'
+        : 'No finished video yet; it will use the standard layout.')
+      + (skipped ? ` Automatic framing was asked for but not used: ${skipped}.` : '');
     const d = s.decision;
     const pv = s.outputs.preview;
     const running = s.state === 'running';
@@ -467,7 +470,7 @@ function framingPanel(clip, enc, removed) {
     }
     fullLink.hidden = !full;
     if (full) fullLink.href = full; else fullLink.removeAttribute('href');
-    previewBtn.textContent = pv ? 'Make the preview again' : 'Make framing preview';
+    previewBtn.textContent = pv ? 'Make the private preview again' : 'Make private preview';
     previewBtn.disabled = running || clip.status !== 'ready';
     fullBtn.disabled = running || clip.status !== 'ready';
     if (running) timer = setTimeout(() => { refresh().catch(() => {}); }, 2000);

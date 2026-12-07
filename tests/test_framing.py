@@ -264,7 +264,7 @@ def test_cleanup_owns_the_framing_files_only():
 
 def test_the_preset_switch_is_off_by_default_and_fill_is_not_an_edit_layout():
     v = presets.validate({})
-    assert v["framing"] == {"auto_preview": False, "posting": False}
+    assert v["framing"] == {"auto_preview": False, "posting": False, "headline_s": 5.0}
     assert presets.validate({"framing": {"auto_preview": True}})["framing"]["auto_preview"] is True
     from live_clipper.postprocess import LAYOUT_MODES
 

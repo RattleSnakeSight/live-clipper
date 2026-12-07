@@ -40,6 +40,9 @@ WHERE mode='manual' AND status<>'held' AND json_valid(history) AND EXISTS (
     WHERE json_extract(h.value,'$.detail')='released by the user (manual post)'
     AND NOT EXISTS (SELECT 1 FROM json_each(d.history) later WHERE later.key > h.key
                     AND json_extract(later.value,'$.to') IN ('held','cancelled','needs_confirmation')));
+""", """
+-- the file a delivery was queued or approved for (media_fp); '' for older rows: not checked
+ALTER TABLE publish_deliveries ADD COLUMN approved_fp TEXT NOT NULL DEFAULT '';
 """])
 
 JSON_COLS = {"settings", "history"}

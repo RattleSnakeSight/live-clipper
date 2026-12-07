@@ -554,7 +554,7 @@ async def make(engine, clip_id: int, size: str = "preview") -> dict:
         out.parent.mkdir(exist_ok=True)
         rc, err = await postprocess.render_video(
             engine, view, out, height=height, lang=lang, title=title, private=True,
-            title_secs=HEADLINE_S if getattr(engine.settings, "title_secs", 2.8) > 0 else 0.0
+            title_secs=headline_s(engine.settings),
         )
     if rc != 0:
         raise RuntimeError(f"the framing render failed: {(err or '')[-200:]}")
@@ -577,6 +577,15 @@ async def make(engine, clip_id: int, size: str = "preview") -> dict:
     data.setdefault("outputs", {})[size] = {"made_at": time.time(), "fingerprint": fp, "height": height}
     _write(engine, clip_id, data)
     return data
+
+
+def headline_s(settings) -> float:
+    """Seconds the headline shows in framed videos: the preset's framing.headline_s (5 s by default), 0 when
+    the preset turns the title off."""
+    if getattr(settings, "title_secs", 2.8) <= 0:
+        return 0.0
+    framed = (getattr(settings, "values", None) or {}).get("framing") or {}
+    return float(framed.get("headline_s", HEADLINE_S))
 
 
 GAMING_KINDS = ("gameplay", "reaction")               # editorial kinds with the game on screen

@@ -97,16 +97,20 @@ class Selection:
     def resolve(self, channel_id: int, clip: dict | None = None, *, kind: str | None = None,
                 topic: dict | None = None, language: str | None = None) -> dict:
         t = (clip or {}).get("trigger") or {}
-        key, ctx = self.context(channel_id, topic if topic is not None else t.get("topic"))
+        key, chan = self.context(channel_id, topic if topic is not None else t.get("topic"))
+        ctx = chan
+        if clip and t.get("format_id"):  # the format in effect at capture, not the channel's current one
+            ctx = {**chan, "format_id": t["format_id"]}
         facts: dict[str, Any] = {"kind": kind or (clip or {}).get("kind") or t.get("kind")}
 
         def run(facts: dict) -> dict:
-            try:
-                return formats.resolve_effective(self.db, key, ctx, facts)
-            except formats.NotFound:  # the channel names a format that was deleted: the active one applies
-                log.warning("channel %s names unknown format %r; using the active format", channel_id,
-                            ctx.get("format_id"))
-                return formats.resolve_effective(self.db, key, {**ctx, "format_id": None}, facts)
+            # a deleted format: the clip's falls back to the channel's, the channel's to the active one
+            for c in (ctx, chan):
+                try:
+                    return formats.resolve_effective(self.db, key, c, facts)
+                except formats.NotFound:
+                    log.warning("channel %s: unknown format %r", channel_id, c.get("format_id"))
+            return formats.resolve_effective(self.db, key, {**chan, "format_id": None}, facts)
 
         if clip:
             files = clip.get("files") or {}

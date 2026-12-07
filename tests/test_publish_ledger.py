@@ -179,6 +179,10 @@ def test_a_file_that_changed_after_it_was_read_is_read_again_before_the_claim(sb
     assert claim(s, f"native:{did}") is None                               # nothing was claimed with the older hash
     s.clock.t += 3
     s.w.drain(horizon=0)
+    row = s.w.row(did)                                                     # read again: not the file it was queued for
+    assert row["status"] == "held" and row["attempts"] == 0 and "edited after it was queued" in said(row)
+    s.w.pub.post(did)                                                      # a person approves the new file
+    s.w.drain(horizon=0)
     row = s.w.row(did)
     assert row["status"] == "published" and row["attempts"] == 1 and len(videos(sb)) == 1
     assert claim(s, f"native:{did}")["digest"] == sha(clip)                # the file that was sent, not the older one
