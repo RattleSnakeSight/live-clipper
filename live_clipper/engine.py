@@ -812,14 +812,14 @@ class Engine:
         channel's own format is read from the store, not from the monitor's copy, which may be older."""
         import json
 
-        from . import formats, routing
+        from . import routing
 
         db = self.selection.db
-        if not formats._kv_get(db, routing.ROUTE_ON):
+        on, chosen = routing.read(db)  # one snapshot of the user's choice
+        if not on:
             return None
         docs = {r[0]: json.loads(r[1] or "{}") for r in db.execute("SELECT id, data_json FROM select_formats")}
         ch = self.store.channel(m.id) or m.ch or {}
-        chosen = list(formats._kv_get(db, routing.ROUTE_IDS) or [])
         trusted = bool(getattr(self.settings, "topic_category_evidence", True))
         return routing.decide(True, chosen, ch.get("format_id"), ev, m.fmt.topic_states.unverified, docs,
                               now=time.time(), category_trusted=trusted)

@@ -1,7 +1,8 @@
 """Routing a new capture to the game format its live category names (opt-in, future captures only).
 
-When the user turns routing on (settings ROUTE_ON) and a channel has no format of its own, each new capture is
-routed by the official live category: exactly one of the formats chosen for routing (ROUTE_IDS) must match it.
+When the user turns routing on (the setting KEY: {"on", "ids"}, saved and read as one value) and a channel has
+no format of its own, each new capture is routed by the official live category: exactly one of the chosen
+formats must match it.
 Anything unclear is held for a person with its reason, never judged by the default format: no category, a
 category that could not be checked, no format chosen, a match only with a format that is not chosen, several
 matches, or a stream title naming another chosen game. A channel's own format always wins. The decision is
@@ -12,10 +13,33 @@ from __future__ import annotations
 
 import re
 
-ROUTE_ON = "formats.route_by_category"
-ROUTE_IDS = "formats.route_ids"
+KEY = "formats.routing"  # {"on": bool, "ids": [...]} in one row: a save never leaves a half-changed choice
 GAMES = ("gta-vi", "fortnite", "marvel-rivals")  # the formats that can be routed to, for now
 HELD = "unrouted"  # the neutral built-in format of a held capture: no game words, titles or hashtags
+
+
+def read(db) -> tuple[bool, list[str]]:
+    """The routing choice as one snapshot: (on, chosen ids). Anything malformed reads as off."""
+    import json
+
+    row = db.execute("SELECT value_json FROM settings_kv WHERE key=?", (KEY,)).fetchone()
+    try:
+        v = json.loads(row[0]) if row else {}
+    except ValueError:
+        v = {}
+    ids = [i for i in (v.get("ids") or []) if i in GAMES] if isinstance(v, dict) else []
+    return bool(isinstance(v, dict) and v.get("on") is True and ids), ids
+
+
+def write(db, on: bool, ids: list[str], now: float) -> None:
+    """Save the choice in one statement. Turning it on needs at least one game (ValueError otherwise)."""
+    import json
+
+    ids = sorted({i for i in ids if i in GAMES})
+    if on and not ids:
+        raise ValueError("tick at least one game before turning this on")
+    db.execute("INSERT OR REPLACE INTO settings_kv VALUES (?, ?, ?)",
+               (KEY, json.dumps({"on": bool(on), "ids": ids}), now))
 
 
 def _matches(regex: str | None, text: str) -> bool:

@@ -197,9 +197,15 @@ class Selection:
 
         c = self.store.clip(clip_id)
         if c:
+            from . import routing
+
             res = self.resolve(c["channel_id"], c)
-            self.record(c, "rejected", [verdict.get("reason") or "editorial check rejected the moment"], res,
-                        None, moments.moment_id(self.store, clip_id))
+            why = verdict.get("reason") or "editorial check rejected the moment"
+            known = {r[0] for r in self.db.execute("SELECT id FROM select_formats").fetchall()}
+            if routed_hold := routing.hold_reason(c, known):  # the routing hold stays visible and decides
+                self.record(c, "held", [routed_hold, why], res, None, moments.moment_id(self.store, clip_id))
+                return
+            self.record(c, "rejected", [why], res, None, moments.moment_id(self.store, clip_id))
 
     def record(self, c: dict, decision: str, reasons: list, res: dict, lang: str | None, moment_id: str) -> None:
         entry = {"decision": decision, "reasons": reasons, "format_id": res["format_id"],

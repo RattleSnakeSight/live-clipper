@@ -72,7 +72,7 @@ async function routingPanel() {
     }
   }));
   section.append(sw.el, games.el,
-    h('p', { class: 'help' }, "A channel's own format always comes first. Clips already made keep their format. "
+    h('p', { class: 'help' }, "A format chosen on a channel's Edit page always comes first. Clips already made keep their format. "
       + 'Channels set to record only when the title matches still record only for their own format.'),
     h('div', { class: 'actions' }, save), out);
   return section;

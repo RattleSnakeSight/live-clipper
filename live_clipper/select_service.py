@@ -102,8 +102,8 @@ class SelectService:
 
             db = self.ctx.db
             names = {f["id"]: f["name"] for f in formats.list_formats(db)}
-            return {"on": bool(formats._kv_get(db, routing.ROUTE_ON)),
-                    "ids": [i for i in (formats._kv_get(db, routing.ROUTE_IDS) or []) if i in routing.GAMES],
+            on, ids = routing.read(db)
+            return {"on": on, "ids": ids,
                     "games": [{"id": g, "name": names.get(g, g)} for g in routing.GAMES if g in names]}
 
         @r.put("/formats/routing")
@@ -117,11 +117,10 @@ class SelectService:
             if not ok:
                 games = ", ".join(routing.GAMES)
                 raise formats.FormatError(f"body must be {{on: true|false, ids: [{games}]}}")
-            db, now = self.ctx.db, formats._now()
-            ids = sorted(set(body["ids"]))
-            for key, value in ((routing.ROUTE_ON, body["on"]), (routing.ROUTE_IDS, ids)):
-                db.execute("INSERT OR REPLACE INTO settings_kv VALUES (?, ?, ?)",
-                           (key, json.dumps(value), now))
+            try:
+                routing.write(self.ctx.db, body["on"], body["ids"], formats._now())
+            except ValueError as e:
+                raise formats.FormatError(str(e)) from e
             self._changed("routing", None)
             return await get_routing()
 

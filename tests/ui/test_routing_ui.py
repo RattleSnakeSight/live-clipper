@@ -14,7 +14,7 @@ def test_the_game_routing_switch_starts_off_and_saves_the_ticked_games(seeded_se
     expect(panel.get_by_role("heading", name="Choose the format from the stream's game")).to_be_visible()
     switch = panel.get_by_role("switch", name="Use the game in the live category")
     expect(switch).not_to_be_checked()
-    expect(panel).to_contain_text("A channel's own format always comes first.")
+    expect(panel).to_contain_text("A format chosen on a channel's Edit page always comes first.")
     switch.check()
     panel.get_by_label("Fortnite").check()
     panel.get_by_role("button", name="Save").click()

@@ -2,6 +2,7 @@
 own format first, and anything unclear held for a person with its reason, never judged by the default
 format. Synthetic data."""
 
+import pytest
 from test_pipeline import QUALIFIED, clip, setup
 
 from live_clipper import formats, routing
@@ -132,11 +133,15 @@ def test_the_engine_routes_only_when_the_user_turned_it_on_and_chose_the_game(tm
     m = types.SimpleNamespace(id=ch, ch={"format_id": None}, fmt=formats.active(), gated=False)
     assert Engine.route(eng, m, LIVE) is None  # off by default: nothing changes
     db = store.db
-    db.execute("INSERT OR REPLACE INTO settings_kv VALUES (?, ?, 0)", (routing.ROUTE_ON, json.dumps(True)))
-    assert "no game format is chosen" in Engine.route(eng, m, LIVE)["held"]
-    db.execute(
-        "INSERT OR REPLACE INTO settings_kv VALUES (?, ?, 0)", (routing.ROUTE_IDS, json.dumps(["fortnite"]))
-    )
+    half = json.dumps(
+        {"on": True, "ids": []}
+    )  # a malformed or half choice reads as off, never as "all games"
+    db.execute("INSERT OR REPLACE INTO settings_kv VALUES (?, ?, 0)", (routing.KEY, half))
+    assert Engine.route(eng, m, LIVE) is None
+    with pytest.raises(ValueError):
+        routing.write(db, True, [], 0)  # on with no game is refused, and nothing is saved
+    assert routing.read(db) == (False, [])
+    routing.write(db, True, ["fortnite"], 0)
     assert Engine.route(eng, m, LIVE) == {"by": "category", "format_id": "fortnite", "category": "Fortnite"}
 
 
@@ -150,8 +155,7 @@ def test_a_real_capture_is_routed_and_stamped_once_and_the_gate_reads_the_stamp(
 
     s, store, _sel, _ = setup(tmp_path)
     db = store.db
-    for k, v in ((routing.ROUTE_ON, True), (routing.ROUTE_IDS, ["fortnite"])):
-        db.execute("INSERT OR REPLACE INTO settings_kv VALUES (?, ?, 0)", (k, json.dumps(v)))
+    routing.write(db, True, ["fortnite"], 0)
     eng = Engine(s, store, None)
     ch = store.add_channel("custom", "rtmp://x/b", "rtmp://x/b", display_name="streamer_alpha")
     ids = []
@@ -209,14 +213,12 @@ def test_a_real_capture_is_routed_and_stamped_once_and_the_gate_reads_the_stamp(
 
 
 def test_a_stream_that_loses_its_evidence_is_held_and_a_gated_watch_must_be_fresh_and_live(tmp_path):
-    import json
     import time
 
     from live_clipper.engine import Engine
 
     s, store, _sel, _ = setup(tmp_path)
-    for k, v in ((routing.ROUTE_ON, True), (routing.ROUTE_IDS, ["fortnite"])):
-        store.db.execute("INSERT OR REPLACE INTO settings_kv VALUES (?, ?, 0)", (k, json.dumps(v)))
+    routing.write(store.db, True, ["fortnite"], 0)
     eng = Engine(s, store, None)
     ch = store.add_channel("custom", "rtmp://x/c", "rtmp://x/c", display_name="streamer_alpha")
     m = types_ns(id=ch, ch={"format_id": None}, fmt=formats.active(), gated=False)
@@ -250,3 +252,25 @@ def types_ns(**kw):
     import types
 
     return types.SimpleNamespace(**kw)
+
+
+def test_a_routing_hold_stays_visible_when_the_editorial_check_rejects_early(tmp_path):
+    _s, store, sel, _ = setup(tmp_path)
+    ch = store.add_channel("custom", "rtmp://x/a", "rtmp://x/a", display_name="streamer_alpha")
+    cid = clip(
+        store,
+        ch,
+        routing={
+            "by": "category",
+            "held": "the stream has no live category",
+            "format_id": "unrouted",
+            "category": "",
+        },
+        format_id="unrouted",
+    )
+    sel.rejected(cid, {"state": "rejected", "reason": "camera view only"})
+    d = store.clip(cid)["trigger"]["selection"]["any"]
+    assert d["decision"] == "held" and d["reasons"] == [
+        "held for review: the stream has no live category",
+        "camera view only",
+    ]

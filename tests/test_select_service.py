@@ -124,6 +124,8 @@ def test_routing_by_the_streams_game_is_off_by_default_and_only_takes_supported_
     bad = client.put("/api/formats/routing", json={"on": True, "ids": ["unrouted"]})
     assert bad.status_code >= 400
     assert client.get("/api/formats/routing").json()["on"] is False  # nothing saved
+    empty = client.put("/api/formats/routing", json={"on": True, "ids": []})
+    assert empty.status_code >= 400 and "tick at least one game" in empty.text
     ids = ["fortnite", "fortnite", "marvel-rivals"]
     ok = client.put("/api/formats/routing", json={"on": True, "ids": ids})
     assert ok.status_code == 200 and ok.json()["on"] is True
