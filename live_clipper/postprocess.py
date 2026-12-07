@@ -30,7 +30,7 @@ def resolve_title_font() -> str | None:
 TITLE_FONT = resolve_title_font()
 ASR_KEYS = ("language", "language_probability", "language_share_en_es", "top_language", "top_language_probability",
             "speech_s", "no_speech_prob", "speech_status", "speech_note", "windows", "check_pending", "original_check",
-            "timing_review")
+            "timing_review", "analysed_trim_in")
 CHECKED = "__original_language_checked__"
 LANGS = ("en", "es")
 
@@ -272,6 +272,7 @@ async def post_cut(engine, clip_id: int) -> None:
             elif t.get("speech_status") == "speech":
                 t["check_pending"] = True          # original-language check runs before translation
             # persist speech status BEFORE any language-ready dispatch: the auto-post policy reads it
+            t["analysed_trim_in"] = float((clip.get("files") or {}).get("trim_in") or 0)  # the times' clock
             store.merge_json("clips", clip_id, "captions", {"asr": {k: t.get(k) for k in ASR_KEYS}})
             holder["transcript"] = dict(t)
             return t

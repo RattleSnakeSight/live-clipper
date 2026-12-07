@@ -203,10 +203,11 @@ def _seed_clips() -> tuple[dict, dict]:
                     "title": "", "source_lang": "en",
                     "captions": {"en": {"status": "ready", "title": title, "title_base": title, "srt": "captions/en.srt",
                                         "final_status": "ready" if status == "ready" else "pending"},
-                                 **({"asr": {"timing_review": [{"phrase": "nice shot.", "start": 12.3, "copies": 4,
+                                 **({"asr": {"analysed_trim_in": 18.0,
+                                             "timing_review": [{"phrase": "nice shot.", "start": 12.3, "copies": 4,
                                                                 "heard_alone": 2,
                                                                 "action": "removed 2 repeat(s) not heard on a second listen"}]}}
-                                    if i == 5 else {})},
+                                    if i == 3 else {})},
                     "layout": {}, "timings": {}, "files": files, "error": "render failed: ffmpeg exited 1" if status == "failed" else "",
                     "preset_id": "default", "overrides": {},
                     "media": {"preview": f"{base}/preview", "thumbnail": f"{base}/thumbnail",
@@ -754,12 +755,42 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
             rows = [c for c in rows if c["channel_id"] == channel_id]
         return rows[offset:offset + limit]
 
+    from live_clipper import subtitle_review as SR
+
     @app.get("/api/clips/{cid}")
     def get_clip(cid: int):
         c = clip(cid)
         base = presets.get(c["preset_id"]) or P.shipped()
         return {**c, "srt": {lg: SRT for lg, x in c["captions"].items() if x.get("srt")},
-                "values": P.merge(base, c.get("overrides"))}
+                "values": P.merge(base, c.get("overrides")),
+                "subtitle_review": {"pending": SR.pending(c), "token": SR.token(c), "findings": SR.shown(c),
+                                    "has_video": bool(c["files"].get("final"))}}
+
+    # subtitles to check (the same rule as the app: live_clipper.subtitle_review)
+    @app.get("/api/subtitle-review")
+    def subtitle_review_list():
+        items = [{"clip_id": c["id"], "title": c["captions"].get("en", {}).get("title") or f"Clip {c['id']}",
+                  "channel": "streamer_alpha", "created_at": c["created_at"],
+                  "findings": SR.shown(c), "has_video": bool(c["files"].get("final")),
+                  "link": f"#/clips/{c['id']}"}
+                 for c in sorted(db["clips"].values(), key=lambda c: -c["created_at"])
+                 if SR.findings(c) and not SR.gone(c) and SR.pending(c)]
+        return {"count": len(items), "items": items}
+
+    @app.post("/api/clips/{cid}/subtitle-review/checked")
+    def subtitle_review_checked(cid: int, body: dict = Body(default={})):
+        c = clip(cid)
+        if not SR.findings(c):
+            raise HTTPException(409, "There is nothing to check on this clip.")
+        if not c["files"].get("final"):
+            raise HTTPException(409, "There is no finished video to check yet. It is made when the clip is ready; "
+                                     "check it then.")
+        if (body or {}).get("token") != SR.token(c):
+            raise HTTPException(409, "This clip changed since you opened it (an edit or a new analysis). "
+                                     "Look at it again, then mark it as checked.")
+        c["trigger"].setdefault("review", {})["subtitles"] = {"token": SR.token(c), "at": time.time()}
+        save()
+        return {"checked": True}
 
     @app.get("/api/clips/{cid}/media/{kind}")
     def clip_media(cid: int, kind: str):

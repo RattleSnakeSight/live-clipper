@@ -44,6 +44,10 @@ UNVERIFIED = ("held: this was queued by an earlier version, which did not record
 EDITING = ("held: the clip is being edited, or its last edit did not finish; check the video once the edit is "
            "done and press Post to send it")
 REREAD = "the clip file changed just now; it is read again before the upload"
+SUBTITLES = ("held: the subtitle timing of this clip needs a look; check it on the clip page and mark it as "
+             "checked, then press Post to send it")
+SUBTITLES_FIRST = ("Check this clip's subtitles first: open the clip, look at the moments listed and mark the "
+                   "subtitles as checked. Then press Post.")
 MANUAL_HOLD = "waiting for the user to press Post for this delivery"
 REJECTED = "the operator rejected this clip"
 HISTORY_MAX = 40
@@ -299,11 +303,25 @@ class Publisher:
                             "AS i FROM monitor_clips WHERE id=?", clip_id) or {}
         return bool(row.get("e") or row.get("i"))
 
+    def _subtitles_unchecked(self, clip_id) -> bool:
+        """The clip's subtitles wait for a person (live_clipper.subtitle_review), read from the clip row itself, so
+        a decision recorded before the check existed cannot let it through."""
+        if not self.store.q1("SELECT 1 FROM sqlite_master WHERE type='table' AND name='monitor_clips'"):
+            return False
+        row = self.store.q1("SELECT captions, files, trigger FROM monitor_clips WHERE id=?", clip_id)
+        if not row:
+            return False
+        from .. import subtitle_review
+        clip = {k: (json.loads(v) if isinstance(v, str) and v else v or {}) for k, v in row.items()}
+        return subtitle_review.pending(clip)
+
     def _posting_hold(self, d: dict) -> tuple[str, str] | None:
         if self._clip_rejected(d["clip_id"]):
             return "cancelled", REJECTED
         if self._clip_editing(d["clip_id"]):           # before the approval checks: a Post click does not bypass it
             return "held", EDITING
+        if self._subtitles_unchecked(d["clip_id"]):    # likewise: only marking the subtitles checked lifts it
+            return "held", SUBTITLES
         if not d["post_approved"] and (d["mode"] == "manual" or self.mode == "manual"):
             return "held", MANUAL_HOLD
         if not d["post_approved"] and self._clip_unqualified(d["clip_id"], d.get("language")):
@@ -477,6 +495,8 @@ class Publisher:
                 raise ValueError("only held deliveries can be posted")
             if self._clip_rejected(d["clip_id"]):
                 raise ValueError(REJECTED)
+            if self._subtitles_unchecked(d["clip_id"]):  # nothing changes: no approval is stored
+                raise ValueError(SUBTITLES_FIRST)
             dest = self.store.q1("SELECT * FROM publish_destinations WHERE id=?", d["destination_id"])
             self._set(did, "paused" if dest and dest["status"] == "needs_reconnect" else "queued",
                       "released by the user (manual post)", mode="manual", post_approved=1, approved_fp=fp,
@@ -496,6 +516,8 @@ class Publisher:
                              "can be retried")
         if d["status"] == "held":
             return self.post(did)
+        if d["status"] != "needs_confirmation" and self._subtitles_unchecked(d["clip_id"]):
+            raise ValueError(SUBTITLES_FIRST)           # a read-only provider re-check stays possible
         if d["status"] == "needs_confirmation":
             # read-only re-check: may adopt the provider post, never uploads again
             with self.store._lock:
@@ -887,7 +909,7 @@ class Publisher:
             # The adapter guarantees this attempt cannot become public without another write.
             if res.provider_ref and not job.ref.get("id"):
                 job.save(id=res.provider_ref)
-            review = (EDITED, UNQUALIFIED, UNVERIFIED, EDITING)   # nothing went out: it waits for a person
+            review = (EDITED, UNQUALIFIED, UNVERIFIED, EDITING, SUBTITLES)  # nothing went out: it waits for a person
             state = "held" if res.detail.startswith((MANUAL_HOLD, *review)) else "cancelled"
             if state == "held":
                 # Cancel and Reject are safe now. Post will reconcile any retained reference before sending.

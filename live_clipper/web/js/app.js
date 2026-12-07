@@ -4,6 +4,7 @@ import { appState, get, setLockedHandler, setUnauthorizedHandler } from './api.j
 import { clear, h, initHelp } from './ui.js';
 import { svcError } from './labels.js';
 import { maybeStartTour } from './tour.js';
+import { initBell } from './bell.js';
 import { syncTheme } from './theme.js';
 import { checkOnOpen, gateShown, hideGate, isGated, showGate } from './update.js';
 import * as dashboard from './views/dashboard.js';
@@ -144,6 +145,7 @@ async function boot() {
   setInterval(() => { if (document.visibilityState === 'visible' && !signedOut) updateHealth(); }, 5000);
   if (setupDone) maybeStartTour();
   watchNotifications();
+  initBell();
 }
 
 // Shows new app notifications as browser notifications while this tab is open (if the user allowed them).

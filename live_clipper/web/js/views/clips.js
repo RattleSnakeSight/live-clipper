@@ -5,6 +5,7 @@ import { ApiError, get, list, post } from '../api.js';
 import { CLIP_STATES, DELIVERY_STATES, channelName, clipName, clipStatus, clipTitle, pill } from '../labels.js';
 import { ago, busy, confirmDialog, fmtDuration, fmtTime, h, inputDialog, poll, patch, selectField, switchField, textField, titleRow, toast } from '../ui.js';
 import { schemaHelp } from './docs.js';
+import { when } from '../bell.js';
 
 const LANG_NAMES = { en: 'English', es: 'Spanish' };
 const PAGE = 500;                                 // the most clips GET /api/clips returns at once
@@ -162,6 +163,55 @@ function deliveryActions(d, refresh, rejected = false) {
     out.push(act('Cancel', 'Do not post this clip to this destination.', 'cancel', {}, 'Cancelled.'));
   }
   return out;
+}
+
+// Subtitles the second listen could not confirm: what was found, what to do, and the explicit check. Opening the
+// page changes nothing; the check names the version shown here, so a changed clip must be looked at again.
+function subtitleCheck(clip) {
+  const r = clip.subtitle_review || {};
+  if (!(r.findings || []).length) return null;
+  const play = (at) => {                     // jump the clip's own player to just before the moment
+    const v = document.querySelector('#clip-editor .stage video');
+    if (!v) return;
+    v.currentTime = Math.max(0, at - 1);
+    v.play().catch(() => {});
+  };
+  const items = r.findings.map((f) => h('li', {}, `${when(f)}: "${f.phrase}" heard ${f.copies} times. `,
+    f.at != null ? h('button', { type: 'button', class: 'btn small ghost', onclick: () => play(f.at) },
+      `Play from ${Math.max(0, f.at - 1).toFixed(1)} s`) : null));
+  if (!r.pending) {
+    const at = clip.trigger?.review?.subtitles?.at;
+    return h('p', { class: 'note' }, `Subtitles checked${at ? ` ${fmtTime(at)}` : ''}. The usual posting rules apply.`);
+  }
+  const out = h('p', { class: 'small', role: 'status' });
+  if (!r.has_video) {
+    return h('section', { class: 'panel', id: 'subtitle-check', 'aria-labelledby': 'sc-title' },
+      h('h2', { id: 'sc-title' }, 'Subtitles to check before posting'), h('ul', {}, items),
+      h('p', {}, 'There is no finished video yet, so there is nothing to check. It is made when the clip is ready; '
+        + 'check it then. This clip is not posted until you do.'));
+  }
+  const button = h('button', { type: 'button', class: 'btn' }, 'Mark subtitles as checked');
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+      await post(`/clips/${clip.id}/subtitle-review/checked`, { token: r.token });
+      window.dispatchEvent(new Event('lc:subtitle-review'));
+      toast('Subtitles marked as checked.');
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    } catch (e) {
+      out.textContent = e instanceof ApiError ? e.message : String(e);
+      button.disabled = false;
+    }
+  });
+  return h('section', { class: 'panel', id: 'subtitle-check', 'aria-labelledby': 'sc-title' },
+    h('h2', { id: 'sc-title' }, 'Subtitles to check before posting'),
+    h('p', {}, 'These words may have been repeated by mistake. This clip is not posted, by any route, until you check it.'),
+    h('ul', {}, items),
+    h('p', {}, 'Play the clip around these times. If a word is wrong, fix it in the captions below and save (that makes '
+      + 'a new video to check). Then mark the subtitles as checked.'),
+    h('p', { class: 'small' }, 'After the check the usual posting rules apply: with Automatic posting it may be posted; '
+      + 'anything already waiting for you still needs Post. Opening this page posts nothing.'),
+    button, out);
 }
 
 async function renderClip(main, id) {
@@ -322,7 +372,10 @@ async function renderClip(main, id) {
   function updateDecision() {
     const reasons = Object.entries(clip.trigger?.selection || {}).map(([lang, item]) =>
       `${LANG_NAMES[lang] || lang}: ${item.decision}${item.reasons?.length ? ` (${item.reasons.join('; ')})` : ''}`);
-    decision.replaceChildren(reasons.length ? h('ul', { class: 'small' }, reasons.map((r) => h('li', {}, r)))
+    // the subtitle check holds the clip whatever an earlier decision said (it may predate the check)
+    const held = clip.subtitle_review?.pending
+      ? h('p', { class: 'small' }, 'Held: the subtitles need a check before this clip can be posted (see below).') : null;
+    decision.replaceChildren(held || '', reasons.length ? h('ul', { class: 'small' }, reasons.map((r) => h('li', {}, r)))
       : h('p', { class: 'small muted' }, 'No posting decision yet.'));
     statusSlot.replaceChildren(pill(CLIP_STATES, clipStatus(clip)));
     reviewActions.hidden = clip.status !== 'ready' || removed();
@@ -378,8 +431,7 @@ async function renderClip(main, id) {
     h('div', { id: 'clip-editor', class: 'grid-main wide-side' },
       h('div', { class: 'stack' }, h('div', { class: 'stage' }, video, noVideo),
         clip.error ? h('p', { class: 'note bad' }, clip.error) : null,
-        ...(clip.captions?.asr?.timing_review || []).map((r) => h('p', { class: 'note' },
-          `Subtitle timing to check at ${r.start} s ("${r.phrase}", said ${r.copies} times in the recognised speech): ${r.action}.`)),
+        subtitleCheck(clip),
         h('section', { class: 'panel', 'aria-labelledby': 'rv-title' }, h('h2', { id: 'rv-title' }, 'Decision'),
           decision,
           reviewActions, reviewOut),

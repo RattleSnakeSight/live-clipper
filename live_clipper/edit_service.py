@@ -49,6 +49,8 @@ class _Publisher:
             return self._handoff(clip_id, lang, force)
 
     def _handoff(self, clip_id: int, lang: str, force: bool) -> bool:
+        from . import subtitle_review
+
         c = self.e.store.clip(clip_id)
         name = ((c or {}).get("files", {}).get("final") or {}).get(lang)
         if not c or not name or self.e.bus is None or c["trigger"].get("media_removed"):
@@ -58,6 +60,10 @@ class _Publisher:
         from .render import size_for
 
         sel, extra = self.e.selection, {}
+        # the selection gate records the subtitle hold itself; a forced publish, or one without selection, is
+        # refused here: nothing is handed over before the subtitles are checked
+        if (force or sel is None) and subtitle_review.pending(c):
+            return False
         if sel is not None:
             res = None
             if not force:
@@ -545,6 +551,51 @@ class EditService:
                 for c in self._e().store.clips(channel_id, max(1, min(limit, 500)), max(0, offset), status)
             ]
 
+        @r.get("/api/subtitle-review")
+        def subtitle_review_list():
+            """Clips whose subtitles wait for a person, newest first (the top-bar bell). Reading changes
+            nothing."""
+            from . import subtitle_review as SR
+
+            e, items = self._e(), []
+            sql = ("SELECT id FROM clips WHERE json_array_length(captions, '$.asr.timing_review') > 0 "
+                   "ORDER BY created_at DESC")
+            for row in e.store.q(sql):
+                c = e.store.clip(row["id"])
+                if not c or SR.gone(c) or not SR.pending(c):
+                    continue
+                ch = e.store.channel(c["channel_id"]) or {}
+                caps = (c.get("captions") or {}).get(c.get("source_lang") or "en") or {}
+                title = caps.get("title") or c.get("title") or f"Clip {c['id']}"
+                items.append({"clip_id": c["id"], "title": title,
+                              "channel": ch.get("name") or "", "created_at": c.get("created_at"),
+                              "findings": SR.shown(c),
+                              "has_video": bool((c.get("files") or {}).get("final")),
+                              "link": f"#/clips/{c['id']}"})
+            return {"count": len(items), "items": items}
+
+        @r.post("/api/clips/{cid}/subtitle-review/checked")
+        def subtitle_review_checked(cid: int, body: dict = Body(default={})):
+            """A person checked the subtitles of the version they saw (body.token from the clip page).
+            The clip then goes back through the usual selection rules; nothing is posted by this, and
+            held deliveries still wait for Post."""
+            from . import subtitle_review as SR
+
+            e = self._e()
+            self._usable(cid)
+            d = e.clip_dir(cid)
+
+            def files_ok(clip):
+                return all((d / n).is_file() for n in ((clip.get("files") or {}).get("final") or {}).values())
+
+            if why := SR.mark_checked(e.store, cid, str((body or {}).get("token") or ""), files_ok):
+                raise HTTPException(409, why)
+            if e.publisher:
+                for lg in (e.store.clip(cid).get("files") or {}).get("final") or {}:
+                    e.publisher.on_language_ready(cid, lg)
+            e.emit("clip", {"id": cid})
+            return {"checked": True}
+
         @r.get("/api/clips/{cid}")
         def get_clip(cid: int):
             c = self._clip(cid)
@@ -751,6 +802,11 @@ class EditService:
             lang = (body or {}).get("lang")
             if lang not in (None, *LANGS):
                 raise HTTPException(400, "lang must be en or es")
+            from . import subtitle_review
+
+            if subtitle_review.pending(c):
+                raise HTTPException(409, "Check this clip's subtitles first: open it, look at the moments "
+                                         "listed and mark the subtitles as checked. Then post it.")
             sent = e.publish(cid, lang)
             if not sent:
                 raise HTTPException(409, "no ready final to publish")
@@ -788,7 +844,11 @@ class EditService:
         }
         if (c.get("trigger") or {}).get("media_removed"):
             media = {"preview": None, "thumbnail": None, "final": {}}
-        return {**c, "media": media, "rendering": self._e().busy(c["id"])}
+        from . import subtitle_review as SR
+
+        review = {"pending": SR.pending(c), "token": SR.token(c), "findings": SR.shown(c),
+                  "has_video": bool(f.get("final"))}
+        return {**c, "media": media, "rendering": self._e().busy(c["id"]), "subtitle_review": review}
 
 
 def _404(what: str):

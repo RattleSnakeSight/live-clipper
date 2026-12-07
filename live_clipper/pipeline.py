@@ -176,6 +176,9 @@ class Selection:
         asr = (c.get("captions") or {}).get("asr")
         if why := language_policy.auto_ineligible(asr, pref, lang, fmt):
             reasons.append(why)
+        from . import subtitle_review
+        if subtitle_review.pending(c):
+            reasons.append(subtitle_review.HOLD)
         decision = "rejected" if ev["state"] == "rejected" else "held" if reasons else "qualified"
         self.record(c, decision, reasons, res, lang, moments.moment_id(self.store, clip_id))
         return {"decision": decision, "reasons": reasons, "result": res, "evidence": ev}

@@ -19,6 +19,21 @@ so you can keep re-editing a clip while its original is still around.
 Then click Render again. The app makes a new video from the original recording with your changes. A clip
 whose original is gone (expired or discarded) can no longer be edited.
 
+## Subtitles to check before posting
+
+Subtitles show each word when it is said. Speech recognition sometimes hears a short phrase again and again
+with squeezed timing, which may mean some of those words were never said. The app then listens to that part
+again; when it still cannot tell, the clip is held and is not posted by any route until you check it.
+
+- The bell at the top right shows how many clips wait for a check. Opening it, or opening a clip, changes
+  nothing.
+- On the clip page, play the clip around the moments listed under "Subtitles to check before posting". If a
+  word is wrong or repeated, correct it in the captions and save; that makes a new video, which you then check.
+- When the subtitles are right, press "Mark subtitles as checked". The check covers the version you looked at:
+  if the clip changed in the meantime, look at it again.
+- After the check the clip follows the usual posting rules. With Automatic posting it can be posted; anything
+  already waiting for you still needs Post.
+
 ## Automatic framing
 
 For gaming clips with the streamer's camera in a corner, automatic framing puts the camera on top and the game
