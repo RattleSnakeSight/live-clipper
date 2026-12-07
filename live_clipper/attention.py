@@ -1,0 +1,247 @@
+"""What needs a person, for the top-bar Notifications bell: subtitle checks that hold a clip, posts that
+failed or could not be confirmed, destinations or the posting route that need attention, clips waiting for
+Post, and one summary when no clip matches the formats chosen for its channel. Built from the current state
+every time, so a resolved problem simply stops being listed (nothing to dismiss, no stale entries). Pure: rows
+in, entries out.
+
+Each entry: {key, type, kind (hold | error | uncertain | setup), subject, what, why, action: {label, link},
+at}.
+The wording says what is known: a post that could not be confirmed is never called "not posted"."""
+
+from __future__ import annotations
+
+from collections import Counter
+
+STUCK_S = 2 * 3600  # an automatic re-check that has not settled after this long is listed
+SUMMARY_MIN = 10  # ready clips in the window before "nothing matched" is worth saying
+SUMMARY_SHARE = 0.8
+
+
+def _trim(text: str | None, n: int = 160) -> str:
+    t = " ".join(str(text or "").split())
+    return t if len(t) <= n else t[: n - 1] + "…"
+
+
+def _finding(f: dict) -> str:
+    at = f.get("at")
+    when = f"At {float(at):.1f} s: " if at is not None else ""
+    if f.get("kind") == "fit":
+        return f'{when}"{f.get("phrase")}" does not fit inside the area platforms leave free'
+    return f'{when}"{f.get("phrase")}" heard {f.get("copies")} times'
+
+
+def build(
+    subtitles: list[dict],
+    deliveries: list[dict],
+    destinations: list[dict],
+    route: dict | None = None,
+    selection: dict | None = None,
+    now: float = 0.0,
+) -> list[dict]:
+    """subtitles: the subtitle-review items (clip_id, title, findings, link). deliveries: real-destination
+    rows {id, clip_id, clip_title, destination_id, status, last_error, updated_at}. destinations: {id, label,
+    status, enabled}. route: the Metricool sender ({state, issue, waiting}) or None. selection: {hours, ready,
+    qualified, off_topic, formats, top} or None."""
+    out: list[dict] = []
+    for s in subtitles:
+        fs = s.get("findings") or []
+        fit = any(f.get("kind") == "fit" for f in fs)
+        said = "; ".join(_finding(f) for f in fs[:2]) + ("; and more" if len(fs) > 2 else "")
+        out.append(
+            {
+                "key": f"subtitles:{s['clip_id']}",
+                "type": "Subtitle error" if fit else "Subtitle check",
+                "kind": "hold",
+                "subject": s.get("title") or f"Clip {s['clip_id']}",
+                "what": f"Held before posting. {said}.",
+                "why": (
+                    "A subtitle would sit under the buttons or caption a platform adds."
+                    if fit
+                    else "Some words may have been repeated by mistake."
+                ),
+                "action": {
+                    "label": "Check the subtitles",
+                    "link": s.get("link") or f"#/clips/{s['clip_id']}",
+                },
+                "at": s.get("created_at"),
+            }
+        )
+    dests = {d["id"]: d for d in destinations}
+    groups: dict[tuple, list[dict]] = {}
+    for d in deliveries:
+        st, dest = d.get("status"), dests.get(d.get("destination_id")) or {}
+        label = dest.get("label") or "a destination"
+        clip = d.get("clip_title") or f"Clip {d.get('clip_id')}"
+        link = f"#/clips/{d.get('clip_id')}"
+        if st == "failed":
+            out.append(
+                {
+                    "key": f"failed:{d['id']}",
+                    "type": "Posting error",
+                    "kind": "error",
+                    "subject": clip,
+                    "what": f"Posting to {label} failed.",
+                    "why": (f"Reason recorded: {_trim(d.get('last_error'))}" if d.get("last_error")
+                            else "No reason was recorded."),
+                    "action": {"label": "Open the clip", "link": link},
+                    "at": d.get("updated_at"),
+                }
+            )
+        elif st == "needs_confirmation" or (
+            st == "uncertain" and now - float(d.get("updated_at") or now) > STUCK_S
+        ):
+            out.append(
+                {
+                    "key": f"unconfirmed:{d['id']}",
+                    "type": "Posting not confirmed",
+                    "kind": "uncertain",
+                    "subject": clip,
+                    "what": f"It is not known whether this clip reached {label}.",
+                    "why": (
+                        "The upload started but the platform did not confirm it, so it may already be "
+                        "there. The app does not send it again until this is settled."
+                    ),
+                    "action": {"label": "Check it on the clip page", "link": link},
+                    "at": d.get("updated_at"),
+                }
+            )
+        elif st in ("paused", "held", "blocked"):
+            groups.setdefault((st, d.get("destination_id")), []).append(d)
+    for (st, did), ds in sorted(groups.items(), key=lambda kv: (kv[0][0], str(kv[0][1]))):
+        label = (dests.get(did) or {}).get("label") or "a destination"
+        n = len(ds)
+        clips = f"{n} {'clip' if n == 1 else 'clips'}"
+        at = max(float(x.get("updated_at") or 0) for x in ds)
+        if st == "paused":
+            out.append(
+                {
+                    "key": f"paused:{did}",
+                    "type": "Sign in again",
+                    "kind": "error",
+                    "subject": label,
+                    "what": f"Posting to {label} is paused: {clips} waiting.",
+                    "why": f"The sign-in for {label} expired. Nothing is sent there until you sign in again.",
+                    "action": {"label": "Sign in on Destinations", "link": "#/destinations"},
+                    "at": at,
+                }
+            )
+        elif st == "blocked":
+            out.append(
+                {
+                    "key": f"blocked:{did}",
+                    "type": "Destination turned off",
+                    "kind": "setup",
+                    "subject": label,
+                    "what": f"{clips} wait because {label} is turned off.",
+                    "why": "Nothing is sent to a destination that is turned off.",
+                    "action": {"label": "Turn it on in Destinations", "link": "#/destinations"},
+                    "at": at,
+                }
+            )
+        else:
+            out.append(
+                {
+                    "key": f"held:{did}",
+                    "type": "Waiting for you",
+                    "kind": "hold",
+                    "subject": label,
+                    "what": f"{clips} wait for you to press Post for {label}.",
+                    "why": "They are held, not failed: manual posting, or the clip changed after qualifying.",
+                    "action": {"label": "Review the clips", "link": "#/clips"},
+                    "at": at,
+                }
+            )
+    for d in destinations:  # a destination already listed for its paused posts is not listed twice
+        if (
+            d.get("enabled")
+            and d.get("status") in ("needs_reconnect", "error")
+            and ("paused", d["id"]) not in groups
+        ):
+            out.append(
+                {
+                    "key": f"destination:{d['id']}",
+                    "type": "Sign in again",
+                    "kind": "error",
+                    "subject": d.get("label") or "A destination",
+                    "what": f"{d.get('label') or 'This destination'} needs you to sign in again.",
+                    "why": _trim(d.get("status_detail"))
+                    or "The platform no longer accepts the saved sign-in.",
+                    "action": {"label": "Sign in on Destinations", "link": "#/destinations"},
+                    "at": None,
+                }
+            )
+    if route and route.get("issue"):
+        out.append(
+            {
+                "key": "route",
+                "type": "Posting route problem",
+                "kind": "error",
+                "subject": "Metricool sender",
+                "what": "The Metricool sender reports a problem, so TikTok and Instagram posts wait.",
+                "why": _trim(route.get("issue")),
+                "action": {"label": "Open Destinations", "link": "#/destinations"},
+                "at": None,
+            }
+        )
+    elif route and route.get("state") == "held" and route.get("waiting"):  # only when posts wait on it
+        out.append(
+            {
+                "key": "route",
+                "type": "Posting route not reporting",
+                "kind": "uncertain",
+                "subject": "Metricool sender",
+                "what": f"{route['waiting']} posts for TikTok or Instagram wait for the Metricool sender.",
+                "why": "It has not reported recently, so the app does not know whether it can post now.",
+                "action": {"label": "Open Destinations", "link": "#/destinations"},
+                "at": None,
+            }
+        )
+    sel = selection or {}
+    ready, off = int(sel.get("ready") or 0), int(sel.get("off_topic") or 0)
+    if ready >= SUMMARY_MIN and not sel.get("qualified") and off >= SUMMARY_SHARE * ready:
+        top = ", ".join(f"{c} {n}" for c, n in (sel.get("top") or [])[:3])
+        fmts = " or ".join(sel.get("formats") or []) or "the chosen format"
+        out.append(
+            {
+                "key": "selection",
+                "type": "Outside the chosen formats",
+                "kind": "setup",
+                "subject": f"Last {int(sel.get('hours') or 24)} hours",
+                "what": (f"{off} of {ready} ready clips were outside {fmts}. "
+                         f"{int(sel.get('qualified') or 0)} qualified for posting."),
+                "why": (
+                    f"Most were {top}. A clip qualifies only when it matches a format chosen for its "
+                    "channel."
+                    if top
+                    else "A clip qualifies only when it matches a format chosen for its channel."
+                ),
+                "action": {"label": "Choose formats for channels", "link": "#/channels"},
+                "at": None,
+            }
+        )
+    return out
+
+
+def selection_summary(clips: list[dict], hours: float, formats: list[str]) -> dict:
+    """From recent clip rows (status, trigger): how many were ready, qualified, and off-topic, and their
+    commonest categories."""
+    ready = [c for c in clips if c.get("status") == "ready"]
+    qualified = off = 0
+    cats: Counter = Counter()
+    for c in ready:
+        t = c.get("trigger") or {}
+        sel = t.get("selection") or {}
+        if any(isinstance(v, dict) and v.get("decision") == "qualified" for v in sel.values()):
+            qualified += 1
+        topic = t.get("topic") or {}
+        if str(topic.get("state") or "").endswith("off_topic"):
+            off += 1
+            cats[topic.get("category") or "unknown"] += 1
+    return {
+        "hours": hours,
+        "ready": len(ready),
+        "qualified": qualified,
+        "off_topic": off,
+        "formats": formats,
+        "top": cats.most_common(3),
+    }

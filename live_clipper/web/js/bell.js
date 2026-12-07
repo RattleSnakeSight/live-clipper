@@ -1,5 +1,12 @@
-// Top-bar bell: clips whose subtitles wait for a person before they can be posted. Opening or closing it
-// changes nothing; the check itself is made on the clip page, for the version shown there.
+// Top-bar Notifications bell: what needs a person (GET /api/attention): subtitle checks that hold a clip, posts
+// that failed or could not be confirmed, destinations or the posting route that need attention, clips waiting for
+// Post, and a summary when no clip matched the chosen formats. Each entry says what happened, why, and links to
+// the screen where it is fixed. The list is worked out from the current state, so a fixed problem disappears; the
+// count stays until then. Opening or closing the panel changes nothing.
+//
+// A disclosure (WAI-ARIA APG): the button toggles the panel; Escape closes it and returns focus to the button;
+// it closes when focus leaves both, on a click outside, and when the pointer leaves both for a moment (never
+// while the keyboard is being used in it).
 
 import { get } from './api.js';
 import { clear, fmtTime, h } from './ui.js';
@@ -8,6 +15,8 @@ import { clear, fmtTime, h } from './ui.js';
 export const when = (f) => (f.at != null ? `At ${Number(f.at).toFixed(1)} s`
   : f.known_clock === false ? `Near ${Number(f.start).toFixed(1)} s of the clip as first cut (a trim may have moved it)`
     : `At ${Number(f.start).toFixed(1)} s of the clip as first cut (since trimmed away)`);
+
+const GRACE_MS = 400;          // time to cross the gap between the bell and the panel
 
 export function initBell() {
   const btn = document.getElementById('review-bell');
@@ -18,15 +27,27 @@ export function initBell() {
   let failed = false;
   let shownKey = '';         // what the panel shows now: unchanged answers leave it (and focus, scroll) alone
   let seq = 0;               // only the newest answer counts: a slow older one never brings back a cleared count
+  let keyboard = false;      // the keyboard was used in the bell or panel since the pointer last was
+  let leaveTimer = 0;
 
   const isOpen = () => !panel.hidden;
+
+  function entry(it) {
+    return h('li', { class: `bell-item ${it.kind || ''}` },
+      h('p', { class: 'bell-type' }, it.type),
+      h('p', { class: 'bell-title' }, it.subject),
+      h('p', {}, it.what),
+      it.why ? h('p', { class: 'small' }, it.why) : null,
+      it.at ? h('p', { class: 'small muted' }, fmtTime(it.at)) : null,
+      h('a', { class: 'btn small', href: it.action.link }, it.action.label));
+  }
 
   function fill() {
     const key = JSON.stringify([items, failed]);
     if (key === shownKey && panel.childElementCount) return;
     shownKey = key;
     const focused = panel.contains(document.activeElement);
-    const parts = [h('h2', { id: 'review-title', tabindex: '-1' }, 'Subtitles to check')];
+    const parts = [h('h2', { id: 'review-title', tabindex: '-1' }, 'Notifications')];
     if (failed) {
       const retry = h('button', { type: 'button', class: 'btn small' }, 'Try again');
       retry.addEventListener('click', () => refresh());
@@ -34,19 +55,9 @@ export function initBell() {
         : 'Could not load this list.'), retry);
     }
     if (items && items.length) {
-      parts.push(h('p', { class: 'small' }, 'These subtitles need a look: words that may have been repeated by '
-        + 'mistake, or a subtitle that would sit under the buttons or caption a platform adds. Open the clip to check '
-        + 'them; it is not posted until you do.'));
-      parts.push(h('ul', { class: 'bell-list' }, items.map((it) => h('li', {},
-        h('p', { class: 'bell-title' }, it.title),
-        h('p', { class: 'small' }, `${it.channel ? `${it.channel} · ` : ''}${fmtTime(it.created_at)}`),
-        h('p', {}, (it.findings || []).map((f) => `${when(f)}: "${f.phrase}" ${f.kind === 'fit'
-          ? 'does not fit inside the area platforms leave free' : `heard ${f.copies} times`}.`).join(' ')),
-        it.has_video === false ? h('p', { class: 'small' }, 'No finished video yet: it can be checked once it is made.')
-          : null,
-        h('a', { class: 'btn small', href: it.link }, 'Open clip')))));
+      parts.push(h('ul', { class: 'bell-list' }, items.map(entry)));
     } else if (items) {
-      parts.push(h('p', {}, 'Nothing to check.'));
+      parts.push(h('p', {}, 'Nothing needs your attention.'));
     }
     clear(panel, ...parts);
     if (focused) panel.querySelector('h2')?.focus();    // never drop a keyboard user out of the panel
@@ -56,7 +67,7 @@ export function initBell() {
     const mine = ++seq;
     let r;
     try {
-      r = await get('/subtitle-review');
+      r = await get('/attention');
     } catch {
       if (mine !== seq) return;
       failed = true;
@@ -68,12 +79,15 @@ export function initBell() {
     items = r.items || [];
     count.textContent = items.length > 99 ? '99+' : String(items.length);
     count.hidden = !items.length;
-    btn.setAttribute('aria-label', items.length ? `Subtitle checks: ${items.length} to do` : 'Subtitle checks: nothing to do');
+    btn.setAttribute('aria-label', items.length
+      ? `Notifications: ${items.length} ${items.length === 1 ? 'needs' : 'need'} attention` : 'Notifications: nothing new');
     btn.classList.toggle('has-items', items.length > 0);
     if (isOpen()) fill();
   }
 
   function setOpen(open, focusButton = false) {
+    clearTimeout(leaveTimer);
+    if (!open && panel.contains(document.activeElement)) focusButton = true;   // focus never vanishes
     panel.hidden = !open;
     btn.setAttribute('aria-expanded', String(open));
     if (open) {
@@ -88,11 +102,25 @@ export function initBell() {
 
   btn.addEventListener('click', () => setOpen(!isOpen()));
   document.addEventListener('keydown', (e) => {
+    if (btn.contains(e.target) || panel.contains(e.target)) keyboard = e.key !== 'Escape' || keyboard;
     if (e.key === 'Escape' && isOpen()) { e.preventDefault(); setOpen(false, true); }
   });
+  document.addEventListener('pointerdown', () => { keyboard = false; }, true);
   document.addEventListener('click', (e) => {
     if (isOpen() && !panel.contains(e.target) && !btn.contains(e.target)) setOpen(false);
   });
+  for (const el of [btn, panel]) {
+    el.addEventListener('focusout', (e) => {      // focus moved somewhere outside the bell and its panel
+      const to = e.relatedTarget;
+      if (isOpen() && to && !panel.contains(to) && !btn.contains(to)) setOpen(false);
+    });
+    el.addEventListener('pointerenter', () => clearTimeout(leaveTimer));
+    el.addEventListener('pointerleave', (e) => {
+      if (!isOpen() || e.pointerType === 'touch' || keyboard) return;
+      clearTimeout(leaveTimer);
+      leaveTimer = setTimeout(() => { if (!keyboard) setOpen(false); }, GRACE_MS);
+    });
+  }
   panel.addEventListener('click', (e) => { if (e.target.closest('a')) setOpen(false); });
   window.addEventListener('hashchange', () => refresh());
   window.addEventListener('lc:subtitle-review', () => refresh());

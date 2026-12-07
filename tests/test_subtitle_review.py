@@ -161,6 +161,31 @@ def test_the_list_and_the_check_through_the_api(api):  # noqa: F811
     ]  # back to the usual selection rules, nothing posted
     assert c.get("/api/subtitle-review").json()["count"] == 0
     assert not c.get(f"/api/clips/{ready}").json()["subtitle_review"]["pending"]
+    assert c.get("/api/attention").json()["count"] == 0  # the Notifications bell has nothing left either
+
+
+def test_the_notifications_bell_lists_the_hold_and_a_failed_post_through_the_api(api):  # noqa: F811
+    import time
+
+    from tests.edit_util import make_clip
+
+    c, eng, _topics = api
+    held, failed = make_clip(eng), make_clip(eng)
+    eng.store.update("clips", held, files={"final": {"en": "final_en.mp4"}, "final_version": {"en": 1}})
+    flag(eng.store, held)
+    db = eng.store.db
+    cur = db.execute("INSERT INTO publish_destinations (provider, label, account, settings, status, "
+                     "enabled, created_at) VALUES ('youtube', 'YouTube Shorts', '', '{}', 'connected', 1, ?)",
+                     (time.time(),))
+    dest = cur.lastrowid
+    db.execute("INSERT INTO publish_deliveries (clip_id, destination_id, language, idempotency_key, status, "
+               "mode, last_error, created_at, updated_at) "
+               "VALUES (?, ?, 'en', 'k1', 'failed', 'auto', 'video too long', ?, ?)",
+               (failed, dest, time.time(), time.time()))
+    got = c.get("/api/attention").json()
+    kinds = sorted((i["type"], i["action"]["link"]) for i in got["items"])
+    assert kinds == [("Posting error", f"#/clips/{failed}"), ("Subtitle check", f"#/clips/{held}")]
+    assert got["count"] == 2 and "Reason recorded: video too long" in str(got["items"])
 
 
 def test_times_follow_a_trim_and_a_cut_away_moment_says_so():

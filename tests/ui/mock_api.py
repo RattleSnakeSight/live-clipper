@@ -777,6 +777,19 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
                  if SR.findings(c) and not SR.gone(c) and SR.pending(c)]
         return {"count": len(items), "items": items}
 
+    # the Notifications bell (the same rules as the app: live_clipper.attention)
+    @app.get("/api/attention")
+    def attention_list():
+        from live_clipper import attention as AT
+
+        dests = [{"id": d["id"], "label": d["label"], "status": d["status"], "enabled": d["enabled"],
+                  "status_detail": d["status_detail"]} for d in db["destinations"].values() if not d["test"]]
+        real = {d["id"] for d in dests}
+        rows = [{**d, "clip_title": (db["clips"].get(d["clip_id"]) or {}).get("captions", {}).get("en", {}).get("title")}
+                for d in db["deliveries"].values() if d["destination_id"] in real]
+        items = AT.build(subtitle_review_list()["items"], rows, dests, None, None, time.time())
+        return {"count": len(items), "items": items}
+
     @app.post("/api/clips/{cid}/subtitle-review/checked")
     def subtitle_review_checked(cid: int, body: dict = Body(default={})):
         c = clip(cid)

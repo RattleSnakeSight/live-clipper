@@ -19,6 +19,7 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -553,8 +554,64 @@ class EditService:
 
         @r.get("/api/subtitle-review")
         def subtitle_review_list():
-            """Clips whose subtitles wait for a person, newest first (the top-bar bell). Reading changes
+            """Clips whose subtitles wait for a person, newest first. Reading changes nothing."""
+            items = subtitle_items()
+            return {"count": len(items), "items": items}
+
+        @r.get("/api/attention")
+        def attention_list():
+            """What needs a person, for the Notifications bell (live_clipper.attention). Reading changes
             nothing."""
+            from . import attention as AT
+            from . import subtitle_review as SR
+            from .logging_setup import redact
+            from .publish.social import Social
+
+            e, now = self._e(), time.time()
+            sql = ("SELECT id, provider, label, status, enabled, status_detail FROM publish_destinations "
+                   "WHERE provider != 'test'")
+            dests = [dict(d) for d in e.store.q(sql)]
+            real = {d["id"] for d in dests}
+            rows = []
+            sql = ("SELECT id, clip_id, destination_id, status, last_error, updated_at "
+                   "FROM publish_deliveries "
+                   "WHERE status IN ('failed','needs_confirmation','uncertain','paused','held','blocked')")
+            for d in e.store.q(sql):  # no age limit: an unresolved hold stays listed until it is resolved
+                if d["destination_id"] not in real:
+                    continue
+                c = e.store.clip(d["clip_id"])
+                if not c or SR.gone(c):
+                    continue  # nothing left to act on
+                caps = (c.get("captions") or {}).get(c.get("source_lang") or "en") or {}
+                rows.append({**dict(d), "last_error": redact(d["last_error"] or ""),
+                             "clip_title": caps.get("title") or c.get("title") or f"Clip {c['id']}"})
+            route = None
+            try:
+                social = Social(self.ctx)
+                status, hb = social.read()
+                if status == "ok":
+                    waiting = e.store.q("SELECT count(*) AS n FROM local_english_claims WHERE pending=1")
+                    route = {"state": social.state().get("state"), "issue": (hb or {}).get("issue"),
+                             "waiting": int(waiting[0]["n"]) if waiting else 0}
+            except Exception:  # noqa: BLE001 - no sender, or its tables are not there: nothing to say about it
+                route = None
+            recent = []
+            for c in e.store.q("SELECT status, json_extract(trigger, '$.topic') AS topic, "
+                               "json_extract(trigger, '$.selection') AS selection, "
+                               "json_extract(trigger, '$.format_id') AS format_id FROM clips "
+                               "WHERE created_at > ? AND status = 'ready'", now - 24 * 3600):
+                recent.append({"status": c["status"], "format_id": c["format_id"],
+                               "trigger": {"topic": json.loads(c["topic"] or "{}"),
+                                           "selection": json.loads(c["selection"] or "{}")}})
+            names = {}
+            for f in e.store.q("SELECT id, data_json FROM select_formats"):
+                names[f["id"]] = (json.loads(f["data_json"] or "{}").get("name") or f["id"])
+            fmts = sorted({names.get(c["format_id"], c["format_id"]) for c in recent if c["format_id"]})
+            summary = AT.selection_summary(recent, 24, fmts)
+            items = AT.build(subtitle_items(), rows, dests, route, summary, now)
+            return {"count": len(items), "items": items}
+
+        def subtitle_items():
             from . import subtitle_review as SR
 
             e, items = self._e(), []
@@ -573,7 +630,7 @@ class EditService:
                               "findings": SR.shown(c),
                               "has_video": bool((c.get("files") or {}).get("final")),
                               "link": f"#/clips/{c['id']}"})
-            return {"count": len(items), "items": items}
+            return items
 
         @r.post("/api/clips/{cid}/subtitle-review/checked")
         def subtitle_review_checked(cid: int, body: dict = Body(default={})):
