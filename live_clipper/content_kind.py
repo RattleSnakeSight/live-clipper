@@ -202,22 +202,16 @@ def frames_kind(s: dict) -> tuple[str, list[str]]:
     """What the frames show clearly. They do not tell a game from an IRL view (both move, both can carry
     overlays): that stays uncertain here. Talking on camera needs speech data that agrees; a watched video
     needs hard cuts AND the streamer on camera."""
-    if s["camera"] >= 0.6 and s["streamer_faces"] and s["motion"] < 6:
+    # a calm picture with the streamer on camera: a room camera filling the frame, a vertical camera crop or
+    # a video call (motion is that of the picture outside the face: a moving game behind an inset is not calm)
+    if s["streamer_faces"] and s["motion"] < 6:
         if s["speech"] is None:
-            return "uncertain", [
-                "the camera fills most of the picture, but there is no speech data to confirm talk"
-            ]
+            return "uncertain", ["the streamer is on camera in a calm picture, but there is no speech data"]
         if s["speech"] < 0.3:
-            return "uncertain", ["the camera fills most of the picture, but there is little speech"]
+            return "uncertain", ["the streamer is on camera in a calm picture, but there is little speech"]
         if s.get("faces_together", 0) >= 2:
-            return "conversation", [
-                "the camera fills most of the picture",
-                "two or more people on camera at once",
-            ]
-        return "solo_chat", [
-            "the camera fills most of the picture and little else moves",
-            "one person talking",
-        ]
+            return "conversation", ["a calm picture", "two or more people on camera at once"]
+        return "solo_chat", ["the streamer on camera in a calm picture", "one person talking"]
     if s["cut_rate"] >= 0.3:
         cuts = f"{s['cuts']} hard cuts in {round(s['end'] - s['start'], 1)} s"
         if s["streamer_faces"]:

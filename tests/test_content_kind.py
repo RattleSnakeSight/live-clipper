@@ -103,3 +103,11 @@ def test_talking_on_camera_is_not_claimed_without_speech_data():
     res = run(frames(16, "still"), big)  # no speech data
     assert res["kind"] == "uncertain" and "no speech data" in res["segments"][0]["reasons"][0]
     assert run(frames(16, "still"), big, speech=[])["kind"] == "uncertain"  # speech data says silence
+
+
+def test_a_room_camera_filling_the_frame_with_the_streamer_talking_is_solo_chat():
+    small = faces_at(
+        (0.45, 0.35, 0.1, 0.15)
+    )  # a full-frame room shot: the face is small, the picture is calm
+    res = run(frames(16, "still"), small, speech=[(0, 8)], category="Just Chatting")
+    assert res["kind"] == "solo_chat" and res["segments"][0]["basis"] == "frames and category"
