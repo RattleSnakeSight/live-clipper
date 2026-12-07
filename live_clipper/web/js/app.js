@@ -138,6 +138,7 @@ async function boot() {
   } catch {
     if (signedOut || gateShown()) return;
   }
+  initBell(); // before the first page: the bell is on screen from the start, so it must answer a click at once
   window.addEventListener('hashchange', render);
   await render();
   if (gateShown()) return;
@@ -145,7 +146,6 @@ async function boot() {
   setInterval(() => { if (document.visibilityState === 'visible' && !signedOut) updateHealth(); }, 5000);
   if (setupDone) maybeStartTour();
   watchNotifications();
-  initBell();
 }
 
 // Shows new app notifications as browser notifications while this tab is open (if the user allowed them).

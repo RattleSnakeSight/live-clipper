@@ -391,13 +391,31 @@ def test_captions_and_render_facts(adapter, tmp_path):
     assert re.sub(r"[\d:,]+ --> [\d:,]+", "T", srt).split("\n")[:2] == re.sub(
         r"[\d:,]+ --> [\d:,]+", "T", exp["srt"]).split("\n")[:2]  # same block format
     assert Path(fp["vtt"]).read_text(encoding="utf-8").startswith(exp["vtt"].split("\n\n")[0])
-    head = lambda s: s.split("[Events]")[0]  # noqa: E731
-    assert head(Path(fp["ass"]).read_text(encoding="utf-8")) == head(exp["ass_720x1280"])
-    assert head(Path(ff["ass"]).read_text(encoding="utf-8")) == head(exp["ass_1080x1920"])
+    # Changed on purpose (docs/DEVIATIONS.md, "subtitles inside the platform-safe area"): a vertical style's
+    # margins are raised to the safe area; everything else in the header matches the original exactly.
+    from live_clipper.captions import subs
+
+    margins = re.compile(r"^(Style: .*),(\d+),(\d+),(\d+),(\d+)$", re.M)
+
+    def head(s, keep=False):
+        h = s.split("[Events]")[0]
+        return h if keep else margins.sub(r"\1,ML,MR,MV,\5", h)
+
+    def style_margins(s):
+        return [tuple(int(v) for v in m.groups()[1:4]) for m in margins.finditer(head(s, True))]
+
+    for files, key, res in ((fp, "ass_720x1280", (720, 1280)), (ff, "ass_1080x1920", (1080, 1920))):
+        ours = Path(files["ass"]).read_text(encoding="utf-8")
+        assert head(ours) == head(exp[key])
+        safe = subs.safe_margins(subs.default_style(res), res)
+        assert style_margins(ours) == [(safe["margin_l"], safe["margin_r"], safe["margin_v"])]
+        assert all(a >= b for a, b in zip(style_margins(ours)[0], style_margins(exp[key])[0], strict=True))
     sp = adapter.split_ass(
         Path(ff["ass"]), tmp_path / "split_en.ass", {"mode": "split", "facecam": [0, 0, 0.25, 0.3]}
     )
-    assert head(Path(sp).read_text(encoding="utf-8")) == head(exp["split_ass_1080x1920"])
+    split = Path(sp).read_text(encoding="utf-8")
+    assert head(split) == head(exp["split_ass_1080x1920"])
+    assert style_margins(split)[0][2] == style_margins(exp["split_ass_1080x1920"])[0][2]  # the seam: unchanged
     R, facts = adapter.render, REF["render_facts"]
     assert {str(h): list(R.size_for(h)) for h in (1280, 1920, 640)} == facts["size_for"]
     assert {

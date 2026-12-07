@@ -167,3 +167,22 @@ def test_focus_leaving_the_bell_and_panel_closes_it(seeded_server, make_page):
     page.keyboard.press("Tab")  # out of the panel
     expect(panel).to_be_hidden()
     assert not page.js_errors
+
+
+def test_the_bell_answers_a_click_while_the_first_page_is_still_loading(seeded_server, make_page):
+    page = make_page()
+    held = []
+    page.route("**/api/channels", lambda route: held.append(route))  # the dashboard's data: not answered yet
+    page.goto(seeded_server.url + "/#/dashboard", wait_until="domcontentloaded")
+    bell, panel = page.locator("#review-bell"), page.locator("#review-panel")
+    page.wait_for_function("document.querySelector('#review-bell .bell-count').hidden === false")
+    assert held  # the first page is still waiting for its data
+    bell.click()
+    expect(panel).to_be_visible()
+    expect(bell).to_have_attribute("aria-expanded", "true")
+    for route in held:
+        route.continue_()  # the page finishes rendering: the open panel stays
+    page.unroute("**/api/channels")
+    page.wait_for_timeout(500)
+    expect(panel).to_be_visible()
+    assert not page.js_errors

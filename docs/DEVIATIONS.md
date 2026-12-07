@@ -167,6 +167,19 @@ the same size as the original's output.
 - Evidence: `tests/test_word_reveal.py`; the parity test compares the words, the cue line format, the ASS header
   and styles and the split layout's style rewrite with the original exactly, and checks the new cue rules.
 
+### Changed on purpose: subtitles inside the platform-safe area (vertical outputs)
+
+- **Margins.** For a vertical picture, the ASS style's left, right and bottom (or top, for a top-aligned style)
+  margins are raised, never lowered, so every subtitle pixel, outline and shadow included, stays inside the area
+  TikTok, Reels and Shorts leave free: 150 px on each side, 270 at the top and 520 at the bottom on 1080 x 1920
+  (`captions/subs.SAFE_*`). At 720 x 1280 the shipped style's margins become 107/107/354 (were 43/43/346); at
+  1080 x 1920 161/161/531 (were 65/65/518). libass wraps a line that would be wider. Other outputs, fonts, sizes,
+  colours and timing are unchanged; a larger custom margin is kept.
+- **A measured check.** After each finished vertical video, every distinct subtitle state is drawn and a phrase
+  outside the area holds the clip for a person (`captions/fit.py`, `subtitle_review`).
+- Evidence: `tests/test_caption_fit.py`; the parity test compares the ASS header and styles with the original
+  exactly apart from the margins, and checks the margins against `subs.safe_margins`.
+
 ### Platform and packaging differences
 
 - **Title font.** The original hard-coded the Debian path `/usr/share/fonts/opentype/inter/Inter-ExtraBold.otf`.
