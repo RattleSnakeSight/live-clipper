@@ -150,7 +150,7 @@ def _pixel(path, t, x, y):
             "-frames:v",
             "1",
             "-vf",
-            f"crop=1:1:{x}:{y}",
+            f"crop=2:2:{x // 2 * 2}:{y // 2 * 2}",
             "-f",
             "rawvideo",
             "-pix_fmt",
@@ -264,7 +264,7 @@ def test_cleanup_owns_the_framing_files_only():
 
 def test_the_preset_switch_is_off_by_default_and_fill_is_not_an_edit_layout():
     v = presets.validate({})
-    assert v["framing"] == {"auto_preview": False}
+    assert v["framing"] == {"auto_preview": False, "posting": False}
     assert presets.validate({"framing": {"auto_preview": True}})["framing"]["auto_preview"] is True
     from live_clipper.postprocess import LAYOUT_MODES
 
@@ -414,3 +414,197 @@ def test_shutdown_cancels_framing_jobs(monkeypatch):
         assert t.cancelled()
 
     asyncio.run(main())
+
+
+# ---- automatic framing for POSTED gaming clips (preset framing.posting) ----
+
+
+def _decision():
+    d = framing.analyze(frames_with_camera(), 1280, 720, detect=face_in(CAM))
+    assert d["status"] == "automatic"
+    return d
+
+
+def _qualify(eng, cid):
+    from live_clipper import editorial
+
+    c = eng.store.clip(cid)
+    v = {
+        "state": "qualified",
+        "kind": "gameplay",
+        "reason": "synthetic",
+        "version": editorial.VERSION,
+        "window": editorial.window_of(c),
+    }
+    eng.store.merge_json("clips", cid, "trigger", {"editorial": v})
+
+
+def test_new_clips_record_posting_framing_only_when_the_preset_has_it():
+    off = presets.EditSettings(presets.validate({}), models_dir=".")
+    on = presets.EditSettings(presets.validate({"framing": {"posting": True}}), models_dir=".")
+    assert "framing_posting" not in off.new_clip_layout(None)
+    assert on.new_clip_layout(None).get("framing_posting") is True
+    assert "framing_posting" not in on.new_clip_layout({"mode": "split", "facecam": [0, 0, 0.2, 0.3]})
+
+
+@needs_ffmpeg
+def test_the_posting_decision_holds_every_gate(monkeypatch):
+    eng = make_engine()
+    cid, d = source_clip(eng, seconds=3, size="1280x720", layout={"mode": "auto", "framing_posting": True})
+    src = d / "source.ts"
+    info = {"w": 1280, "h": 720}
+    run = lambda c: asyncio.run(framing.posting_decision(eng, c, src, info))  # noqa: E731
+    # never asked for
+    eng.store.update("clips", cid, layout={"mode": "auto"})
+    assert run(eng.store.clip(cid)) == (None, None)
+    eng.store.update("clips", cid, layout={"mode": "auto", "framing_posting": True})
+    # the gameplay check has not qualified this cut
+    dec, why = run(eng.store.clip(cid))
+    assert dec is None and "gameplay check" in why
+    _qualify(eng, cid)
+    good = _decision()
+    monkeypatch.setattr(framing, "analyze", lambda F, w, h: good)
+    dec, why = run(eng.store.clip(cid))
+    assert dec and dec["layout"]["mode"] == "fill" and why is None
+    # an uncertain decision, or a failed analysis, keeps the standard layout with the reason
+    monkeypatch.setattr(framing, "analyze", lambda F, w, h: {**good, "status": "review", "uncertain": ["x"]})
+    dec, why = run(eng.store.clip(cid))
+    assert dec is None and "not used" in why
+    monkeypatch.setattr(framing, "analyze", lambda F, w, h: (_ for _ in ()).throw(RuntimeError("boom")))
+    dec, why = run(eng.store.clip(cid))
+    assert dec is None and "could not finish" in why
+    # a clip already decided with the standard layout is never switched over
+    eng.store.update(
+        "clips", cid, layout={"mode": "auto", "framing_posting": True, "resolved": {"mode": "split"}}
+    )
+    assert run(eng.store.clip(cid)) == (None, None)
+    # a trim makes the gameplay verdict stale: no framing until it is checked again
+    eng.store.update("clips", cid, layout={"mode": "auto", "framing_posting": True})
+    eng.store.merge_json("clips", cid, "files", {"trim_in": 0.5})
+    dec, why = run(eng.store.clip(cid))
+    assert dec is None and "gameplay check" in why
+
+
+def test_finals_render_fill_only_as_the_clips_own_framing_decision():
+    dec = _decision()
+    resolved = render.resolve_framing({"mode": "auto", "framing_posting": True}, dec, window={"w": 1})
+    assert render.framing_decided(resolved) and render.snapshot(resolved)["mode"] == "fill"
+    assert "vstack" in render.layout_filter(resolved, 1920) and "boxblur" not in render.layout_filter(
+        resolved, 1920
+    )
+    raw = {"mode": "fill", **{k: dec["layout"][k] for k in ("camera", "game")}}
+    assert not render.framing_decided(raw) and render.snapshot(raw)["mode"] == "fit"
+    assert "boxblur" in render.layout_filter(raw, 1920)  # a raw fill layout renders as the whole frame
+
+
+@needs_ffmpeg
+def test_a_decided_framing_reaches_both_finals_and_is_decided_once(monkeypatch):
+    from live_clipper import facecam, postprocess
+
+    eng = make_engine()
+    cid, d = source_clip(eng, seconds=3, size="1280x720", layout={"mode": "auto", "framing_posting": True})
+    _qualify(eng, cid)
+    calls = []
+
+    async def decide(engine, clip, src, info):
+        calls.append(clip["id"])
+        return _decision(), None
+
+    async def no_detect(*a, **k):
+        raise AssertionError("standard detection must not run when the framing decided")
+
+    monkeypatch.setattr(framing, "posting_decision", decide)
+    monkeypatch.setattr(facecam, "detect_async", no_detect)
+    view = eng.for_clip(cid)
+    for lang in ("en", "es"):
+        clip = eng.store.clip(cid)
+        rc, err = asyncio.run(
+            postprocess.render_video(view, clip, d / f"final_{lang}.mp4", height=640, lang=None)
+        )
+        assert rc == 0, err
+    assert calls == [cid]  # the second language reuses the stored decision
+    lay = eng.store.clip(cid)["layout"]
+    assert lay["resolved"]["mode"] == "fill" and render.framing_decided(lay)
+    assert not any(p.name.startswith("hook_") for p in d.iterdir())
+
+
+@needs_ffmpeg
+def test_a_clip_cut_before_the_switch_keeps_the_standard_layout(monkeypatch):
+    from live_clipper import facecam, postprocess
+
+    eng = make_engine()
+    cid, d = source_clip(eng, seconds=3, size="1280x720", layout={"mode": "auto"})  # no framing_posting
+    _qualify(eng, cid)
+
+    async def must_not(*a, **k):
+        raise AssertionError("framing must not run for a clip cut before the switch")
+
+    async def detect(*a, **k):
+        return {"facecam": None, "reason": "synthetic: no camera", "source": [1280, 720]}
+
+    monkeypatch.setattr(framing, "frames", must_not)
+    monkeypatch.setattr(facecam, "detect_async", detect)
+    rc, err = asyncio.run(
+        postprocess.render_video(eng.for_clip(cid), eng.store.clip(cid), d / "final_en.mp4", height=640)
+    )
+    assert rc == 0, err
+    lay = eng.store.clip(cid)["layout"]
+    assert lay["resolved"]["mode"] == "fit" and "framing_skipped" not in lay["resolved"]
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("duration", [2.8, 0])
+def test_a_framed_final_shows_the_headline_for_5_s_only_when_the_title_is_on(monkeypatch, duration):
+    from live_clipper import postprocess
+
+    eng = make_engine()
+    cid, d = source_clip(
+        eng,
+        seconds=3,
+        size="1280x720",
+        layout={"mode": "auto", "framing_posting": True},
+        overrides={"encode": {"x264_preset": "ultrafast"}, "title": {"duration_s": duration}},
+    )
+    _qualify(eng, cid)
+
+    async def decide(engine, clip, src, info):
+        return _decision(), None
+
+    monkeypatch.setattr(framing, "posting_decision", decide)
+    out = d / "final_en.mp4"
+    rc, err = asyncio.run(
+        postprocess.render_video(
+            eng.for_clip(cid), eng.store.clip(cid), out, height=640, title="A synthetic headline"
+        )
+    )
+    assert rc == 0, err
+    fh = round(640 * 0.33 / 2) * 2
+    card = _pixel(out, 1.0, render.size_for(640)[0] // 2, fh + int(640 * 0.012) + int(640 * 0.032) // 2)
+    white = all(v > 235 for v in card)
+    assert white is (duration > 0), card  # on: the white card under the seam; off: none
+
+
+def test_the_page_reports_what_each_finished_video_actually_used(tmp_path):
+    eng = make_engine()
+    from tests.edit_util import make_clip
+
+    cid = make_clip(eng, layout={"mode": "auto", "framing_posting": True})
+    d = eng.clip_dir(cid)
+    (d / "final_en.mp4").write_bytes(b"x")
+    dec = render.resolve_framing({"mode": "auto"}, _decision(), window={"w": 1})
+    eng.store.merge_json(
+        "clips",
+        cid,
+        "files",
+        {
+            "final": {"en": "final_en.mp4", "es": "final_es.mp4"},
+            "final_version": {"en": 1, "es": 1},
+            "final_layout": {
+                "en": {"1": render.snapshot(dec)},
+                "es": {"1": render.snapshot({"mode": "fit"})},
+            },
+        },
+    )
+    s = framing.state(eng, eng.store.clip(cid))
+    assert s["finals"] == {"en": {"mode": "fill", "framing_skipped": None}}  # es has no file: not reported
+    assert s["posting_layout"]["asked"] is True

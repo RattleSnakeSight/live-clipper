@@ -163,6 +163,13 @@ class Languages(_M):
 
 
 class Framing(_M):
+    posting: bool = Field(
+        False, description=(
+            "Use automatic framing (camera on top, game filling the rest) for the posted video of NEW gaming "
+            "clips. Only clips cut after this is turned on, only when the gameplay check found the game on "
+            "screen and only when the camera is found with confidence; every other clip keeps the standard "
+            "layout. The gameplay check looks for the game of the selection format, so a game needs a "
+            "matching format before this can apply to it."))
     auto_preview: bool = Field(
         False, description=(
             "Make an automatic framing preview (camera on top, game filling the rest) for each new clip. "
@@ -357,4 +364,6 @@ class EditSettings:
             frac = self.values["facecam"]["split_frac"]
             if frac != SPLIT_FRAC and "facecam_frac" not in L:
                 L["facecam_frac"] = frac
+            if (self.values.get("framing") or {}).get("posting"):
+                L["framing_posting"] = True         # recorded at creation: clips cut earlier are never framed
         return L

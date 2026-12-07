@@ -78,6 +78,22 @@ def resolve(L: dict, det: dict | None = None, now: float | None = None, window: 
     return {**L, "resolved": r}
 
 
+def resolve_framing(L: dict, decision: dict, now: float | None = None, window: dict | None = None) -> dict:
+    """The clip layout with a confident automatic framing decision (live_clipper.framing) as its resolved layout:
+    every later render of the same window (finals in each language, re-renders) uses the same framing."""
+    r = {**decision["layout"], "framing_version": decision.get("version"), "fallback": None,
+         "framing": {"status": decision.get("status"), "game_note": (decision.get("game") or {}).get("note"),
+                     "inset": (decision.get("camera") or {}).get("inset")},
+         "layout_version": LAYOUT_VERSION, "resolved_at": round(now or time.time(), 3), "window": window}
+    return {**L, "resolved": r}
+
+
+def framing_decided(L) -> bool:
+    """A "fill" layout that is the clip's own framing decision (not a raw layout from an edit or a preset)."""
+    e = effective(L)
+    return e.get("mode") == "fill" and bool(e.get("framing_version")) and bool((L or {}).get("resolved"))
+
+
 def preview_layout(L: dict) -> dict:
     """Provisional decision for the cut-time preview only, without probing any frames: always the whole frame (a
     calibrated area is never used before it is validated). The first final decides on the full clip window."""
@@ -104,11 +120,18 @@ def snapshot(L) -> dict:
     """The per-render record (files.final_layout[lang][media_version]): what this exact render used."""
     e = effective(L)
     mode = e.get("mode", "fit")
-    return {"layout_version": LAYOUT_VERSION, "requested": (L or {}).get("mode", "fit"), "mode": mode,
+    if mode == "fill" and not framing_decided(L):
+        mode = "fit"                                # what a final actually renders for a raw fill layout
+    snap = {"layout_version": LAYOUT_VERSION, "requested": (L or {}).get("mode", "fit"), "mode": mode,
             "facecam": e.get("facecam") if mode in ("split", "stack") else None,
             "facecam_frac": (float(e.get("facecam_frac", SPLIT_FRAC)) if mode == "split" else
                              float(e.get("facecam_frac", DEFAULT_LAYOUT["facecam_frac"])) if mode == "stack" else None),
             "fallback": e.get("fallback"), "confidence": (e.get("detector") or {}).get("confidence")}
+    if mode == "fill":                              # automatic framing: recorded only when it applies
+        snap["framing"] = e.get("framing")
+    if e.get("framing_skipped"):
+        snap["framing_skipped"] = e["framing_skipped"]
+    return snap
 
 
 def split_ass(src, dst, layout) -> str:
@@ -189,7 +212,7 @@ def layout_filter(layout: dict | None, out_h: int, *, ass: str | None = None,
     H = _even(out_h)
     W = _even(H * 9 / 16)
     mode = L["mode"]
-    if mode == "fill" and not private:              # framing previews only: never a posted final
+    if mode == "fill" and not (private or framing_decided(layout)):   # never a raw fill layout in a final
         raw, L, layout = {}, {**DEFAULT_LAYOUT}, {"mode": "fit"}
         mode = "fit"
     if mode == "fill" and raw.get("camera") and raw.get("game"):

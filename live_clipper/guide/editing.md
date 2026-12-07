@@ -26,14 +26,30 @@ camera on top and the game filling the rest of the picture. Click "Make framing 
 version"). The app finds the streamer's face and the edges of the camera in the clip itself, keeps the game
 crop clear of the camera, and lists what it decided and anything it was unsure about.
 
-- The preview is never posted. Posting, Automatic mode included, keeps sending the clip's standard video; the
-  panel says which layout that is.
+- The preview itself is a private file and is never posted. The panel says which layout the posted video
+  uses.
 - When the camera cannot be found, moves during the clip or looks unusual, the preview keeps the whole frame
   and says the clip needs a person to look. Nothing is hidden on a guess.
 - A preview goes out of date when the clip changes (trim, captions, title or preset); make it again.
 - The files stay in the clip's own folder and are removed with the clip by storage cleanup.
 - A preset can make a preview for every new clip: turn on "Auto preview" under Framing in the preset. It is
   off by default.
+
+### Using automatic framing for posted gaming clips
+
+Turn on "Posting" under Framing in a preset to let the posted video of new gaming clips use automatic
+framing. It is off by default and applies only when all of these hold:
+
+- the clip was cut after the switch was turned on (older clips keep their layout);
+- the gameplay check found the game on screen in this clip. That check looks for the game of the selection
+  format, so a game needs a matching format first; clips of other games keep the standard layout;
+- the camera was found with confidence. When it was not, or the analysis failed, the clip keeps the standard
+  layout and the clip page says why.
+
+The decision is made before the clip's first finished video, so nothing is posted in another layout first,
+and every language version of the clip uses the same framing. Choosing another framing in "Change this clip"
+replaces it for that clip. The posting rules stay as they are: the gameplay check, the two hours between a
+streamer's posts and one post per moment on each account.
 
 ## Rules of the editor
 

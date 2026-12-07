@@ -391,7 +391,8 @@ async function renderClip(main, id) {
 
 // Automatic framing: a PRIVATE preview (camera on top, game filling the rest). Never posted: posting, Automatic
 // included, keeps sending the standard video. Everything it makes stays in the clip's framing/ folder.
-const POSTED_LOOK = { split: 'camera on top, the whole game frame below', fit: 'the whole frame', crop: 'a centre crop', stack: 'camera and game stacked' };
+const POSTED_LOOK = { fill: 'automatic framing: camera on top, the game filling the rest', split: 'camera on top, the whole game frame below',
+  fit: 'the whole frame', crop: 'a centre crop', stack: 'camera and game stacked' };
 function framingPanel(clip, enc, removed) {
   const status = h('p', { class: 'small', role: 'status', 'aria-live': 'polite' }, 'Looking for a framing preview…');
   const posted = h('p', { class: 'small' });
@@ -413,7 +414,7 @@ function framingPanel(clip, enc, removed) {
   fullBtn.addEventListener('click', make('full'));
   const el = h('section', { class: 'panel', id: 'clip-framing', 'aria-labelledby': 'fr-title' },
     h('h2', { id: 'fr-title' }, 'Automatic framing (preview only)'),
-    h('p', { class: 'small' }, 'A private look at this clip with the camera on top and the game filling the rest. It is never posted.'),
+    h('p', { class: 'small' }, 'A private look at this clip with the camera on top and the game filling the rest.'),
     posted, status, why, video,
     h('div', { class: 'row', style: 'margin-top: 8px' }, previewBtn, fullBtn, fullLink), out);
   let shownUrl = null;
@@ -438,7 +439,15 @@ function framingPanel(clip, enc, removed) {
     let s;
     try { s = await get(`/clips/${enc}/framing`); } catch (e) { status.textContent = `The framing preview cannot be checked right now (${e.message}).`; return; }
     const look = POSTED_LOOK[s.posting_layout?.mode] || s.posting_layout?.mode || 'the standard layout';
-    posted.textContent = `Posting is not affected: the standard video (${look}) is what gets posted, also in Automatic mode.`;
+    const pl = s.posting_layout || {};
+    const finals = Object.entries(s.finals || {});
+    const name = (m) => POSTED_LOOK[m] || m || 'the standard layout';
+    const parts = finals.map(([lg, x]) => (finals.length > 1 ? `${LANG_NAMES[lg] || lg}: ${name(x.mode)}` : name(x.mode)));
+    const skipped = finals.map(([, x]) => x.framing_skipped).find(Boolean) || pl.framing_skipped;
+    posted.textContent = (finals.length ? `The finished video that posting sends uses ${parts.join('; ')}`
+      : `No finished video yet. When it is made it will use ${look}`) + ', also in Automatic mode.'
+      + (skipped ? ` Automatic framing was asked for but not used: ${skipped}.` : '')
+      + ' This preview is a separate private file and is never posted.';
     const d = s.decision;
     const pv = s.outputs.preview;
     const running = s.state === 'running';

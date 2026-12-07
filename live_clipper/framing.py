@@ -360,6 +360,13 @@ def state(engine, clip: dict) -> dict:
         if outs
         else "none"
     )
+    files = clip.get("files") or {}
+    finals = {}
+    for lang, name in (files.get("final") or {}).items():
+        ver = str((files.get("final_version") or {}).get(lang, ""))
+        snap = ((files.get("final_layout") or {}).get(lang) or {}).get(ver)
+        if snap and (engine.clip_dir(cid) / name).is_file():
+            finals[lang] = {"mode": snap.get("mode"), "framing_skipped": snap.get("framing_skipped")}
     posted = render.snapshot(clip.get("layout"))
     return {
         "state": st,
@@ -367,7 +374,13 @@ def state(engine, clip: dict) -> dict:
         "error": data.get("error"),
         "outputs": outs,
         "running_size": _sizes.get(cid) if running else None,
-        "posting_layout": {"mode": posted["mode"], "fallback": posted["fallback"]},
+        "posting_layout": {  # what the next render would use (no final yet, or a language still missing)
+            "mode": posted["mode"],
+            "fallback": posted["fallback"],
+            "framing_skipped": posted.get("framing_skipped"),
+            "asked": bool((clip.get("layout") or {}).get("framing_posting")),
+        },
+        "finals": finals,  # what each existing finished video actually used (its per-render record)
     }
 
 
@@ -540,7 +553,8 @@ async def make(engine, clip_id: int, size: str = "preview") -> dict:
             return {}
         out.parent.mkdir(exist_ok=True)
         rc, err = await postprocess.render_video(
-            engine, view, out, height=height, lang=lang, title=title, private=True, title_secs=HEADLINE_S
+            engine, view, out, height=height, lang=lang, title=title, private=True,
+            title_secs=HEADLINE_S if getattr(engine.settings, "title_secs", 2.8) > 0 else 0.0
         )
     if rc != 0:
         raise RuntimeError(f"the framing render failed: {(err or '')[-200:]}")
@@ -563,6 +577,45 @@ async def make(engine, clip_id: int, size: str = "preview") -> dict:
     data.setdefault("outputs", {})[size] = {"made_at": time.time(), "fingerprint": fp, "height": height}
     _write(engine, clip_id, data)
     return data
+
+
+GAMING_KINDS = ("gameplay", "reaction")               # editorial kinds with the game on screen
+
+
+async def posting_decision(
+    engine, clip: dict, src: Path, info: dict | None
+) -> tuple[dict | None, str | None]:
+    """At the first final of a clip (or a new window after an edit): (decision, None) when the posted
+    video may use automatic framing, else (None, why); why is None when the clip never asked for it.
+    Required, all of them: the clip was created while its preset had framing.posting on
+    (layout.framing_posting); it was not already decided with the standard layout; the gameplay check
+    qualified it with the game on screen; and the framing decision is confident ("automatic")."""
+    lay = clip.get("layout") or {}
+    if not lay.get("framing_posting") or (lay.get("resolved") or {}).get("mode") not in (None, "fill"):
+        return None, None
+    from . import editorial
+
+    ed = editorial.current(clip) or {}  # valid for this cut and check version only
+    if ed.get("state") != "qualified" or ed.get("kind") not in GAMING_KINDS:
+        return None, (
+            "the gameplay check has not found the game on screen for this cut (it checks the game of the "
+            "selection format), so the standard layout is used"
+        )
+    if not info:
+        return None, "the source could not be read for framing, so the standard layout is used"
+    f = clip.get("files") or {}
+    try:
+        dur = float(f.get("duration") or 1)
+        F, _times = await frames(src, float(f.get("trim_in") or 0), dur, info["w"], info["h"],
+                                 max(8, min(MAX_FRAMES, int(dur * 1.5))))
+        dec = await asyncio.to_thread(analyze, F, info["w"], info["h"])
+    except Exception as e:  # noqa: BLE001 - framing never blocks a final: the standard layout is used
+        log.warning("framing for the posted video of clip %s failed: %s", clip.get("id"), e)
+        return None, "the framing analysis could not finish, so the standard layout is used"
+    if dec["status"] != "automatic" or dec["layout"].get("mode") != "fill":
+        reasons = "; ".join(dec["uncertain"] + dec["fallbacks"]) or "the framing was not certain"
+        return None, f"framing not used ({reasons}), so the standard layout is used"
+    return dec, None
 
 
 def maybe_auto(engine, clip_id: int) -> None:

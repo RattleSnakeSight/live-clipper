@@ -72,32 +72,41 @@ async def run_ffmpeg(args: list[str], cwd: str | None = None) -> tuple[int, str]
 async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str | None = None,
                        title: str | None = None, private: bool = False,
                        title_secs: float | None = None) -> tuple[int, str]:
-    """private=True only for live_clipper.framing's previews (the "fill" layout); every other render treats a "fill"
-    layout as the whole frame, so it can never reach a final that is posted."""
+    """private=True only for live_clipper.framing's previews. A "fill" layout (automatic framing) is rendered only
+    by private previews or when it is the clip's own framing decision (layout.resolved from live_clipper.framing,
+    made at the first final when the preset's framing.posting is on and the clip is a confident gaming clip);
+    anything else treats it as the whole frame."""
     d = engine.clip_dir(clip["id"])
     f = clip["files"]
     s = engine.settings                        # optional preset values default to the original constants
     ass = str(d / clip["captions"][lang]["ass"]) if lang and clip["captions"].get(lang, {}).get("ass") else None
-    hook = f"hook_{lang or 'x'}_{os.getpid()}_{time.monotonic_ns() % 10**9}.txt" if title else None
-    if hook and private:                       # framing previews: one short line per card, LF only (no CR glyphs)
-        lines = wrap_title(title, 26).splitlines()
-        hook = [f"hook_{lang or 'x'}{chr(97 + i)}_{os.getpid()}_{time.monotonic_ns() % 10**9}.txt"
-                for i in range(len(lines))]
+    hooks: list = []                           # headline files written for this render (removed on every path)
     tmp = out.with_name(f"{out.stem}.{os.getpid()}.{time.monotonic_ns()}.part.mp4")   # unique per render
     temps: list = []
     mt = getattr(engine, "maintenance", None)
     cold = getattr(engine, "cold", None)
     if cold is not None and f.get("source"):   # an original released to the cold tier comes back (verified) first
         await cold.ensure_local_async(clip["id"], f["source"])
-    try:                                       # temp files are removed on every path, exceptions included
-        if isinstance(hook, list):
-            for name, line in zip(hook, lines):
+
+    def write_hook(fill: bool):
+        """The headline as UTF-8 files with fixed safe names: ffmpeg runs in the clip folder and reads them via
+        drawtext textfile=, so no punctuation in the text can reach the filtergraph parser. A filled layout gets one
+        short line per card (LF only)."""
+        if not title:
+            return None
+        tag = f"{os.getpid()}_{time.monotonic_ns() % 10**9}"
+        if fill:
+            for i, line in enumerate(wrap_title(title, 26).splitlines()):
+                name = f"hook_{lang or 'x'}{chr(97 + i)}_{tag}.txt"
                 (d / name).write_bytes(line.encode("utf-8"))
-        elif hook:
-            # the hook goes to a UTF-8 file with a fixed safe name; ffmpeg runs in the clip folder and reads it via
-            # drawtext textfile=, so no punctuation in the text can reach the filtergraph parser
-            (d / hook).write_text(wrap_title(title, getattr(s, "title_wrap", 20)), encoding="utf-8")
-        from . import facecam, render
+                hooks.append(name)
+            return list(hooks)
+        name = f"hook_{lang or 'x'}_{tag}.txt"
+        (d / name).write_text(wrap_title(title, getattr(s, "title_wrap", 20)), encoding="utf-8")
+        hooks.append(name)
+        return name
+    try:                                       # temp files are removed on every path, exceptions included
+        from . import facecam, framing, render
         src_path = d / f["source"]
         info = await asyncio.to_thread(facecam.probe, src_path)
         lay = clip.get("layout") or {}
@@ -106,13 +115,20 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
         decide = render.needs_detection(lay, win)  # first final, or a different window (trim): decide on it
 
         def build(lay):
+            eff = render.effective(lay)
+            fill = eff.get("mode") == "fill" and (private or render.framing_decided(lay))
             sub = ass
-            if sub and render.effective(lay).get("mode") == "split":   # captions below the seam, never on play
+            if sub and eff.get("mode") == "split":   # captions below the seam, never on play
                 split_name = f"split_{lang or 'x'}_{os.getpid()}_{time.monotonic_ns() % 10**9}.ass"
                 sub = render.split_ass(sub, d / split_name, lay)
                 temps.append(d / split_name)
-            graph = layout_filter(lay, height, ass=sub, title_file=hook, font=TITLE_FONT, private=private,
-                                  title_secs=title_secs if title_secs is not None else getattr(s, "title_secs", 2.8),
+            # the preset's title duration; 0 turns the headline off for every layout. A filled layout shows it
+            # for framing.HEADLINE_S (the approved 5 s) whenever it is on.
+            secs = title_secs if title_secs is not None else getattr(s, "title_secs", 2.8)
+            if fill and secs > 0:
+                secs = framing.HEADLINE_S
+            graph = layout_filter(lay, height, ass=sub, title_file=write_hook(fill) if secs > 0 else None,
+                                  font=TITLE_FONT, private=private, title_secs=secs,
                                   fps=render.fps_cap(s.output_fps, (info or {}).get("fps")))
             seek = ["-ss", f"{f['trim_in']:.3f}", "-i", str(d / f["source"])]
             if getattr(s, "accurate_seek", False):  # opt-in: output-side seek, video starts exactly at trim_in
@@ -125,10 +141,16 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
         args = None if decide else build(lay)
         async with (mt.media_slot() if mt else contextlib.nullcontext()):    # bounded encodes; wait at critical disk
             if decide:                             # the auto decision on the FULL window, inside the media slot
-                det = await facecam.detect_async(facecam.window_samples(src_path, float(f.get("trim_in") or 0),
-                                                                        float(f.get("duration") or 1)),
-                                                 info, rect=lay.get("facecam"))
-                lay = render.resolve(lay, det, window=win)
+                dec, why = await framing.posting_decision(engine, clip, src_path, info)
+                if dec:
+                    lay = render.resolve_framing(lay, dec, window=win)
+                else:
+                    det = await facecam.detect_async(facecam.window_samples(src_path, float(f.get("trim_in") or 0),
+                                                                            float(f.get("duration") or 1)),
+                                                     info, rect=lay.get("facecam"))
+                    lay = render.resolve(lay, det, window=win)
+                    if why:                        # the preset asked for framing: say why it is not used
+                        lay["resolved"]["framing_skipped"] = why
                 clip["layout"] = lay               # the caller persists it (edits stage it with the rest)
                 if not clip.get("_staged"):
                     cur = engine.store.clip(clip["id"]) or {}
@@ -140,7 +162,7 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
             os.replace(tmp, out)
         return rc, err
     finally:
-        for name in hook if isinstance(hook, list) else [hook] if hook else []:
+        for name in hooks:
             (d / name).unlink(missing_ok=True)
         for t_ in temps:
             t_.unlink(missing_ok=True)
