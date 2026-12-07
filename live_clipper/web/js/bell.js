@@ -35,7 +35,7 @@ export function initBell() {
     }
     if (items && items.length) {
       parts.push(h('p', { class: 'small' }, 'These subtitles need a look: words that may have been repeated by '
-        + 'mistake, or a subtitle that would sit under the platform's own buttons or caption. Open the clip to check '
+        + 'mistake, or a subtitle that would sit under the buttons or caption a platform adds. Open the clip to check '
         + 'them; it is not posted until you do.'));
       parts.push(h('ul', { class: 'bell-list' }, items.map((it) => h('li', {},
         h('p', { class: 'bell-title' }, it.title),

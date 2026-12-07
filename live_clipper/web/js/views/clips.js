@@ -206,8 +206,8 @@ function subtitleCheck(clip) {
   });
   return h('section', { class: 'panel', id: 'subtitle-check', 'aria-labelledby': 'sc-title' },
     h('h2', { id: 'sc-title' }, 'Subtitles to check before posting'),
-    h('p', {}, 'These words may have been repeated by mistake, or would sit under the platform's own buttons or '
-      + 'caption. This clip is not posted, by any route, until you check it.'),
+    h('p', {}, 'These words may have been repeated by mistake, or would sit under the buttons or caption a '
+      + 'platform adds. This clip is not posted, by any route, until you check it.'),
     h('ul', {}, items),
     h('p', {}, 'Play the clip around these times. If a word is wrong, fix it in the captions below and save (that makes '
       + 'a new video to check). Then mark the subtitles as checked.'),
