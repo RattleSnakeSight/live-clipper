@@ -212,3 +212,66 @@ def test_the_graph_renders_every_kind_of_part_into_one_continuous_vertical_video
         ).stdout
     )["streams"][0]
     assert (st["width"], st["height"]) == (360, 640) and int(st["nb_read_frames"]) == 180
+
+
+def test_a_steady_small_camera_window_makes_a_reaction_that_waits_for_a_person():
+    cam = face(0.12, y=0.12, h=0.08)
+    watched = face(0.35, y=0.45, h=0.25)
+    host = face(0.5, y=0.35, h=0.3)
+    faces = frames(40, cam, watched) + frames(40, host)  # watching for 10 s, then the host alone
+    times = [(i + 0.5) / T.FPS for i in range(80)]
+    found = T.inset(faces)
+    assert found and found[0]["h"] < T.SMALL and len(found[1]) == 40
+    parts = T.plan(faces, times, W, H, 20.0)
+    assert [p["kind"] for p in parts] == ["reaction", "follow"], parts
+    r = parts[0]
+    assert r["flags"] == [T.RIGHTS] and parts[1]["flags"] == []
+    x, y, w, h = r["content"]
+    cam_bottom = (r["cam"][1] + r["cam"][3]) * H
+    assert (
+        y >= cam_bottom - 2 or x >= (r["cam"][0] + r["cam"][2]) * W - 2
+    )  # the camera window is not shown twice
+    assert 0 <= x and x + w <= W and 0 <= y and y + h <= H
+    rec = {
+        **OK,
+        "duration": 20.0,
+        "parts": [{k: p[k] for k in ("start", "end", "kind", "flags")} for p in parts],
+    }
+    assert "another person's video" in T.verified(rec)
+    assert T.inset(frames(40, watched)) is None  # one big face is a person, not a camera window
+
+
+def test_a_change_of_part_inside_a_dissolve_moves_to_the_first_settled_frame():
+    import numpy as np
+
+    times = [(i + 0.5) / T.FPS for i in range(40)]
+    F = np.zeros((40, 18, 32, 3), "uint8")
+    F[20:] = 200
+    for k, v in ((20, 60), (21, 120), (22, 170)):  # a gradual change over three frames
+        F[k] = v
+    parts = [{"start": 0.0, "end": 5.0}, {"start": 5.0, "end": 10.0}]
+    T._after_dissolves(parts, F, times)
+    assert parts[0]["end"] == parts[1]["start"] == 6.0  # after the last changing frame (5.875 s)
+    still = [{"start": 0.0, "end": 5.0}, {"start": 5.0, "end": 10.0}]
+    T._after_dissolves(still, np.zeros((40, 18, 32, 3), "uint8"), times)
+    assert still[1]["start"] == 5.0
+
+
+def test_numbers_that_are_not_finite_are_not_a_record():
+    for v in (float("nan"), float("inf"), -float("inf")):
+        assert T.verified({**OK, "duration": v})
+        assert T.verified({**OK, "parts": [{**FOLLOW, "end": v}, STACK]})
+        assert T.verified({**OK, "parts": [FOLLOW, {**STACK, "start": v}]})
+
+
+def test_the_bell_names_the_talking_clip_reason_not_a_camera_split():
+    from live_clipper import attention
+
+    why = FR.TALK_HOLD.format(why="a part (reaction) needs a person: " + T.RIGHTS)
+    item = attention.build([], [], {}, None, None, 0, [], [{"clip_id": 7, "why": why, "title": "x"}])[0]
+    assert "talking on camera" in item["what"] and "camera split" not in item["what"]
+    assert "another person" in item["why"] and item["action"]["label"] == "Open the clip"
+    game = attention.build(
+        [], [], {}, None, None, 0, [], [{"clip_id": 8, "why": "held for review: the camera split"}]
+    )
+    assert "camera split" in game[0]["what"] and game[0]["action"]["label"] == "Pick the layout"

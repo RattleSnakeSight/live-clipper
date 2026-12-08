@@ -71,7 +71,7 @@ def test_a_talking_clip_always_waits_whatever_its_video_or_verdict_says():
     assert FR.reason(game) is None  # games unchanged
 
 
-TALKED = {"requested": "talk", "mode": "talk", "talk_version": 1, "duration": 30.0,
+TALKED = {"requested": "talk", "mode": "talk", "talk_version": 2, "duration": 30.0,
           "parts": [{"start": 0.0, "end": 30.0, "kind": "follow", "flags": []}]}  # a verified talk video
 
 

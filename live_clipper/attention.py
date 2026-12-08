@@ -179,17 +179,22 @@ def build(
                 "at": s.get("created_at"),
             }
         )
-    for f in framing or []:  # framing_review: a gaming clip that would post with the whole frame
+    from .framing_review import TALK_HOLD
+
+    for f in framing or []:  # framing_review: a gaming clip that would post the whole frame, or a talk clip
+        talk = str(f.get("why") or "").startswith(TALK_HOLD.split("(")[0])
         out.append(
             {
                 "key": f"framing:{f['clip_id']}",
                 "type": "Layout check",
                 "kind": "hold",
                 "subject": f.get("title") or f"Clip {f['clip_id']}",
-                "what": "Held before posting: the camera split could not be confirmed, so it would post "
-                "with the whole frame.",
+                "what": ("Held before posting: the layout of this clip of people talking on camera is not "
+                         "verified." if talk else "Held before posting: the camera split could not be "
+                         "confirmed, so it would post with the whole frame."),
                 "why": _trim(f.get("why")) or "No camera split was found.",
-                "action": {"label": "Pick the layout", "link": f"#/clips/{f['clip_id']}"},
+                "action": {"label": "Open the clip" if talk else "Pick the layout",
+                           "link": f"#/clips/{f['clip_id']}"},
                 "at": f.get("created_at"),
             }
         )

@@ -897,6 +897,8 @@ class EditService:
                                          "listed and mark the subtitles as checked. Then post it.")
             from . import framing_review
 
+            if framing_review.talk(c) and (why := framing_review.reason(c, lang)):
+                raise HTTPException(409, why[0].upper() + why[1:])
             if framing_review.pending(c, lang):
                 raise HTTPException(409, "Pick this clip's layout first: its camera split could not be "
                                          "confirmed. Choose the layout on this page, then post it.")
