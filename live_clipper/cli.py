@@ -135,7 +135,8 @@ def cmd_start(args) -> int:
 
         threading.Thread(target=opener, daemon=True).start()
         return supervisor.main(["--port", str(port)])
-    subprocess.Popen([sys.executable, "-m", "live_clipper.supervisor", "--port", str(port)], **spawn_kwargs())
+    cmd = [sys.executable, "-P", "-m", "live_clipper.supervisor", "--port", str(port)]  # -P: not cwd's code
+    subprocess.Popen(cmd, **spawn_kwargs())
     if not _wait(lambda: _health(port), 60):
         print("Live Clipper did not start. See `live-clipper logs`.")
         return 1
@@ -301,7 +302,7 @@ def cmd_update(args) -> int:
     rc = subprocess.call([sys.executable, "-m", "pip", "install", "--upgrade", source])
     if was_running:  # the new version, from the same environment; it checks for updates as it starts
         flags = ["--no-browser"] if args.no_browser else []
-        subprocess.call([sys.executable, "-m", "live_clipper", "start", *flags])
+        subprocess.call([sys.executable, "-P", "-m", "live_clipper", "start", *flags])
     return rc
 
 

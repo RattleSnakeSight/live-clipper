@@ -20,7 +20,8 @@ def launch_command() -> list[str]:
     if os.name == "nt" and (exe.parent / "pythonw.exe").exists():
         exe = exe.parent / "pythonw.exe"  # no console window flash at login
     home = os.environ.get("LIVE_CLIPPER_HOME")
-    return [str(exe), "-m", "live_clipper", *(["--home", home] if home else []), "start", "--no-browser"]
+    home_args = ["--home", home] if home else []
+    return [str(exe), "-P", "-m", "live_clipper", *home_args, "start", "--no-browser"]
 
 
 def _systemd_quote(arg: str) -> str:

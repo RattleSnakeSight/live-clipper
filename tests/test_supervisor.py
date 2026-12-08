@@ -155,3 +155,8 @@ def test_worker_refuses_non_loopback_bind(monkeypatch):
         check_host("0.0.0.0")
     monkeypatch.setenv("LIVE_CLIPPER_ALLOW_REMOTE", "1")
     check_host("0.0.0.0")
+
+
+def test_the_worker_never_imports_code_from_the_folder_it_was_started_in():
+    cmd = Supervisor(get_paths(), 8765).cmd  # -P: a start inside a checkout still runs the installed app
+    assert cmd[:4] == [sys.executable, "-P", "-m", "live_clipper.worker"]

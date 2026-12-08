@@ -36,7 +36,7 @@ class Supervisor:
     def __init__(self, paths: Paths, port: int, cmd: list[str] | None = None, *, heartbeat_timeout=60.0,
                  max_backoff=60.0, healthy_reset=300.0, poll=1.0, stop_grace=10.0):
         self.paths, self.port = paths, port
-        self.cmd = cmd or [sys.executable, "-m", "live_clipper.worker", "--port", str(port)]
+        self.cmd = cmd or [sys.executable, "-P", "-m", "live_clipper.worker", "--port", str(port)]
         self.heartbeat_timeout, self.max_backoff = heartbeat_timeout, max_backoff
         self.healthy_reset, self.poll, self.stop_grace = healthy_reset, poll, stop_grace
         self.proc: subprocess.Popen | None = None
