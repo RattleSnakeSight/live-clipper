@@ -628,8 +628,9 @@ class EditService:
             framing_held = []
             from . import framing_review
 
-            sql = ("SELECT id FROM clips WHERE status = 'ready' AND (instr(files, '\"fit\"') > 0 "
-                   "OR instr(layout, '\"fit\"') > 0) ORDER BY created_at DESC")  # narrowed by the rule below
+            sql = ("SELECT id FROM clips WHERE status = 'ready' "
+                   "AND json_extract(files, '$.final') IS NOT NULL "
+                   "ORDER BY created_at DESC")  # every finished clip: a missing video record holds too
             for row in e.store.q(sql):
                 c = e.store.clip(row["id"])
                 if c and not SR.gone(c) and (why := framing_review.reason(c)):

@@ -5,7 +5,8 @@ explicit Publish, a forced hand-off, the Notifications bell; the private sender 
 and claim).
 
 What is checked is the finished video itself: files.final_layout[lang][final_version] (render.snapshot,
-written by every render), so a layout chosen afterwards counts only once a matching video has been rendered.
+written by every render), so a layout chosen afterwards counts only once a matching video has been rendered;
+a missing, malformed or other-version record proves nothing and holds a gaming clip.
 A clip is gaming when its preset asked for the camera split (layout.framing_posting) or the gameplay check
 found the game on screen. A person's deliberate choice of the whole frame (requested "fit") is respected;
 other formats (talk, IRL) are never held here."""
@@ -24,18 +25,20 @@ def gaming(clip: dict) -> bool:
     return (editorial.current(clip) or {}).get("kind") in GAMING_KINDS
 
 
+MISSING = "there is no record of how this finished video was made"
+
+
 def _rendered(clip: dict, lang: str) -> dict | None:
-    """The layout record of the finished video of `lang` as it is now, or None when there is none."""
+    """The layout record of the finished video of `lang` as it is now; None when there is no video. A
+    missing, malformed or other-version record cannot prove a split: it reads as a whole-frame video."""
     files = clip.get("files") or {}
     if not (files.get("final") or {}).get(lang):
         return None
     version = str((files.get("final_version") or {}).get(lang, ""))
-    snap = ((files.get("final_layout") or {}).get(lang) or {}).get(version)
-    if snap is None:  # a video made before the record existed: judged by the layout it was made from
-        lay = clip.get("layout") or {}
-        res = lay.get("resolved") or {}
-        return {"requested": lay.get("mode", "fit"), "mode": res.get("mode", "fit"),
-                "framing_skipped": res.get("framing_skipped"), "fallback": res.get("fallback")}
+    record = (files.get("final_layout") or {}).get(lang)
+    snap = record.get(version) if isinstance(record, dict) else None
+    if not isinstance(snap, dict) or not isinstance(snap.get("mode"), str):
+        return {"requested": "auto", "mode": "fit", "framing_skipped": MISSING}
     return snap
 
 

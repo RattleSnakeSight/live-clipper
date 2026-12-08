@@ -43,8 +43,17 @@ def test_the_rule_reads_the_finished_video():
     assert FR.reason(clip(layout={"mode": "auto"})) is None  # not gaming: other formats are not held here
     played = {"editorial": {"version": editorial.VERSION, "kind": "gameplay"}}
     assert FR.reason(clip(layout={"mode": "auto"}, trigger=played)) is not None  # gaming without the flag
-    legacy = {"layout": {**AUTO, "resolved": {"mode": "fit"}}, "files": {"final": {"en": "f.mp4"}}}
-    assert FR.reason(legacy) is not None  # a video made before the record existed: judged by its layout
+    no_record = {"layout": {**AUTO, "resolved": {"mode": "split"}}, "files": {"final": {"en": "f.mp4"}}}
+    assert FR.MISSING in FR.reason(no_record)  # nothing proves the split, whatever the layout says now
+    stale = clip(SPLIT, {"mode": "split", "framing_posting": True})
+    stale["files"]["final_version"]["en"] = 2  # the record names an older video
+    assert FR.MISSING in FR.reason(stale)
+    malformed = clip(layout={"mode": "auto"}, trigger=played)
+    malformed["files"]["final_layout"] = {"en": "not a record"}
+    assert FR.MISSING in FR.reason(malformed)
+    talk = clip(layout={}, trigger={"editorial": {"version": editorial.VERSION, "kind": "talk"}})
+    talk["files"]["final_layout"] = {}
+    assert FR.reason(talk) is None  # not gaming: a missing record holds nothing here
     assert FR.reason({"layout": AUTO}) is None and FR.reason(None) is None  # no video yet: nothing to send
 
 
