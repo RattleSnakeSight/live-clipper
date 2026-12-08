@@ -15,6 +15,9 @@ from publish_util import World, make_clip, no_keyring, sb  # noqa: F401
 from live_clipper.maintenance import MB, Maintenance, _size
 from live_clipper.store import Store as ClipStore
 
+# what every final render records (render.snapshot): here a camera split
+RENDERED = {"final_version": {"en": 1}, "final_layout": {"en": {"1": {"requested": "auto", "mode": "split"}}}}
+
 
 class Rig:
     def __init__(self, sb, tmp_path):
@@ -43,7 +46,7 @@ class Rig:
             (d / name).write_bytes(b"\x00\x00\x00\x18ftypmp42" + os.urandom(mb * MB // len(files)))
         self.clips.merge_json("clips", cid, "files", {                 # as the app records what it wrote
             **{k: n for k, n in (("source", "source.ts"), ("preview", "preview.mp4")) if n in files},
-            **({"final": {"en": "final_en.mp4"}} if "final_en.mp4" in files else {})})
+            **({"final": {"en": "final_en.mp4"}, **RENDERED} if "final_en.mp4" in files else {})})
         if review:
             self.clips.merge_json("clips", cid, "trigger", {"review": {"gameplay": {"state": review}}})
         self.m.record_clip(cid, str(d / "final_en.mp4"))

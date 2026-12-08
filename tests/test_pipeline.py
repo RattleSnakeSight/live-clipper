@@ -31,13 +31,17 @@ def setup(tmp_path, **settings):
     return s, store, Selection(store.db, store, bus), seen
 
 
+# what every final render records (render.snapshot): here a camera split
+RENDERED = {"final_version": {"en": 1}, "final_layout": {"en": {"1": {"requested": "auto", "mode": "split"}}}}
+
+
 def clip(store, ch, score=4.0, editorial=QUALIFIED, asr=ASR_EN, kind="chat_spike", **trig):
     t = {"kind": kind, "score": score, "reason": "Chat spike", "sample_messages": ["no way", "lol"],
          "editorial": editorial, **trig}
     cid = store.create_clip(ch, f"{ch}:{kind}:{time.time_ns()}", kind, t, action_time=time.time(),
                             window_start=time.time() - 18, window_end=time.time() + 12, status="ready")
     store.update("clips", cid, captions={"asr": asr, "en": {"title": "A title", "title_base": "A title"}},
-                 files={"final": {"en": "final_en.mp4"}, "duration": 30.0})
+                 files={"final": {"en": "final_en.mp4"}, "duration": 30.0, **RENDERED})
     return cid
 
 
