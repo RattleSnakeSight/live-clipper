@@ -173,7 +173,8 @@ def test_the_bell_answers_a_click_while_the_first_page_is_still_loading(seeded_s
     page = make_page()
     held = []
     page.route("**/api/channels", lambda route: held.append(route))  # the dashboard's data: not answered yet
-    page.goto(seeded_server.url + "/#/dashboard", wait_until="domcontentloaded")
+    with page.expect_request("**/api/channels"):  # the bell may be ready before the page has asked
+        page.goto(seeded_server.url + "/#/dashboard", wait_until="domcontentloaded")
     bell, panel = page.locator("#review-bell"), page.locator("#review-panel")
     page.wait_for_function("document.querySelector('#review-bell .bell-count').hidden === false")
     assert held  # the first page is still waiting for its data

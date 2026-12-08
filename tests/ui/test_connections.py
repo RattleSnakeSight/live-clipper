@@ -635,7 +635,8 @@ def test_a_refused_route_choice_shows_the_saved_choice_again_also_when_a_newer_l
             held.append((route, route.fetch()))
 
     page.route("**/api/social/route", answer)
-    panel.get_by_label("Directly, or not at all (skip Metricool)").check()
+    # click, not check(): the refusal redraws the saved choice, and check() insists the click stays checked
+    panel.get_by_label("Directly, or not at all (skip Metricool)").click()
     expect(page.get_by_text("The choice could not be saved.")).to_be_visible()
     for _ in range(100):
         if held:
