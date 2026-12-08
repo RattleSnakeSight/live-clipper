@@ -873,10 +873,10 @@ class Engine:
             m.detector.stats["merged"] += 1
             return None
         key = moments.dedupe_key(m.id, trig.kind, trig.action_time)
-        from .render import channel_layout
+        own = (m.ch.get("settings") or {}).get("layout")  # the channel's own, not CHANNEL_DEFAULTS: none -> the preset's
         clip_id = self.edit.create_clip(
             m.id, start, end, trig.action_time, kind=trig.kind, trigger={**trig.to_dict(), **stamp},
-            layout=channel_layout(m.s.get("layout")), preset_id=self.selection.preset_id(v, self.edit.presets),
+            layout=own, preset_id=self.selection.preset_id(v, self.edit.presets),
             overrides={"window": {"pre_roll_s": v["window.pre"], "post_roll_s": v["window.post"]}},
             dedupe_key=key, delay=trig.delay)
         if clip_id is None:

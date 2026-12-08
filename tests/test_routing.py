@@ -221,6 +221,7 @@ def test_a_stream_that_loses_its_evidence_is_held_and_a_gated_watch_must_be_fres
     s, store, _sel, _ = setup(tmp_path)
     routing.write(store.db, True, ["fortnite"], 0)
     eng = Engine(s, store, None)
+    eng.edit.presets.seed()  # as at every start: the shipped presets, the talk one included
     ch = store.add_channel("custom", "rtmp://x/c", "rtmp://x/c", display_name="streamer_alpha")
     m = types_ns(id=ch, ch={"format_id": None}, fmt=formats.active(), gated=False)
     ev = {**LIVE}
@@ -287,3 +288,39 @@ def test_siege_routes_only_with_the_real_built_in_format_chosen_and_otherwise_wa
     held = decide(siege, chosen=["gta-vi", "fortnite", "marvel-rivals"], docs=docs)  # Siege not ticked
     assert held["format_id"] == routing.HELD and "not chosen" in held["held"]
     assert decide(siege, channel="gta-vi", docs=docs) == {"by": "channel", "format_id": "gta-vi"}  # pinned
+
+
+def test_a_routed_just_chatting_capture_starts_with_its_presets_talk_layout(tmp_path):
+    import asyncio
+    import time
+
+    from live_clipper.engine import Engine
+    from live_clipper.events import Trigger
+
+    s, store, _sel, _ = setup(tmp_path)
+    routing.write(store.db, True, ["just-chatting"], 0)
+    eng = Engine(s, store, None)
+    eng.edit.presets.seed()  # as at every start: the shipped presets, the talk one included
+    ch = store.add_channel("custom", "rtmp://x/c", "rtmp://x/c", display_name="streamer_beta")  # no layout
+    ids = []
+
+    async def go():
+        eng.arm(ch)
+        m = eng.monitors[ch]
+
+        async def no_cut(*a):
+            return None
+
+        eng._process = no_cut
+        at = time.time() - 4
+        live = {"state": "live", "title": "chill", "category": "Just Chatting", "source": "official"}
+        m.note_status(live, 60, 60)
+        ids.append(eng.on_trigger(m, Trigger(channel_id=ch, reason="r", kind="chat_spike", burst_start=at,
+                                             action_time=at, delay=4.0, detected_at=at + 4)))
+        await asyncio.sleep(0)
+        await eng.stop()
+
+    asyncio.run(go())
+    clip = store.clip(ids[0])
+    assert clip["trigger"]["format_id"] == "just-chatting" and clip["preset_id"] == "just-chatting"
+    assert clip["layout"]["mode"] == "talk"  # the preset's layout, not the channel default "auto"
