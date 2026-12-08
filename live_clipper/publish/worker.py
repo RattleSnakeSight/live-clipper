@@ -48,6 +48,10 @@ SUBTITLES = ("held: the subtitle timing of this clip needs a look; check it on t
              "checked, then press Post to send it")
 SUBTITLES_FIRST = ("Check this clip's subtitles first: open the clip, look at the moments listed and mark the "
                    "subtitles as checked. Then press Post.")
+FRAMING = ("held: the camera split of this gaming clip could not be confirmed, so it would post with the whole "
+           "frame; pick the layout on the clip page, then press Post to send it")
+FRAMING_FIRST = ("Pick this clip's layout first: its camera split could not be confirmed. Open the clip, choose "
+                 "the layout, then press Post.")
 MANUAL_HOLD = "waiting for the user to press Post for this delivery"
 REJECTED = "the operator rejected this clip"
 HISTORY_MAX = 40
@@ -315,6 +319,18 @@ class Publisher:
         clip = {k: (json.loads(v) if isinstance(v, str) and v else v or {}) for k, v in row.items()}
         return subtitle_review.pending(clip)
 
+    def _framing_unconfirmed(self, clip_id) -> bool:
+        """A gaming clip that asked for the camera split but was finished with the whole frame
+        (live_clipper.framing_review), read from the clip row: a queued or cached delivery cannot slip past."""
+        if not self.store.q1("SELECT 1 FROM sqlite_master WHERE type='table' AND name='monitor_clips'"):
+            return False
+        row = self.store.q1("SELECT layout FROM monitor_clips WHERE id=?", clip_id)
+        if not row:
+            return False
+        from .. import framing_review
+        lay = row["layout"]
+        return framing_review.pending({"layout": json.loads(lay) if isinstance(lay, str) and lay else lay or {}})
+
     def _posting_hold(self, d: dict) -> tuple[str, str] | None:
         if self._clip_rejected(d["clip_id"]):
             return "cancelled", REJECTED
@@ -322,6 +338,8 @@ class Publisher:
             return "held", EDITING
         if self._subtitles_unchecked(d["clip_id"]):    # likewise: only marking the subtitles checked lifts it
             return "held", SUBTITLES
+        if self._framing_unconfirmed(d["clip_id"]):    # likewise: only choosing the layout lifts it
+            return "held", FRAMING
         if not d["post_approved"] and (d["mode"] == "manual" or self.mode == "manual"):
             return "held", MANUAL_HOLD
         if not d["post_approved"] and self._clip_unqualified(d["clip_id"], d.get("language")):
@@ -497,6 +515,8 @@ class Publisher:
                 raise ValueError(REJECTED)
             if self._subtitles_unchecked(d["clip_id"]):  # nothing changes: no approval is stored
                 raise ValueError(SUBTITLES_FIRST)
+            if self._framing_unconfirmed(d["clip_id"]):
+                raise ValueError(FRAMING_FIRST)
             dest = self.store.q1("SELECT * FROM publish_destinations WHERE id=?", d["destination_id"])
             self._set(did, "paused" if dest and dest["status"] == "needs_reconnect" else "queued",
                       "released by the user (manual post)", mode="manual", post_approved=1, approved_fp=fp,
@@ -518,6 +538,8 @@ class Publisher:
             return self.post(did)
         if d["status"] != "needs_confirmation" and self._subtitles_unchecked(d["clip_id"]):
             raise ValueError(SUBTITLES_FIRST)           # a read-only provider re-check stays possible
+        if d["status"] != "needs_confirmation" and self._framing_unconfirmed(d["clip_id"]):
+            raise ValueError(FRAMING_FIRST)
         if d["status"] == "needs_confirmation":
             # read-only re-check: may adopt the provider post, never uploads again
             with self.store._lock:

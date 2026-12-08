@@ -65,6 +65,10 @@ class _Publisher:
         # refused here: nothing is handed over before the subtitles are checked
         if (force or sel is None) and subtitle_review.pending(c):
             return False
+        from . import framing_review
+
+        if (force or sel is None) and framing_review.pending(c):  # likewise for an unconfirmed camera split
+            return False
         if sel is not None:
             res = None
             if not force:
@@ -621,7 +625,19 @@ class EditService:
                     channels = [mon.channel_view(c) for c in mon.store.channels()]
                 except Exception:  # noqa: BLE001 - the monitor is starting or stopped: nothing to add
                     channels = []
-            items = AT.build(subtitle_items(), rows, dests, route, summary, now, channels)
+            framing_held = []
+            from . import framing_review
+
+            sql = ("SELECT id FROM clips WHERE status = 'ready' "
+                   "AND json_extract(layout, '$.framing_posting') "
+                   "AND json_extract(layout, '$.resolved.mode') = 'fit' ORDER BY created_at DESC")
+            for row in e.store.q(sql):
+                c = e.store.clip(row["id"])
+                if c and not SR.gone(c) and (why := framing_review.reason(c)):
+                    caps = (c.get("captions") or {}).get(c.get("source_lang") or "en") or {}
+                    framing_held.append({"clip_id": c["id"], "why": why, "created_at": c.get("created_at"),
+                                         "title": caps.get("title") or c.get("title") or f"Clip {c['id']}"})
+            items = AT.build(subtitle_items(), rows, dests, route, summary, now, channels, framing_held)
             return {"count": len(items), "items": items}
 
         def subtitle_items():
@@ -878,6 +894,11 @@ class EditService:
             if subtitle_review.pending(c):
                 raise HTTPException(409, "Check this clip's subtitles first: open it, look at the moments "
                                          "listed and mark the subtitles as checked. Then post it.")
+            from . import framing_review
+
+            if framing_review.pending(c):
+                raise HTTPException(409, "Pick this clip's layout first: its camera split could not be "
+                                         "confirmed. Choose the layout on this page, then post it.")
             sent = e.publish(cid, lang)
             if not sent:
                 raise HTTPException(409, "no ready final to publish")

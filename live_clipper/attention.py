@@ -116,6 +116,7 @@ def build(
     selection: dict | None = None,
     now: float = 0.0,
     channels: list[dict] | None = None,
+    framing: list[dict] | None = None,
 ) -> list[dict]:
     """subtitles: the subtitle-review items (clip_id, title, findings, link). deliveries: real-destination
     rows {id, clip_id, clip_title, destination_id, status, last_error, updated_at}. destinations: {id, label,
@@ -162,6 +163,20 @@ def build(
                     "link": s.get("link") or f"#/clips/{s['clip_id']}",
                 },
                 "at": s.get("created_at"),
+            }
+        )
+    for f in framing or []:  # framing_review: a gaming clip that would post with the whole frame
+        out.append(
+            {
+                "key": f"framing:{f['clip_id']}",
+                "type": "Layout check",
+                "kind": "hold",
+                "subject": f.get("title") or f"Clip {f['clip_id']}",
+                "what": "Held before posting: the camera split could not be confirmed, so it would post "
+                "with the whole frame.",
+                "why": _trim(f.get("why")) or "No camera split was found.",
+                "action": {"label": "Pick the layout", "link": f"#/clips/{f['clip_id']}"},
+                "at": f.get("created_at"),
             }
         )
     dests = {d["id"]: d for d in destinations}

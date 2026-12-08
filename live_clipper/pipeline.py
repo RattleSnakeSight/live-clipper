@@ -179,9 +179,11 @@ class Selection:
         asr = (c.get("captions") or {}).get("asr")
         if why := language_policy.auto_ineligible(asr, pref, lang, fmt):
             reasons.append(why)
-        from . import routing, subtitle_review
+        from . import framing_review, routing, subtitle_review
         if subtitle_review.pending(c):
             reasons.append(subtitle_review.HOLD)
+        if why := framing_review.reason(c):
+            reasons.append(why)
         known = {r[0] for r in self.db.execute("SELECT id FROM select_formats").fetchall()}
         if routed_hold := routing.hold_reason(c, known):  # never judged by the default format instead
             reasons.insert(0, routed_hold)
