@@ -96,3 +96,12 @@ def test_peak_writes_are_coalesced_and_the_last_in_window_peak_is_kept(tmp_path,
     assert 1 <= len(writes) <= 10  # one per 2 s of chat at most, plus the final one
     assert t["score"] == max(w["score"] for w in writes) and t["score"] > 5
     assert "peak" in t["reason"] and "at onset" in t["reason"]
+
+
+def test_an_orderly_stop_right_after_the_peak_keeps_it(tmp_path, monkeypatch, no_media):
+    # a short sharp burst, then the app stops at once: the pending peak is written by the stop, not lost
+    _, rows = replay(tmp_path, monkeypatch,
+                     lambda: td.chatter(180, rate=3, users=70) + td.burst(180, n_users=38, spread=1))
+    t = rows[0]["trigger"]
+    assert t["score"] > t.get("onset_score", t["score"]) or "peak_at" in t
+    assert t["score"] >= 3

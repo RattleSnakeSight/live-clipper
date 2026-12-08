@@ -358,6 +358,7 @@ class Monitor:
             self.chat.start()
 
     async def stop(self) -> None:
+        self.engine.persist_peak(self, final=True)  # a stop (disarm, shutdown) never loses the stored peak
         tasks = [t for t in (self._watch_task, self._observe_task, self._official_task) if t]
         for t in tasks:
             t.cancel()
@@ -897,13 +898,13 @@ class Engine:
         self.clip_tasks[clip_id].add_done_callback(lambda _t, c=clip_id: self.clip_tasks.pop(c, None))
         return clip_id
 
-    def persist_peak(self, m: Monitor) -> None:
+    def persist_peak(self, m: Monitor, final: bool = False) -> None:
         """A chat spike's trigger fires at its onset, when the ratio has only just crossed the threshold; the
         detector keeps raising that same trigger's score while the reaction builds. Store each rise on the clip
         while the chat time is still inside the clip's window, so selection (which runs after the window has
         been recorded) judges the whole reaction. Never after the window: a later spike is another moment.
         Writes are coalesced (at most one per PEAK_WRITE_S of chat time); the last in-window peak is always
-        written once the window has passed."""
+        written once the window has passed, and when the monitor stops (final)."""
         p = m.peak_clip
         if p is None:
             return
@@ -913,7 +914,7 @@ class Engine:
         if now <= p["end"] and trig.score > best:
             p["pending"] = {"score": trig.score, "peak_rate": trig.peak_rate, "unique_users": trig.unique_users,
                             "peak_at": now}
-        done = now > p["end"]
+        done = final or now > p["end"]
         if p["pending"] and (done or now - p["last"] >= PEAK_WRITE_S):
             pend, onset = p["pending"], p["onset"]
             reason = re.sub(r"\(([\d.]+)× baseline", lambda g: f"(peak {pend['score']:.2f}× baseline, "
