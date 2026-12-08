@@ -28,6 +28,24 @@ def resolve_title_font() -> str | None:
 
 
 TITLE_FONT = resolve_title_font()
+SYNC_TOLERANCE_S = 0.15  # most the video and audio of a rendered file may start apart
+
+
+def av_gap(path) -> float:
+    """How far apart the first video and the first audio start in a rendered file (0 when either is absent or
+    the file cannot be probed: the encode itself reported success)."""
+    import subprocess
+
+    try:
+        p = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,start_time", "-of",
+                            "json", str(path)], capture_output=True, text=True, timeout=30)
+        starts = {s.get("codec_type"): float(s.get("start_time") or 0)
+                  for s in json.loads(p.stdout or "{}").get("streams", [])}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0.0
+    return abs(starts["video"] - starts["audio"]) if {"video", "audio"} <= starts.keys() else 0.0
+
+
 ASR_KEYS = ("language", "language_probability", "language_share_en_es", "top_language", "top_language_probability",
             "speech_s", "no_speech_prob", "speech_status", "speech_note", "windows", "check_pending", "original_check",
             "timing_review", "analysed_trim_in")
@@ -152,11 +170,17 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
             graph = layout_filter(lay, height, ass=sub, title_file=write_hook(fill) if secs > 0 else None,
                                   font=TITLE_FONT, private=private, title_secs=secs,
                                   fps=render.fps_cap(s.output_fps, (info or {}).get("fps")))
-            seek = ["-ss", f"{f['trim_in']:.3f}", "-i", str(d / f["source"])]
-            if getattr(s, "accurate_seek", False):  # opt-in: output-side seek, video starts exactly at trim_in
-                seek = seek[2:] + seek[:2]
+            seek, audio = ["-ss", f"{f['trim_in']:.3f}", "-i", str(d / f["source"])], []
+            # An input seek in an MPEG-TS recording lands on the next keyframe: the video started up to ~2 s after
+            # the audio. For a .ts (or when asked) the whole source is decoded and cut exactly inside the graph,
+            # before the subtitles and the headline, so their clock is the clip's own clock (0 at trim_in).
+            if getattr(s, "accurate_seek", False) or str(f["source"]).lower().endswith(".ts"):
+                cut = f"start={float(f['trim_in']):.3f}:duration={float(f['duration']):.3f}"
+                seek = seek[2:]
+                graph = graph.replace("[0:v]", f"[0:v]trim={cut},setpts=PTS-STARTPTS,", 1)
+                audio = ["-af", f"atrim={cut},asetpts=PTS-STARTPTS"]
             return [*seek, "-t", f"{f['duration']:.3f}",
-                    "-filter_complex", graph, "-map", "[v]", "-map", "0:a:0?",
+                    "-filter_complex", graph, "-map", "[v]", "-map", "0:a:0?", *audio,
                     "-c:v", "libx264", "-preset", s.x264_preset, "-crf", str(int(getattr(s, "render_crf", 21))),
                     "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
                     "-movflags", "+faststart", "-f", "mp4", str(tmp)]
@@ -180,6 +204,8 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
                         engine.store.update("clips", clip["id"], layout=lay)
                 args = build(lay)
             rc, err = await run_ffmpeg(args, cwd=str(d))
+        if rc == 0 and (gap := await asyncio.to_thread(av_gap, tmp)) > SYNC_TOLERANCE_S:
+            rc, err = 1, f"the rendered video and audio start {gap:.2f} s apart, so it is not used"
         if rc == 0:
             os.replace(tmp, out)
         return rc, err

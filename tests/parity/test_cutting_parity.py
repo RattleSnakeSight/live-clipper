@@ -350,25 +350,44 @@ def render_case(adapter, base_cut, tmp_path, case, settings=None):
     return rc, err, cmds, lay_after, out
 
 
+def exact_cut(args: list) -> list:
+    """The original's final command with the one deliberate change (docs/DEVIATIONS.md, "Exact cut of
+    MPEG-TS finals"): no input-side `-ss`, the same cut made inside the graph (trim + setpts before every
+    filter, so subtitles and the headline run on the clip's clock) and on the audio (atrim + asetpts)."""
+    i = args.index("-i")
+    assert args[i - 2] == "-ss", args[:4]
+    start, dur = args[i - 1], args[args.index("-t") + 1]
+    cut = f"start={start}:duration={dur}"
+    out = args[: i - 2] + args[i:]
+    g = out.index("-filter_complex") + 1
+    out[g] = out[g].replace("[0:v]", f"[0:v]trim={cut},setpts=PTS-STARTPTS,", 1)
+    a = out.index("0:a:0?") + 1
+    return out[:a] + ["-af", f"atrim={cut},asetpts=PTS-STARTPTS"] + out[a:]
+
+
 @pytest.mark.parametrize("case", INP["final_renders"]["cases"], ids=lambda c: c["id"])
 def test_final_render(adapter, base_cut, tmp_path, case):
     exp = REF["final_renders"][case["id"]]
     rc, err, cmds, lay_after, out = render_case(adapter, base_cut, tmp_path, case)
     assert rc == exp["rc"] == 0, err
-    assert [norm_args(c["args"]) for c in cmds] == exp["ffmpeg_args"]  # same command line
+    assert [norm_args(c["args"]) for c in cmds] == [exact_cut(a) for a in exp["ffmpeg_args"]]
     got_lay, exp_lay = norm_layout(lay_after), exp["layout_after"]
     assert got_lay == exp_lay
-    # the late video start of the input-side seek is part of the recorded behaviour (docs/DEVIATIONS.md)
-    assert_props(props(summarize(out)), exp["output"], case["id"], keyframes=False)
+    # the original's video started at the next keyframe after the cut; the exact cut starts it at 0, with the
+    # audio, for the whole duration (docs/DEVIATIONS.md)
+    want = json.loads(json.dumps(exp["output"]))
+    if want.get("video"):
+        want["video"].update(start_time=0.0, duration=want["audio"]["duration"])
+    assert_props(props(summarize(out)), want, case["id"], keyframes=False)
 
 
-def test_accurate_seek_opt_in_starts_the_video_at_the_trim_point(adapter, base_cut, tmp_path):
+def test_accurate_seek_setting_gives_the_same_exact_cut(adapter, base_cut, tmp_path):
     case = INP["final_renders"]["cases"][0]
     settings = {**INP["final_renders"]["settings"], "accurate_seek": True}
     rc, err, cmds, _, out = render_case(adapter, base_cut, tmp_path, case, settings)
     assert rc == 0, err
     args = cmds[0]["args"]
-    assert args.index("-i") < args.index("-ss")
+    assert "-ss" not in args and "trim=start=" in args[args.index("-filter_complex") + 1]
     p = props(summarize(out, kf=False))
     assert p["video"]["start_time"] <= 0.05 and abs(p["video"]["duration"] - 30.0) <= TOL
 

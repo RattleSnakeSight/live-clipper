@@ -78,8 +78,8 @@ class Encode(_M):
                 "Most frames per second in the output. 0 means no limit; slower sources are never padded."))
     accurate_seek: bool = Field(
         description=(
-            "Cut exactly at the start time. Off keeps the original faster cut, which can start a moment "
-            "late."))
+            "Cut exactly at the start time for every source. Recordings (.ts) are always cut exactly; off "
+            "keeps the faster cut for other files."))
 
 
 class Layout(_M):

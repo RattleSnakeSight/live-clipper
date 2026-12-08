@@ -91,7 +91,7 @@ def test_effective_values_follow_preset_then_clip_override():
 
 
 @needs_ffmpeg
-def test_accurate_seek_moves_ss_after_the_input_and_crf_title_come_from_the_preset(monkeypatch):
+def test_a_ts_source_is_cut_exactly_and_crf_title_come_from_the_preset(monkeypatch):
     from live_clipper import postprocess
 
     eng = make_engine()
@@ -112,8 +112,10 @@ def test_accurate_seek_moves_ss_after_the_input_and_crf_title_come_from_the_pres
             postprocess.render_video(view, eng.store.clip(cid), d / "out.mp4", height=640, title="Hi")
         )
     plain, accurate = seen
-    assert plain[:4] == ["-ss", "0.000", "-i", plain[3]] and plain[4] == "-t"  # input-side seek (original)
-    assert accurate[:4] == ["-i", accurate[1], "-ss", "0.000"] and accurate[4] == "-t"
+    for args in (plain, accurate):  # a .ts source is always cut exactly inside the graph (docs/DEVIATIONS.md)
+        assert args[:3] == ["-i", args[1], "-t"] and "-ss" not in args
+        assert args[args.index("-filter_complex") + 1].startswith("[0:v]trim=start=0.000:")
+        assert args[args.index("-af") + 1].startswith("atrim=start=0.000:")
     assert (
         plain[plain.index("-crf") + 1] == "25"
         and "enable='lt(t,1.5)'" in plain[plain.index("-filter_complex") + 1]

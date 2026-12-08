@@ -139,13 +139,25 @@ compares cut boundaries, stored reasons, epochs, ffmpeg command lines, filtergra
 files. With the same FFmpeg 9.1 build, every live preview and every final except the titled one is byte-for-byte
 the same size as the original's output.
 
+### Changed on purpose: exact cut of MPEG-TS finals
+
+The original seeked on the input side (`-ss <trim_in> -i source.ts`). On MPEG-TS the video then started only
+at the next keyframe after the target. In the recorded case the first video frame was at 0.767 s of a 30 s
+final; real clips measured up to 1.93 s, so the opening of the moment was missing in the picture. The old
+opt-in fix moved `-ss` after `-i`, but then the subtitles and the headline ran on the recording's clock,
+shifted by `trim_in`.
+
+A final or re-render from a `.ts` (and from any source when `encode.accurate_seek` is on) now has no input
+seek. The cut is made inside the graph: `trim` and `setpts` before every other filter, and `atrim` and
+`asetpts` on the audio. Video and audio start at 0 together, and the subtitles and the headline run on the
+clip's own clock. Decoding the whole recording takes a little longer.
+
+The parity test expects exactly this rewrite of the original command line, with the video starting at 0 for
+the full duration. Every rendered file is also checked: if its video and audio start more than 0.15 s apart,
+the render fails and the clip is not posted.
+
 ### Kept on purpose (known quirks of the original)
 
-- **Late video start on re-renders.** Finals, re-rendered previews and trims seek on the input side
-  (`-ss <trim_in> -i source.ts`). On MPEG-TS the video only starts at the next keyframe after the target: in the
-  recorded case the first video frame is at 0.767 s of a 30 s final (video 29.233 s, audio 30.000 s, still in sync).
-  This is the default and the parity test checks it. Opt in to the fix with preset value `encode.accurate_seek: true`,
-  which moves `-ss` after `-i`. The video then starts at 0 (tested), and decoding takes a little longer.
 - Only `buffer_start` / `gap_before` from `resolve()` are stored as `truncated`; the cut loop's `gap_after`,
   `stream_ended` and `segment_evicted` overwrite them, as before.
 
