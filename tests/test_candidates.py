@@ -62,7 +62,7 @@ def test_below_threshold_matches_the_auto_post_rule(w):
     assert candidates.below_threshold({"trigger": {"score": 3.0}}, 3.0) is None
     assert (
         candidates.below_threshold({"trigger": {"score": 2.94}}, 3)
-        == "chat spike 2.9x is below this auto-post rule's threshold (3x)"
+        == "chat spike 2.94x is below this auto-post rule's threshold (3x)"
     )
     assert (
         candidates.below_threshold({"trigger": {"kind": "manual"}}, 0.5)

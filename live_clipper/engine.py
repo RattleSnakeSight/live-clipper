@@ -96,6 +96,7 @@ class Monitor:
                                realtime_file=bool(s.get("realtime_file")), ffmpeg=cfg.ffmpeg_path)
         self.chat = None
         self.recent_chat: deque[dict] = deque(maxlen=40)
+        self.peak_clip: tuple | None = None  # (trigger, clip id, window end, stored, onset score): persist_peak
         self.started_at = time.time()
         gate = s.get("topic_gate") or {}
         self.gated = bool(gate.get("enabled"))
@@ -264,6 +265,7 @@ class Monitor:
         self.recent_chat.append({"t": ev.received_at, "user": ev.user_name, "text": ev.text[:200]})
         for trig in self.detector.feed(ev):
             self.engine.on_trigger(self, trig)
+        self.engine.persist_peak(self)
 
     def start(self) -> None:
         if self.gated:                                # topic-gated watch: capture/chat only while on topic
@@ -692,6 +694,7 @@ class Engine:
                         m._start_media_and_chat()
                     for trig in m.detector.tick(now):
                         self.on_trigger(m, trig)
+                    self.persist_peak(m)
             except Exception as e:
                 log.exception("housekeeping pass failed; continuing")
                 try:
@@ -883,11 +886,33 @@ class Engine:
         if trig.first_chat_received_at:
             t["chat_first_received"] = trig.first_chat_received_at
         self.store.update("clips", clip_id, timings=t)
+        if trig.kind == "chat_spike":
+            m.peak_clip = (trig, clip_id, end, trig.score, trig.score)
         self.store.log(f"clip {clip_id}: {trig.reason}", channel_id=m.id, clip_id=clip_id)
         self.emit("clip", {"id": clip_id})
         self.clip_tasks[clip_id] = self._spawn(self._process(m, clip_id, start, end, trig.action_time))
         self.clip_tasks[clip_id].add_done_callback(lambda _t, c=clip_id: self.clip_tasks.pop(c, None))
         return clip_id
+
+    def persist_peak(self, m: Monitor) -> None:
+        """A chat spike's trigger fires at its onset, when the ratio has only just crossed the threshold; the
+        detector keeps raising that same trigger's score while the reaction builds. Store each rise on the clip
+        while the chat time is still inside the clip's window, so selection (which runs after the window has
+        been recorded) judges the whole reaction. Never after the window: a later spike is another moment."""
+        p = m.peak_clip
+        if p is None:
+            return
+        trig, clip_id, end, stored, onset = p
+        now = getattr(m.detector, "now", None) or 0.0
+        if now > end:
+            m.peak_clip = None
+            return
+        if trig.score <= stored:
+            return
+        self.store.merge_json("clips", clip_id, "trigger", {
+            "score": trig.score, "peak_rate": trig.peak_rate, "unique_users": trig.unique_users,
+            "onset_score": onset, "peak_at": now})
+        m.peak_clip = (trig, clip_id, end, trig.score, onset)
 
     def simulcast_channels(self, m: Monitor) -> list[int]:
         from . import moments

@@ -73,7 +73,9 @@ def below_threshold(clip: dict, min_score: float) -> str | None:
     score = float(t.get("score") or 0)
     if score >= float(min_score):
         return None
-    return f"chat spike {score:.1f}x is below this auto-post rule's threshold ({float(min_score):g}x)"
+    shown = f"{math.floor(score * 100) / 100:.2f}"  # truncated: 2.599 shows 2.59, never the 2.6 it is below
+    shown = shown[:-1] if shown.endswith("0") else shown
+    return f"chat spike {shown}x is below this auto-post rule's threshold ({float(min_score):g}x)"
 
 
 def original_language(clip: dict) -> str:
