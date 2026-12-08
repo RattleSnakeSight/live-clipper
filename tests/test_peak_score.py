@@ -76,3 +76,23 @@ def test_a_later_spike_after_the_window_does_not_raise_an_earlier_clip(tmp_path,
     first = rows[0]["trigger"]
     assert first["score"] < 5  # the later, bigger spike is its own moment
     assert len(rows) == 2 and rows[1]["trigger"]["score"] > first["score"]
+
+
+def test_peak_writes_are_coalesced_and_the_last_in_window_peak_is_kept(tmp_path, monkeypatch, no_media):
+    from live_clipper.store import Store
+
+    writes = []
+    real = Store.merge_json
+
+    def counting(self, table, row_id, col, patch):
+        if table == "clips" and col == "trigger" and "peak_at" in patch:
+            writes.append(patch)
+        return real(self, table, row_id, col, patch)
+
+    monkeypatch.setattr(Store, "merge_json", counting)
+    _, rows = replay(tmp_path, monkeypatch,
+                     lambda: td.chatter(180, rate=3, users=70) + td.burst(180, n_users=300, spread=11))
+    t = rows[0]["trigger"]
+    assert 1 <= len(writes) <= 10  # one per 2 s of chat at most, plus the final one
+    assert t["score"] == max(w["score"] for w in writes) and t["score"] > 5
+    assert "peak" in t["reason"] and "at onset" in t["reason"]

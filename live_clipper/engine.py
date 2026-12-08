@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import logging
+import re
 import shutil
 import time
 from collections import deque
@@ -96,7 +97,7 @@ class Monitor:
                                realtime_file=bool(s.get("realtime_file")), ffmpeg=cfg.ffmpeg_path)
         self.chat = None
         self.recent_chat: deque[dict] = deque(maxlen=40)
-        self.peak_clip: tuple | None = None  # (trigger, clip id, window end, stored, onset score): persist_peak
+        self.peak_clip: dict | None = None  # the chat spike whose rising score is still stored: persist_peak
         self.started_at = time.time()
         gate = s.get("topic_gate") or {}
         self.gated = bool(gate.get("enabled"))
@@ -390,6 +391,7 @@ class Monitor:
 
 
 MEDIA_STALE_S = 10.0  # the original readiness classifier's stale_after
+PEAK_WRITE_S = 2.0  # chat seconds between stored rises of a chat spike's score (Engine.persist_peak)
 
 
 def public_state(st: dict | None, armed: bool, now: float | None = None) -> dict:
@@ -887,7 +889,8 @@ class Engine:
             t["chat_first_received"] = trig.first_chat_received_at
         self.store.update("clips", clip_id, timings=t)
         if trig.kind == "chat_spike":
-            m.peak_clip = (trig, clip_id, end, trig.score, trig.score)
+            m.peak_clip = {"trig": trig, "clip": clip_id, "end": end, "onset": trig.score, "stored": trig.score,
+                           "reason": trig.reason, "last": getattr(m.detector, "now", None) or 0.0, "pending": None}
         self.store.log(f"clip {clip_id}: {trig.reason}", channel_id=m.id, clip_id=clip_id)
         self.emit("clip", {"id": clip_id})
         self.clip_tasks[clip_id] = self._spawn(self._process(m, clip_id, start, end, trig.action_time))
@@ -898,21 +901,27 @@ class Engine:
         """A chat spike's trigger fires at its onset, when the ratio has only just crossed the threshold; the
         detector keeps raising that same trigger's score while the reaction builds. Store each rise on the clip
         while the chat time is still inside the clip's window, so selection (which runs after the window has
-        been recorded) judges the whole reaction. Never after the window: a later spike is another moment."""
+        been recorded) judges the whole reaction. Never after the window: a later spike is another moment.
+        Writes are coalesced (at most one per PEAK_WRITE_S of chat time); the last in-window peak is always
+        written once the window has passed."""
         p = m.peak_clip
         if p is None:
             return
-        trig, clip_id, end, stored, onset = p
+        trig = p["trig"]
         now = getattr(m.detector, "now", None) or 0.0
-        if now > end:
+        best = (p["pending"] or {}).get("score", p["stored"])
+        if now <= p["end"] and trig.score > best:
+            p["pending"] = {"score": trig.score, "peak_rate": trig.peak_rate, "unique_users": trig.unique_users,
+                            "peak_at": now}
+        done = now > p["end"]
+        if p["pending"] and (done or now - p["last"] >= PEAK_WRITE_S):
+            pend, onset = p["pending"], p["onset"]
+            reason = re.sub(r"\(([\d.]+)× baseline", lambda g: f"(peak {pend['score']:.2f}× baseline, "
+                            f"{g.group(1)}× at onset", p["reason"], count=1)
+            self.store.merge_json("clips", p["clip"], "trigger", {**pend, "onset_score": onset, "reason": reason})
+            p.update(stored=pend["score"], last=now, pending=None)
+        if done:
             m.peak_clip = None
-            return
-        if trig.score <= stored:
-            return
-        self.store.merge_json("clips", clip_id, "trigger", {
-            "score": trig.score, "peak_rate": trig.peak_rate, "unique_users": trig.unique_users,
-            "onset_score": onset, "peak_at": now})
-        m.peak_clip = (trig, clip_id, end, trig.score, onset)
 
     def simulcast_channels(self, m: Monitor) -> list[int]:
         from . import moments
