@@ -15,7 +15,7 @@ from live_clipper.captions import asr
 from live_clipper.db import Database
 from live_clipper.pipeline import Selection
 
-NEW = ("fortnite", "marvel-rivals")
+NEW = ("fortnite", "marvel-rivals", "rainbow-six-siege")
 
 
 def _db(tmp_path):
@@ -27,7 +27,8 @@ def _db(tmp_path):
 def test_both_formats_are_offered_and_gta_vi_stays_the_default(tmp_path):
     d = _db(tmp_path)
     formats.seed(d)
-    assert [f["id"] for f in formats.list_formats(d)] == ["fortnite", "gta-vi", "marvel-rivals"]
+    assert [f["id"] for f in formats.list_formats(d)] == ["fortnite", "gta-vi", "marvel-rivals",
+                                                       "rainbow-six-siege"]
     assert formats.active_id(d) == "gta-vi"
 
 
@@ -46,7 +47,7 @@ def test_seeding_into_an_existing_install_keeps_custom_data_and_the_active_forma
 
 
 def test_each_game_is_matched_by_its_name_only():
-    fn, mr = (formats.validate_format(formats.builtin_doc(f)) for f in NEW)
+    fn, mr = (formats.validate_format(formats.builtin_doc(f)) for f in NEW[:2])
     assert formats.category_matches("Fortnite", fn) and not formats.category_matches("Fortnite", mr)
     assert formats.category_matches("Marvel Rivals", mr) and not formats.category_matches("Just Chatting", mr)
     assert formats.title_matches("Marvel Rivals ranked grind", mr) and not formats.title_matches(
@@ -64,10 +65,31 @@ def test_each_game_is_matched_by_its_name_only():
             assert not strong.search(no), (fmt.id, no)
 
 
+def test_siege_is_matched_by_its_name_only_never_by_other_rainbow_six_games_or_the_word_siege():
+    r6, fn = (formats.validate_format(formats.builtin_doc(f)) for f in ("rainbow-six-siege", "fortnite"))
+    for cat in ("Tom Clancy's Rainbow Six Siege", "Rainbow Six Siege X", "Tom Clancy's Rainbow Six: Siege",
+                "Rainbow 6 Siege", "R6 Siege"):
+        assert formats.category_matches(cat, r6) and not formats.category_matches(cat, fn), cat
+    for cat in ("Tom Clancy's Rainbow Six Extraction", "Tom Clancy's Rainbow Six Vegas 2",
+                "Rainbow Six Mobile", "Fortnite", "Just Chatting", "Siege Survival"):
+        assert not formats.category_matches(cat, r6), cat
+    assert formats.title_matches("R6 Siege ranked to champ", r6) and formats.title_matches("r6s grind", r6)
+    for title in ("GTA 6 RP", "Rainbow Six Extraction with the boys", "rainbow six vegas nostalgia"):
+        assert not formats.title_matches(title, r6), title
+    strong = formats.rx(r6.keywords.strong)
+    assert strong.search("back on rainbow six siege") and strong.search("r6 tonight")
+    for no in ("the siege of the castle", "rainbow six extraction later", "fortnite later", "gta 6 trailer",
+               "we should team up tomorrow"):
+        assert not strong.search(no), no
+    post = r6.posting.caption_template + " ".join(r6.posting.hashtags)
+    assert "#RainbowSixSiege" in post and "Fortnite" not in post and "GTA" not in post
+
+
 def test_titles_post_text_and_speech_words_carry_no_gta_leftovers():
     for fid, said, expect in (
         ("fortnite", "we got the victory royale chat", "Victory Royale"),
         ("marvel-rivals", "full team wipe with that ult", "team wipe"),
+        ("rainbow-six-siege", "chat i just aced the whole round", "ace"),
     ):
         fmt = formats.validate_format(formats.builtin_doc(fid))
         tr = {"segments": [{"start": 0, "end": 3, "text": said}]}

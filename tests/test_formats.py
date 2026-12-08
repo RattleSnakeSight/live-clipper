@@ -50,7 +50,8 @@ def verdict(clip, fmt=None, visual=GAMEPLAY, transcript=None):
 
 # ---------------------------------------------------------------- storage
 def test_builtin_is_seeded_once_and_customer_edits_survive_reseeding(db):
-    assert [f["id"] for f in formats.list_formats(db)] == ["fortnite", "gta-vi", "marvel-rivals"]
+    assert [f["id"] for f in formats.list_formats(db)] == ["fortnite", "gta-vi", "marvel-rivals",
+                                                        "rainbow-six-siege"]
     doc = formats.get_format(db, "gta-vi")
     assert doc == json.loads(json.dumps(formats.builtin_doc("gta-vi")))
     formats.update_format(db, "gta-vi", {"scoring": {"min_score": 2.0}})

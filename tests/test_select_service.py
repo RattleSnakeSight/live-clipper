@@ -44,7 +44,8 @@ def test_registered_in_registry():
 def test_formats_crud_export_import_reset(client):
     r = client.get("/api/formats").json()
     assert r["active"] == "gta-vi"
-    assert sorted(f["id"] for f in r["formats"]) == ["fortnite", "gta-vi", "marvel-rivals"]
+    assert sorted(f["id"] for f in r["formats"]) == ["fortnite", "gta-vi", "marvel-rivals",
+                                                     "rainbow-six-siege"]
     assert client.get("/api/status").json()["services"]["select"]["active_format"] == "gta-vi"
     exp = client.get("/api/formats/gta-vi/export")
     assert exp.status_code == 200 and "attachment" in exp.headers["content-disposition"]
@@ -120,7 +121,8 @@ def test_schema_endpoints_describe_every_field(client):
 def test_routing_by_the_streams_game_is_off_by_default_and_only_takes_supported_games(client):
     got = client.get("/api/formats/routing").json()
     assert got["on"] is False and got["ids"] == []
-    assert [g["id"] for g in got["games"]] == ["gta-vi", "fortnite", "marvel-rivals"]  # never the hidden one
+    games = ["gta-vi", "fortnite", "marvel-rivals", "rainbow-six-siege"]
+    assert [g["id"] for g in got["games"]] == games  # never the hidden one
     bad = client.put("/api/formats/routing", json={"on": True, "ids": ["unrouted"]})
     assert bad.status_code >= 400
     assert client.get("/api/formats/routing").json()["on"] is False  # nothing saved

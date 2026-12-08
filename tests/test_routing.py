@@ -274,3 +274,15 @@ def test_a_routing_hold_stays_visible_when_the_editorial_check_rejects_early(tmp
         "held for review: the stream has no live category",
         "camera view only",
     ]
+
+
+def test_siege_routes_only_with_the_real_built_in_format_chosen_and_otherwise_waits():
+    from live_clipper import formats
+
+    docs = {f: formats.builtin_doc(f) for f in routing.GAMES}
+    siege = {**LIVE, "category": "Tom Clancy's Rainbow Six Siege"}
+    got = decide(siege, chosen=list(routing.GAMES), docs=docs)
+    assert got == {"by": "category", "format_id": "rainbow-six-siege", "category": siege["category"]}
+    held = decide(siege, chosen=["gta-vi", "fortnite", "marvel-rivals"], docs=docs)  # Siege not ticked
+    assert held["format_id"] == routing.HELD and "not chosen" in held["held"]
+    assert decide(siege, channel="gta-vi", docs=docs) == {"by": "channel", "format_id": "gta-vi"}  # pinned

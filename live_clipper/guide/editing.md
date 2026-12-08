@@ -65,8 +65,8 @@ of new gaming clips use automatic framing. It is off by default and applies only
 
 - the clip was cut after the switch was turned on (older clips keep their layout);
 - the gameplay check found the game on screen in this clip. That check looks for the game of the selection
-  format, so a game needs a matching format first. Fortnite and Marvel Rivals have optional built-in formats:
-  pick one for a channel on the Channels page. Clips of other games keep the standard layout;
+  format, so a game needs a matching format first. Fortnite, Marvel Rivals and Rainbow Six Siege have optional
+  built-in formats: pick one for a channel on the Channels page. Clips of other games keep the standard layout;
 - the camera was found with confidence. When it was not, or the analysis failed, the clip keeps the standard
   layout and the clip page says why.
 

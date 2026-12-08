@@ -1,0 +1,369 @@
+{
+  "id": "rainbow-six-siege",
+  "name": "Rainbow Six Siege",
+  "version": 1,
+  "description": "Optional selection format: Rainbow Six Siege gameplay, opinions and chat reactions.",
+  "labels": {
+    "game": "Rainbow Six Siege",
+    "game_short": "Siege",
+    "game_title": "Rainbow Six Siege"
+  },
+  "match": {
+    "platforms": [],
+    "title_regex": "(?i)rainbow\\s*(?:six|6)\\W*siege|\\br6\\W*siege\\b|\\br6s\\b",
+    "category_regex": "(?i)rainbow\\s*(?:six|6)\\W*siege|\\br6\\W*siege\\b",
+    "category_evidence": true,
+    "gate_on_title": true
+  },
+  "topic_states": {
+    "title": "live_siege",
+    "category": "live_siege_category",
+    "archive": "archive_siege_category",
+    "off_topic": "live_off_topic",
+    "unverified": "unverified"
+  },
+  "evidence_keys": {
+    "vod_metadata": "siege_metadata",
+    "mentions": "siege_mentions"
+  },
+  "detector": {
+    "sensitivity": "medium",
+    "presets": {
+      "low": [
+        3.0,
+        8,
+        10.0
+      ],
+      "medium": [
+        2.2,
+        5,
+        6.0
+      ],
+      "high": [
+        1.6,
+        3,
+        4.0
+      ]
+    },
+    "per_user_cap": 2,
+    "window": 10.0,
+    "reaction_delay": 4.0,
+    "baseline_seconds": 300.0,
+    "baseline_floor": 3.0,
+    "merge_gap": 8.0,
+    "distinct_gap": 15.0,
+    "warmup": 20.0,
+    "max_burst": 90.0,
+    "ratio": null,
+    "min_unique": null,
+    "min_abs": null
+  },
+  "window": {
+    "pre": 18.0,
+    "post": 12.0
+  },
+  "keywords": {
+    "strong": "rainbow\\s*(?:six|6)\\W*siege|\\br6\\W*siege\\b|\\br6s?\\b",
+    "game_terms": "\\b(ace|clutch\\w*|defuser|defus\\w*|plant\\w*|breach\\w*|drone\\w*|droning|reinforc\\w*|rotat\\w*|roam\\w*|spawn\\s*peek\\w*|headshot|one\\s*tap|wall\\s*bang|attackers?|defenders?|operators?|ranked|champ|round|overtime|kills?|desactivador|plantar|brecha|dron|refuerzo|operador)\\b",
+    "greet_speech": "\\b(what'?s up|wassup|hello|hi chat|hey chat|good (?:morning|evening|afternoon|night)|welcome|i'?m back|we'?re back|sorry (?:i'?m|for being) late|starting soon|let me (?:set|get)|food|eat|eating|slept|sleep|hours today|bathroom|can you hear|mic|hola|buenas|bienvenid\\w*|que tal|ya estoy|comida|dormi\\w*)\\b",
+    "greet_chat": "^(hi+|hey+|hello+|yo+|sup|hola+|buenas|wb|gm|o7|first|late|back|morning|holi+|welcome)\\b|\\b(late as always|king is back|is back|starts stream|starting soon|good morning|buenos dias|hola chat|hi chat|hello chat|welcome back)\\b",
+    "react_chat": "\\b(lol+|lmao+|lmfao|kekw|omegalul|lul|no way|wtf|pog\\w*|w+|clip\\s*it|jaja\\w*|xd+|insane|holy|no+o+|dead|bro+|que locura|no manches|omg|clutch|gg|ace|dub)\\b"
+  },
+  "editorial": {
+    "opening_s": 600.0,
+    "min_setup_s": 5.0,
+    "min_payoff_s": 3.0,
+    "gameplay_ratio": 0.5,
+    "camera_view_face_h": 0.3,
+    "opinion_words": 14,
+    "opinion_span_s": 12.0,
+    "statement_max_greeting": 0.3,
+    "surge_min_messages": 4,
+    "surge_greeting_share": 0.4,
+    "surge_max_reaction_share": 0.25,
+    "reaction_share": 0.25,
+    "speech_greeting_share": 0.2,
+    "face_dominant_ratio": 0.5,
+    "static_ratio": 0.6,
+    "min_pairs": 2,
+    "visual": {
+      "cols": 8,
+      "rows": 6,
+      "flat_std": 4.0,
+      "ncc": 0.6,
+      "active_frac": 0.35,
+      "static_frac": 0.1,
+      "min_usable": 0.5
+    }
+  },
+  "scoring": {
+    "fresh_half_life_h": 12.0,
+    "neutral_reaction": 1.0,
+    "min_score": 3.0
+  },
+  "language": {
+    "prefs": [
+      "auto",
+      "en",
+      "es"
+    ],
+    "names": {
+      "en": "English",
+      "es": "Spanish"
+    },
+    "min_window_prob": 0.5,
+    "speech_prompt": {
+      "en": "Rainbow Six Siege, ace, clutch, defuser, plant, breach, drone, reinforce, roamer, one tap, operator.",
+      "es": "Rainbow Six Siege, as, clutch, desactivador, plantar, brecha, dron, refuerzo, operador."
+    }
+  },
+  "titles": {
+    "max_len": 70,
+    "separator": " — ",
+    "phrase_max": 48,
+    "languages": [
+      "en",
+      "es"
+    ],
+    "actions": [
+      {
+        "key": "ace",
+        "priority": 9,
+        "regex": "\\bace(?:d)?\\b|\\bfive\\s+kills?\\b|\\bhizo\\s+(?:un\\s+)?as\\b"
+      },
+      {
+        "key": "clutch",
+        "priority": 8,
+        "regex": "\\bclutch(?:ed|es|ing)?\\b|\\b1v[2-5]\\b|\\bone v (?:two|three|four|five)\\b"
+      },
+      {
+        "key": "defuse",
+        "priority": 7,
+        "regex": "\\bdefus(?:e|ed|er|ing)\\b|\\bplant(?:ed|ing)?\\b|desactiv|plant[oó]"
+      },
+      {
+        "key": "headshot",
+        "priority": 7,
+        "regex": "\\bone\\s*tap(?:ped)?\\b|\\bheadshot\\b|\\bhs\\b|a la cabeza"
+      },
+      {
+        "key": "breach",
+        "priority": 6,
+        "regex": "\\bbreach(?:ed|ing)?\\b|\\bwall\\s*bang(?:ed)?\\b|\\bbrecha\\b"
+      },
+      {
+        "key": "glitch",
+        "priority": 6,
+        "regex": "\\bglitch(?:ed|y)?\\b|\\bbug(?:ged)?\\b"
+      }
+    ],
+    "context_actions": [],
+    "context_rules": [],
+    "stars_regex": "(?!x)x",
+    "stars_fallback_regex": "(?!x)x",
+    "numbers": {
+      "one": 1,
+      "two": 2,
+      "three": 3,
+      "four": 4,
+      "five": 5,
+      "uno": 1,
+      "dos": 2,
+      "tres": 3,
+      "cuatro": 4,
+      "cinco": 5
+    },
+    "vehicles": {},
+    "places": [],
+    "place_exclusions": [],
+    "templates": {
+      "en": {
+        "ace": [
+          "Ace for the round",
+          "Five kills, one round",
+          "The ace nobody saw coming",
+          "Ace for the round"
+        ],
+        "clutch": [
+          "Clutch against the whole team",
+          "Impossible clutch",
+          "Clutch under pressure",
+          "Clutch against the whole team"
+        ],
+        "defuse": [
+          "Last-second defuse",
+          "The plant that won it",
+          "Defuser down under fire",
+          "Last-second defuse"
+        ],
+        "headshot": [
+          "One tap through the smoke",
+          "Clean headshot",
+          "One tap, round over",
+          "Clean headshot"
+        ],
+        "breach": [
+          "Breaching straight in",
+          "Wall bang through the reinforcement",
+          "The breach that opened it",
+          "Breaching straight in"
+        ],
+        "glitch": [
+          "Wild glitch in the match",
+          "The game glitches out",
+          "Something broke",
+          "Wild glitch in the match"
+        ]
+      },
+      "es": {
+        "ace": [
+          "As en la ronda",
+          "Cinco bajas en una ronda",
+          "El as que nadie esperaba",
+          "As en la ronda"
+        ],
+        "clutch": [
+          "Clutch contra todo el equipo",
+          "Clutch imposible",
+          "Clutch bajo presión",
+          "Clutch contra todo el equipo"
+        ],
+        "defuse": [
+          "Desactivación en el último segundo",
+          "La plantación que ganó la ronda",
+          "Desactivando bajo fuego",
+          "Desactivación en el último segundo"
+        ],
+        "headshot": [
+          "Tiro a la cabeza limpio",
+          "Un tiro y se acabó la ronda",
+          "Tiro a la cabeza a través del humo",
+          "Tiro a la cabeza limpio"
+        ],
+        "breach": [
+          "Entrando por la brecha",
+          "Disparo a través del refuerzo",
+          "La brecha que abrió la ronda",
+          "Entrando por la brecha"
+        ],
+        "glitch": [
+          "Un bug loco en la partida",
+          "El juego se rompe",
+          "Algo se rompió",
+          "Un bug loco en la partida"
+        ]
+      }
+    },
+    "context_text": {
+      "en": {},
+      "es": {}
+    },
+    "reactions": [
+      {
+        "key": "laugh",
+        "patterns": [
+          "(?i)\\bLUL\\w*|\\bOMEGALUL|\\bKEKW?\\b|\\blmf?ao\\b|\\blol\\b|\\bhaha+|\\bjaja+|😂|🤣|\\bXD+\\b"
+        ],
+        "text": {
+          "en": "chat loses it",
+          "es": "el chat se muere"
+        }
+      },
+      {
+        "key": "shock",
+        "patterns": [
+          "(?i)\\bno way\\b|\\bwtf\\b|\\bomg\\b|\\bmonka\\w+|😱|😳|\\bwhat\\b\\?*|\\bno puede ser\\b|\\bqu[eé] co[nñ]o\\b|\\bdios\\b"
+        ],
+        "text": {
+          "en": "chat can't believe it",
+          "es": "el chat no se lo cree"
+        }
+      },
+      {
+        "key": "hype",
+        "patterns": [
+          "(?i)\\bpog\\w*|\\bhype\\b|\\bletsgo+\\b|\\bclip (?:it|that)\\b|🔥|🙌|\\bvamos+\\b|\\bbrutal\\b|\\bclipea\\w*",
+          "\\bW\\b"
+        ],
+        "text": {
+          "en": "chat goes wild",
+          "es": "el chat enloquece"
+        }
+      },
+      {
+        "key": "rip",
+        "patterns": [
+          "(?i)\\brip\\b|\\bF\\b|\\bded\\b|o7"
+        ],
+        "text": {
+          "en": "chat pays respects",
+          "es": "el chat se despide"
+        }
+      }
+    ],
+    "reaction_min": 2,
+    "reaction_divisor": 8,
+    "stop_words": [
+      "a",
+      "an",
+      "and",
+      "at",
+      "but",
+      "chat",
+      "for",
+      "i",
+      "i'm",
+      "im",
+      "in",
+      "is",
+      "it",
+      "just",
+      "like",
+      "me",
+      "my",
+      "of",
+      "oh",
+      "ok",
+      "okay",
+      "on",
+      "or",
+      "so",
+      "that",
+      "the",
+      "they",
+      "this",
+      "to",
+      "was",
+      "we",
+      "with",
+      "yeah",
+      "you"
+    ],
+    "fallback": {
+      "en": {
+        "clip": "Clip from the stream",
+        "moment_suffix": " moment",
+        "at": "at "
+      },
+      "es": {
+        "clip": "Clip del directo",
+        "moment_suffix": "",
+        "at": "en "
+      }
+    }
+  },
+  "posting": {
+    "caption_template": "{title}. Gameplay by {creator} on {platform}. #RainbowSixSiege #GamingClips",
+    "hashtags": [
+      "#RainbowSixSiege",
+      "#GamingClips"
+    ]
+  },
+  "output": {
+    "decision": null,
+    "preset_id": null,
+    "title_template": null,
+    "caption_style": null,
+    "destinations": null
+  }
+}

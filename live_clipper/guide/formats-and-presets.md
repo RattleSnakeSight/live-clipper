@@ -3,8 +3,8 @@
 A format decides which moments become clips and how they are titled. A preset decides how a clip looks:
 layout, captions and length.
 
-Live Clipper ships the GTA VI format (the default) and the Default vertical clip preset, plus two optional
-formats, Fortnite and Marvel Rivals. An optional format does nothing until you pick it for a channel; each
+Live Clipper ships the GTA VI format (the default) and the Default vertical clip preset, plus three optional
+formats, Fortnite, Marvel Rivals and Rainbow Six Siege. An optional format does nothing until you pick it for a channel; each
 has its own game name, matching, title wording, hashtags and words for speech recognition. A clip keeps the
 format it was captured with, even if the channel's format changes later. You can edit them,
 copy them, import one from a file or export yours to share. Rules can then change a format or preset for a
