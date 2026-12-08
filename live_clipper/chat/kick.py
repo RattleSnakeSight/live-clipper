@@ -46,6 +46,12 @@ ACT_URL = ("Kick delivers chat only by webhook to a public HTTPS URL. Set one in
           "tunnel to the local webhook listener), or leave Kick chat off")
 ACT_401 = "Reconnect Kick account (token expired)"
 ACT_SCOPE = "Grant events:subscribe (reconnect Kick account with that scope)"
+QUIET_S = 900.0  # subscribed this long with no delivery at all: the public address probably does not reach here
+ACT_QUIET = ("No Kick chat has reached this computer for a while. The chat may just be quiet. To check the route, open "
+             "the public webhook address from Sources > Kick in a browser: 'Method Not Allowed' is the normal answer "
+             "(it only takes Kick's POSTs), but a page from the tunnel service itself (for example ngrok's "
+             "ERR_NGROK_727 usage limit, or 'tunnel not found') means Kick's deliveries are refused before they "
+             "arrive. Then fix the tunnel, or set a new address in Sources > Kick and in your Kick app's Webhook URL.")
 _EMOTE = re.compile(r"\[emote:\d+:([^\]]+)\]")
 
 
@@ -162,8 +168,11 @@ class KickChat(ChatAdapter):
         return httpx.AsyncClient(transport=self.options.get("transport"), timeout=15)
 
     async def _subscribed(self, client) -> bool:
-        d = await self._api(client, "GET", "/events/subscriptions", params={"broadcaster_user_id": await self.resolve_channel_id(client)})
-        return any((s.get("event") or s.get("name")) == "chat.message.sent" for s in d.get("data") or [])
+        """A chat subscription for THIS broadcaster: the list may carry the app's subscriptions for other channels."""
+        bid = await self.resolve_channel_id(client)
+        d = await self._api(client, "GET", "/events/subscriptions", params={"broadcaster_user_id": bid})
+        return any((s.get("event") or s.get("name")) == "chat.message.sent"
+                   and str(s.get("broadcaster_user_id", bid)) == str(bid) for s in d.get("data") or [])
 
     async def run(self) -> None:
         if not self.options.get("public_url"):
@@ -180,6 +189,15 @@ class KickChat(ChatAdapter):
                         if getattr(self, "user_token_note", ""):
                             how += "; owner sign-in needs reconnecting (refresh refused)"
                         self.health.detail = f"subscribed ({how}); waiting for first webhook delivery"
+                        self._waiting_since = getattr(self, "_waiting_since", None) or time.time()
+                        if time.time() - self._waiting_since >= QUIET_S:
+                            self.health.detail = (f"subscribed ({how}), but no chat has arrived in "
+                                                  f"{int((time.time() - self._waiting_since) // 60)} min")
+                            self.health.action_needed = ACT_QUIET
+                    elif time.time() - (self.health.last_message_at or time.time()) >= QUIET_S:
+                        quiet = int((time.time() - self.health.last_message_at) // 60)
+                        self.health.detail = f"subscribed; no chat has arrived in the last {quiet} min"
+                        self.health.action_needed = ACT_QUIET
                     wait = float(self.options.get("resubscribe_every", 600))
                 except AuthError as e:
                     self.health.state, self.health.detail, self.health.action_needed = "unavailable", str(e), e.action
@@ -256,6 +274,6 @@ class KickChat(ChatAdapter):
         except (KeyError, ValueError, TypeError):
             return 400
         self._got_webhook = True
-        self.health.state, self.health.detail, self.health.action_needed = "healthy", "receiving webhooks", ""
+        self.health.state, self.health.detail, self.health.action_needed = "healthy", "receiving webhooks", ""  # resumed
         self.health.last_message_at = now
         return 200

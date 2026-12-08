@@ -284,7 +284,8 @@ def describe(
         chat = {
             "available": bool(url and connected),
             "how": "chat.message.sent webhooks",
-            "detail": f"webhooks delivered to {url}"
+            "detail": f"Kick sends chat to {url}. Whether it arrives is shown per channel on the "
+            "Channels page ('waiting for first webhook delivery' means nothing has arrived yet)."
             if url and connected
             else "Chat unavailable: Kick delivers chat only by webhook to a public HTTPS URL (and needs Kick "
             "credentials). Set a public URL that forwards to the local webhook listener, or leave chat off.",

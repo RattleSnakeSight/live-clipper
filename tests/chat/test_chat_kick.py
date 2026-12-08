@@ -107,3 +107,80 @@ def test_subscribe_flow_and_registry():
     asyncio.run(go())
     post = [c for c in calls if c[0] == "POST"][0]
     assert json.loads(post[3]) == {"broadcaster_user_id": 5, "events": [{"name": "chat.message.sent", "version": 1}], "method": "webhook"}
+
+
+def _run_once(handler, prep=None):
+    calls = []
+
+    def h(req):
+        calls.append((req.method, req.url.path, req.content))
+        return handler(req)
+
+    async def go():
+        ad = make_adapter("kick", "chan", lambda e: None, {"access_token": "t"},
+                          {"public_url": "https://x", "transport": httpx.MockTransport(h), "base_url": "http://k"})
+        ad.options["sleep"] = ad._sleep = lambda s: asyncio.sleep(5)
+        if prep:
+            prep(ad)
+        ad.start()
+        for _ in range(100):
+            await asyncio.sleep(0.02)
+            if "waiting" in ad.health.detail or "no chat" in ad.health.detail or ad.health.action_needed:
+                break
+        await ad.stop()
+        return ad
+    return asyncio.run(go()), calls
+
+
+def test_a_subscription_for_another_broadcaster_does_not_count():
+    def h(req):
+        if req.url.path.endswith("/channels"):
+            return httpx.Response(200, json={"data": [{"broadcaster_user_id": 5, "slug": "chan"}]})
+        if req.method == "GET":  # the app's subscription for another channel only
+            return httpx.Response(200, json={"data": [{"event": "chat.message.sent", "broadcaster_user_id": 6}]})
+        return httpx.Response(200, json={"data": [{"name": "chat.message.sent", "subscription_id": "s"}]})
+
+    _ad, calls = _run_once(h)
+    assert [c for c in calls if c[0] == "POST"]  # so this channel gets its own subscription
+
+
+def test_this_broadcasters_subscription_is_not_made_twice():
+    def h(req):
+        if req.url.path.endswith("/channels"):
+            return httpx.Response(200, json={"data": [{"broadcaster_user_id": 5, "slug": "chan"}]})
+        return httpx.Response(200, json={"data": [{"event": "chat.message.sent", "broadcaster_user_id": 5}]})
+
+    _ad, calls = _run_once(h)
+    assert not [c for c in calls if c[0] == "POST"]
+
+
+def test_long_silence_after_subscribing_names_the_next_step(monkeypatch):
+    from live_clipper.chat import kick as K
+
+    def h(req):
+        if req.url.path.endswith("/channels"):
+            return httpx.Response(200, json={"data": [{"broadcaster_user_id": 5, "slug": "chan"}]})
+        return httpx.Response(200, json={"data": [{"event": "chat.message.sent", "broadcaster_user_id": 5}]})
+
+    monkeypatch.setattr(K, "QUIET_S", 0.0)  # every wait already counts as a long one
+    ad, _calls = _run_once(h)
+    assert "no chat has arrived" in ad.health.detail and ad.health.action_needed == K.ACT_QUIET
+
+
+def test_chat_that_stops_after_working_names_the_next_step_too(monkeypatch):
+    import time as T
+
+    from live_clipper.chat import kick as K
+
+    def h(req):
+        if req.url.path.endswith("/channels"):
+            return httpx.Response(200, json={"data": [{"broadcaster_user_id": 5, "slug": "chan"}]})
+        return httpx.Response(200, json={"data": [{"event": "chat.message.sent", "broadcaster_user_id": 5}]})
+
+    def worked_an_hour_ago(ad):
+        ad._got_webhook = True
+        ad.health.last_message_at = T.time() - 3600
+
+    ad, _calls = _run_once(h, worked_an_hour_ago)
+    assert "no chat has arrived in the last 60 min" in ad.health.detail and ad.health.action_needed == K.ACT_QUIET
+    assert "Method Not Allowed" in K.ACT_QUIET and "quiet" in K.ACT_QUIET  # a normal answer is not a failure
