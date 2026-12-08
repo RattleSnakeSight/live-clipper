@@ -152,3 +152,23 @@ def test_the_bell_lists_the_hold_and_every_manual_path_is_refused(api):  # noqa:
     r = c.post(f"/api/clips/{cid}/publish", json={"lang": "en"})
     assert r.status_code == 409 and "Pick this clip's layout first" in r.json()["detail"]
     assert not [t for t, _ in topics if t == "edit.clip_ready"]
+
+
+def test_the_bell_shows_a_layout_check_only_when_the_layout_is_what_stops_the_clip(api):  # noqa: F811
+    from tests.edit_util import make_clip
+
+    c, eng, _topics = api
+    ch = eng.store.add_channel("custom", "streamer_alpha", "rtmp://x/a")
+    cid = make_clip(eng, channel_id=ch)
+    rendered(eng.store, cid)
+    (eng.clip_dir(cid) / "final_en.mp4").write_bytes(bytes(4) + b"ftypmp42" + b"x" * 100)
+    why = FR.reason(eng.store.clip(cid))
+
+    def listed(selection):
+        eng.store.merge_json("clips", cid, "trigger", {"selection": {"en": selection}})
+        return any(i["type"] == "Layout check" for i in c.get("/api/attention").json()["items"])
+
+    assert listed({"decision": "held", "reasons": [why]})  # only the layout: a person can act on it
+    assert listed({"decision": "qualified", "reasons": []})
+    assert not listed({"decision": "held", "reasons": ["chat spike 2.5x is below the threshold (2.6x)", why]})
+    assert not listed({"decision": "rejected", "reasons": ["rejected by the user"]})

@@ -634,12 +634,24 @@ class EditService:
                    "ORDER BY created_at DESC")  # every finished clip: a missing video record holds too
             for row in e.store.q(sql):
                 c = e.store.clip(row["id"])
-                if c and not SR.gone(c) and (why := framing_review.reason(c)):
+                why = c and not SR.gone(c) and framing_review.reason(c)
+                if why and _only_layout_blocks(c, why):
                     caps = (c.get("captions") or {}).get(c.get("source_lang") or "en") or {}
                     framing_held.append({"clip_id": c["id"], "why": why, "created_at": c.get("created_at"),
                                          "title": caps.get("title") or c.get("title") or f"Clip {c['id']}"})
             items = AT.build(subtitle_items(), rows, dests, route, summary, now, channels, framing_held)
             return {"count": len(items), "items": items}
+
+        def _only_layout_blocks(c: dict, why: str) -> bool:
+            """A layout check is worth a person's time only when the layout is what stops the clip: not when
+            the selection rejected it or holds it for another reason too (a low score, an unclear scene)."""
+            sel = (c.get("trigger") or {}).get("selection") or {}
+            d = sel.get(c.get("source_lang") or "en") or sel.get("en") or sel.get("any")
+            if not isinstance(d, dict):
+                return True                           # no selection record: the layout is all that is known
+            if d.get("decision") == "rejected":
+                return False
+            return d.get("decision") == "qualified" or not [r for r in d.get("reasons") or [] if r != why]
 
         def subtitle_items():
             from . import subtitle_review as SR
