@@ -70,6 +70,7 @@
     "react_chat": "\\b(lol+|lmao+|lmfao|kekw|omegalul|lul|no way|wtf|pog\\w*|w+|clip\\s*it|jaja\\w*|xd+|insane|holy|no+o+|dead|bro+|que locura|no manches|omg|clutch|gg|dub)\\b"
   },
   "editorial": {
+    "content": "game",
     "opening_s": 600.0,
     "min_setup_s": 5.0,
     "min_payoff_s": 3.0,

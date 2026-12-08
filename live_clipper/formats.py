@@ -209,6 +209,11 @@ class Visual(_M):
 
 
 class Editorial(_M):
+    content: Literal["game", "talk"] = Field(
+        "game",
+        description=(
+            "What a clip must show: 'game' (gameplay, game talk or a reaction over gameplay) or 'talk' "
+            "(people talking on camera, for a non-game category such as Just Chatting)."))
     opening_s: float = Field(
         description="Seconds after a stream starts during which greetings are expected, not gameplay.")
     min_setup_s: float = Field(description="Least seconds of lead-up a clip needs before the moment.")
@@ -775,7 +780,10 @@ def set_active_id(db, fid: str) -> str:
 
 def _summary(db, r) -> dict:
     doc = json.loads(r["data_json"])
-    modified = bool(r["builtin"]) and doc != _dump(_builtin_model(r["id"]))
+    try:  # compared after validation, so a field added later with its default is not an edit
+        modified = bool(r["builtin"]) and _dump(validate_format(doc)) != _dump(_builtin_model(r["id"]))
+    except FormatError:
+        modified = True
     return {"id": r["id"], "name": doc.get("name"), "version": doc.get("version"),
             "description": doc.get("description", ""), "builtin": bool(r["builtin"]), "modified": modified,
             "active": r["id"] == active_id(db), "updated_at": r["updated_at"]}

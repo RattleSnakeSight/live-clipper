@@ -51,10 +51,42 @@ def test_the_rule_reads_the_finished_video():
     malformed = clip(layout={"mode": "auto"}, trigger=played)
     malformed["files"]["final_layout"] = {"en": "not a record"}
     assert FR.MISSING in FR.reason(malformed)
-    talk = clip(layout={}, trigger={"editorial": {"version": editorial.VERSION, "kind": "talk"}})
-    talk["files"]["final_layout"] = {}
-    assert FR.reason(talk) is None  # not gaming: a missing record holds nothing here
     assert FR.reason({"layout": AUTO}) is None and FR.reason(None) is None  # no video yet: nothing to send
+
+
+def test_a_talking_clip_always_waits_whatever_its_video_or_verdict_says():
+    stamped = {"format_id": "just-chatting"}
+    for trig in (stamped, {"editorial": {"version": editorial.VERSION, "kind": "talk"}},
+                 {"editorial": {"version": -1, "kind": "talk"}},  # an outdated verdict still marks it
+                 {"editorial": {"version": -1, "kind": "", "signals": {"scene": None}}},
+                 {**stamped, "editorial": {"version": editorial.VERSION, "kind": "gameplay"}}):
+        bogus, chosen_fit = {"requested": "bogus", "mode": "bogus"}, {"requested": "fit", "mode": "fit"}
+        for snap in (FIT, SPLIT, bogus, chosen_fit):
+            assert FR.reason(clip(snap, {"mode": "fit"}, trig)) == FR.TALK_HOLD, (trig, snap)
+        bare = clip(trigger=trig)
+        bare["files"]["final_layout"] = {}
+        assert FR.reason(bare) == FR.TALK_HOLD
+    game = clip(layout={"mode": "auto"}, trigger={"format_id": "gta-vi"})
+    assert FR.reason(game) is None  # games unchanged
+
+
+def test_a_talking_clip_is_held_at_the_gate_and_in_the_publishing_worker(sb, tmp_path):  # noqa: F811
+    _s, store, sel, _seen = setup(tmp_path)
+    ch = store.add_channel("custom", "rtmp://x/a", "rtmp://x/a", display_name="streamer_alpha")
+    cid = gate_clip(store, ch)
+    store.merge_json("clips", cid, "trigger", {"format_id": "just-chatting"})
+    rendered(store, cid, SPLIT, {"mode": "split"})
+    held = sel.gate(cid, "en")
+    assert held["decision"] == "held" and FR.TALK_HOLD in held["reasons"]
+    (tmp_path / "w").mkdir()
+    r = Rig(sb, tmp_path / "w")
+    cid = r.clip()
+    qualify(r, cid)
+    did = r.deliver(cid)
+    r.clips.merge_json("clips", cid, "trigger", {"format_id": "just-chatting"})
+    rendered(r.clips, cid, SPLIT, {"mode": "split"})
+    r.w.drain()
+    assert r.w.row(did)["status"] == "held" and r.w.row(did)["history"][-1]["detail"] == FRAMING
 
 
 def test_the_selection_gate_holds_until_a_chosen_layout_is_rendered(tmp_path):

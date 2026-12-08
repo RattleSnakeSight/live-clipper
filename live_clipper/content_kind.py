@@ -179,10 +179,12 @@ NOT_GAMES = {
 
 
 def game_patterns() -> list[str]:
-    """The configured games: the category patterns of the built-in selection formats."""
+    """The configured games: the category patterns of the built-in game formats (not talk formats)."""
     from . import formats
 
-    return [formats.builtin_doc(f)["match"]["category_regex"] for f in formats.builtin_ids()]
+    docs = [formats.builtin_doc(f) for f in formats.builtin_ids()]
+    return [d["match"]["category_regex"] for d in docs
+            if (d.get("editorial") or {}).get("content", "game") == "game"]
 
 
 def category_kind(category: str | None, games: list[str] | None = None) -> str | None:

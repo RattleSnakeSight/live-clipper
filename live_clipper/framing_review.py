@@ -9,7 +9,8 @@ written by every render), so a layout chosen afterwards counts only once a match
 a missing, malformed or other-version record proves nothing and holds a gaming clip.
 A clip is gaming when its preset asked for the camera split (layout.framing_posting) or the gameplay check
 found the game on screen. A person's deliberate choice of the whole frame (requested "fit") is respected;
-other formats (talk, IRL) are never held here."""
+a talking clip (editorial kind "talk") is held until a person picks its layout (see reason); IRL is not held
+here."""
 from __future__ import annotations
 
 HOLD = ("held for review: the camera split could not be confirmed for this gaming clip ({why}); pick the "
@@ -42,11 +43,29 @@ def _rendered(clip: dict, lang: str) -> dict | None:
     return snap
 
 
+TALK_HOLD = "held for review: no layout is verified for clips of people talking on camera yet"
+TALK_FORMATS = ("just-chatting",)  # built-in talk formats (editorial.content "talk")
+
+
+def talk(clip: dict) -> bool:
+    """A talk-format clip, by its capture stamp or by any talk verdict it ever had (also an outdated one)."""
+    t = clip.get("trigger") or {}
+    ed = t.get("editorial")
+    ed = ed if isinstance(ed, dict) else {}
+    return (t.get("format_id") in TALK_FORMATS or ed.get("kind") == "talk"
+            or "scene" in (ed.get("signals") or {}))
+
+
 def reason(clip: dict | None, lang: str | None = None) -> str | None:
-    """Why the clip (its `lang` video, or any of its videos) waits for a person, or None."""
-    if not clip or not gaming(clip):
+    """Why the clip (its `lang` video, or any of its videos) waits for a person, or None. A talking clip
+    always waits for now: no layout (automatic or chosen) is verified for people talking on camera."""
+    if not clip:
         return None
+    if talk(clip):
+        return TALK_HOLD
     langs = [lang] if lang else sorted((clip.get("files") or {}).get("final") or {})
+    if not gaming(clip):
+        return None
     for lg in langs:
         snap = _rendered(clip, lg)
         if snap and snap.get("mode") == "fit" and snap.get("requested") != "fit":

@@ -15,7 +15,7 @@ from live_clipper.captions import asr
 from live_clipper.db import Database
 from live_clipper.pipeline import Selection
 
-NEW = ("fortnite", "marvel-rivals", "rainbow-six-siege")
+NEW = ("fortnite", "marvel-rivals", "rainbow-six-siege", "just-chatting")
 
 
 def _db(tmp_path):
@@ -27,8 +27,8 @@ def _db(tmp_path):
 def test_both_formats_are_offered_and_gta_vi_stays_the_default(tmp_path):
     d = _db(tmp_path)
     formats.seed(d)
-    assert [f["id"] for f in formats.list_formats(d)] == ["fortnite", "gta-vi", "marvel-rivals",
-                                                       "rainbow-six-siege"]
+    assert [f["id"] for f in formats.list_formats(d)] == ["fortnite", "gta-vi", "just-chatting",
+                                                       "marvel-rivals", "rainbow-six-siege"]
     assert formats.active_id(d) == "gta-vi"
 
 

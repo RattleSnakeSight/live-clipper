@@ -99,7 +99,8 @@ def hold_reason(clip: dict | None, fmt: formats.SelectionFormat | None = None) -
     if e["state"] == "approved":
         return None
     if e["state"] == "rejected":
-        return f"not a {fmt.labels.game_short} gameplay moment: {e['detail']}"
+        what = "talking" if fmt.editorial.content == "talk" else "gameplay"
+        return f"not a {fmt.labels.game_short} {what} moment: {e['detail']}"
     return (f"awaiting gameplay approval: {e['detail']}; it is not sent unattended until it qualifies. "
             f"An operator "
             f"can review it under Streamer schedule > Gameplay review (or publish it manually)")

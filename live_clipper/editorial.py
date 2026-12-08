@@ -251,8 +251,55 @@ def game_context(trigger: dict | None, speech: dict,
     return None
 
 
+TALK_SCENES = ("solo_chat", "conversation")  # content_kind kinds a talk format may post without a person
+
+
+def official_category(topic: dict, fmt: formats.SelectionFormat) -> bool:
+    """The capture-time stamp is the platform's official live category and it matches the talk format (a
+    title, VOD metadata, speech or a stream-probe answer never identifies a talk clip)."""
+    return (topic.get("state") == fmt.topic_states.category and topic.get("source") == "official"
+            and bool(topic.get("observed_at")) and formats.category_matches(topic.get("category"), fmt))
+
+
+def _talk(verdict, official, vis, speech, chat, scene, ed, name, act_rel, dur) -> dict:
+    """A talk format (ed.content == "talk"): people talking on camera, judged without any game. Qualifies only
+    when the official category identifies it, the frames and speech confidently show talking on camera, the
+    speech is substantial and not greetings, the chat spike is not an arrival surge, and the cut has setup and
+    payoff around a known trigger. Anything it cannot tell waits for a person; never qualified by default."""
+    reaction = chat.get("reaction_share", 0) >= ed.reaction_share and not chat.get("greeting_surge")
+    if not official:
+        return verdict("unknown", "", f"{name} is not identified for this clip (no matching official live "
+                                      "category at capture)", None)
+    if act_rel is None:
+        return verdict("unknown", "", "the trigger time is missing, so setup and payoff cannot be checked",
+                       None)
+    if not vis or not vis.get("pairs"):
+        return verdict("unknown", "", "no frames could be analysed for this clip", None)
+    kind = (scene or {}).get("kind")
+    if kind not in TALK_SCENES:
+        if not vis.get("face_dominant_frames") and vis.get("static_ratio", 0) >= ed.static_ratio:
+            return verdict("rejected", "", "static or waiting screen with no one on camera", act_rel)
+        seen = "the on-camera check could not run" if scene is None else f"the scene is '{kind}'"
+        return verdict("unknown", "",
+                       f"{seen}: only a confident talking-on-camera scene posts without a person", None)
+    if chat.get("greeting_surge") and not reaction:
+        return verdict("rejected", "", "the chat spike is arriving-viewer greetings, not a reaction", act_rel)
+    words = int(speech.get("words") or 0)
+    if words < ed.opinion_words:
+        return verdict("rejected", "", f"too little speech for a talking clip ({words} words)", act_rel)
+    if speech.get("greeting_share", 0) >= ed.speech_greeting_share:
+        return verdict("rejected", "", "the speech is greetings/logistics", act_rel)
+    if act_rel < ed.min_setup_s or dur - act_rel < ed.min_payoff_s:
+        return verdict("rejected", "", f"the trigger is {act_rel:.1f} s into a {dur:.1f} s cut: not enough "
+                                       "setup or payoff to understand the moment", act_rel)
+    who = "a conversation on camera" if kind == "conversation" else "the streamer talking on camera"
+    return verdict("qualified", "talk", f"{who} (official {name} category; {words} words"
+                                        + ("; chat reacts" if reaction else "") + ")", act_rel)
+
+
 def decide(clip: dict, visual: dict | None, speech: dict, chat: dict, window: dict | None = None,
-           now: float | None = None, fmt: formats.SelectionFormat | None = None) -> dict:
+           now: float | None = None, fmt: formats.SelectionFormat | None = None,
+           scene: dict | None = None) -> dict:
     fmt = _fmt(fmt)
     ed, game, mk = fmt.editorial, fmt.labels.game, fmt.evidence_keys.mentions
     t = clip.get("trigger") or {}
@@ -288,6 +335,11 @@ def decide(clip: dict, visual: dict | None, speech: dict, chat: dict, window: di
                                                                  2),   # absolute moment time
                 "signals": signals, "window": window, "version": VERSION, "at": round(now or time.time(), 3)}
 
+    if ed.content == "talk":
+        signals["scene"] = scene
+        official = official_category(t.get("topic") or {}, fmt)
+        signals["game_context"] = "official live category" if official else None
+        return _talk(verdict, official, vis, speech, chat, scene, ed, game, act_rel, dur)
     st = speech.get("statement")
     if st:
         return verdict("qualified", "opinion", f"substantive {game} talk: \"{st['excerpt'][:90]}\"",
@@ -370,7 +422,7 @@ def assess(clip: dict, clip_dir: Path, transcript: dict | None = None, now: floa
     Frame sampling and face boxes come from the editing subsystem (live_clipper.facecam / faces)."""
     from . import facecam, faces
     w = window_of(clip)
-    vis = None
+    vis = fl = None
     if w and (clip_dir / w["source"]).exists():
         src = clip_dir / w["source"]
         info = facecam.probe(src)
@@ -393,7 +445,25 @@ def assess(clip: dict, clip_dir: Path, transcript: dict | None = None, now: floa
         tr = {"segments": []}
     sp = speech_evidence(tr, fmt)
     ch = chat_evidence(clip.get("trigger"), fmt)
-    return decide(clip, vis, sp, ch, window=w, now=now, fmt=fmt)
+    scene = None
+    if _fmt(fmt).editorial.content == "talk" and vis and fl is not None:
+        topic = (clip.get("trigger") or {}).get("topic") or {}
+        scene = talk_scene(F, [t - w["trim_in"] for t in times], fl, tr, topic.get("category"))
+    return decide(clip, vis, sp, ch, window=w, now=now, fmt=fmt, scene=scene)
+
+
+def talk_scene(F, times: list, faces_per_frame: list, transcript: dict | None, category: str | None) -> dict:
+    """What the frames and speech show (live_clipper.content_kind), from the faces already found for the
+    visual evidence: {"kind", "share", "reasons"}. times: seconds into the cut, the transcript's clock."""
+    from . import content_kind
+
+    found = iter(faces_per_frame)
+    speech = [(float(s.get("start", 0)), float(s.get("end", 0)))
+              for s in ((transcript or {}).get("segments") or []) if str(s.get("text") or "").strip()]
+    s = content_kind.summarize(content_kind.features(F, times, detect=lambda _: next(found), speech=speech),
+                               category)
+    return {"kind": s["kind"], "share": s["share"],
+            "reasons": sorted({r for seg in s["segments"] for r in seg["reasons"]})[:6]}
 
 
 def record(store, clip_id: int, verdict: dict) -> dict:
