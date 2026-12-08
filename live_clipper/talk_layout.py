@@ -322,6 +322,43 @@ def _part(part: dict, W: int, H: int, i: int) -> str:
     )
 
 
+def _secs(t: str) -> float:
+    h, m, s = t.strip().split(":")
+    return int(h) * 3600 + int(m) * 60 + float(s)
+
+
+def place_captions(src, dst, resolved: dict) -> str:
+    """For a talk render with reaction parts: a copy of the ASS file whose lines starting in a reaction sit
+    top-centred just below the seam (over the top of the watched picture, not over the faces); every other
+    line keeps its place. Returns dst, or src when there is no reaction part."""
+    from pathlib import Path
+
+    spans = [
+        (float(p["start"]), float(p["end"]))
+        for p in resolved.get("parts") or []
+        if p.get("kind") == "reaction"
+    ]
+    if not spans:
+        return str(src)
+    lines = Path(src).read_text(encoding="utf-8").splitlines()
+    play_w = next((int(ln.split(":", 1)[1]) for ln in lines if ln.startswith("PlayResX:")), 1080)
+    play_h = next((int(ln.split(":", 1)[1]) for ln in lines if ln.startswith("PlayResY:")), 1920)
+    y = int(play_h * (TOP + 0.02))
+    fmt, out = None, []
+    for ln in lines:
+        if ln.startswith("Format:") and "Start" in ln and "Text" in ln:
+            fmt = [f.strip() for f in ln.split(":", 1)[1].split(",")]
+        if ln.startswith("Dialogue:") and fmt:
+            vals = ln.split(":", 1)[1].split(",", len(fmt) - 1)
+            start = _secs(vals[fmt.index("Start")])
+            if any(a <= start < b for a, b in spans):
+                vals[-1] = f"{{\\an8\\pos({play_w // 2},{y})}}" + vals[-1]
+                ln = "Dialogue:" + ",".join(vals)
+        out.append(ln)
+    Path(dst).write_text("\n".join(out) + "\n", encoding="utf-8")
+    return str(dst)
+
+
 def graph(resolved: dict, W: int, H: int) -> str:
     """The filtergraph from [0:v] to [base] (the cut's own clock: 0 at trim_in): each part trimmed to its
     time and laid out, the parts joined with cuts."""

@@ -275,3 +275,28 @@ def test_the_bell_names_the_talking_clip_reason_not_a_camera_split():
         [], [], {}, None, None, 0, [], [{"clip_id": 8, "why": "held for review: the camera split"}]
     )
     assert "camera split" in game[0]["what"] and game[0]["action"]["label"] == "Pick the layout"
+
+
+def test_only_the_caption_lines_of_a_reaction_move_below_the_seam(tmp_path):
+    src = tmp_path / "en.ass"
+    src.write_text(
+        "[Script Info]\nPlayResX: 1080\nPlayResY: 1920\n\n[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        "Dialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,hello, there\n"
+        "Dialogue: 0,0:00:25.00,0:00:26.00,Default,,0,0,0,,later\n",
+        encoding="utf-8",
+    )
+    resolved = {
+        "parts": [
+            {"start": 0.0, "end": 20.5, "kind": "reaction"},
+            {"start": 20.5, "end": 30.0, "kind": "follow"},
+        ]
+    }
+    out = T.place_captions(src, tmp_path / "placed.ass", resolved).replace("\\", "/")
+    lines = (tmp_path / "placed.ass").read_text(encoding="utf-8").splitlines()
+    assert out.endswith("placed.ass")
+    y = int(1920 * (T.TOP + 0.02))
+    assert lines[-2].endswith(f"{{\\an8\\pos(540,{y})}}hello, there")  # commas inside the text are kept
+    assert lines[-1].endswith(",,later")
+    solo = {"parts": [{"start": 0.0, "end": 30.0, "kind": "follow"}]}
+    assert T.place_captions(src, tmp_path / "x.ass", solo) == str(src)

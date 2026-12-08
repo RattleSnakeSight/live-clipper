@@ -158,9 +158,14 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
             eff = render.effective(lay)
             fill = eff.get("mode") == "fill" and (private or render.framing_decided(lay))
             sub = ass
-            if sub and eff.get("mode") == "split":   # captions below the seam, never on play
+            if sub and eff.get("mode") in ("split", "talk"):   # captions below the seam, never on play
                 split_name = f"split_{lang or 'x'}_{os.getpid()}_{time.monotonic_ns() % 10**9}.ass"
-                sub = render.split_ass(sub, d / split_name, lay)
+                if eff["mode"] == "split":
+                    sub = render.split_ass(sub, d / split_name, lay)
+                else:                              # a talk render: only the lines of its reaction parts
+                    from . import talk_layout
+
+                    sub = talk_layout.place_captions(sub, d / split_name, eff)
                 temps.append(d / split_name)
             # the preset's title duration; 0 turns the headline off for every layout. A filled layout shows it
             # for framing.HEADLINE_S (the approved 5 s) whenever it is on.
