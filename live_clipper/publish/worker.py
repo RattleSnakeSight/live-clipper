@@ -319,17 +319,17 @@ class Publisher:
         clip = {k: (json.loads(v) if isinstance(v, str) and v else v or {}) for k, v in row.items()}
         return subtitle_review.pending(clip)
 
-    def _framing_unconfirmed(self, clip_id) -> bool:
+    def _framing_unconfirmed(self, clip_id, lang=None) -> bool:
         """A gaming clip that asked for the camera split but was finished with the whole frame
         (live_clipper.framing_review), read from the clip row: a queued or cached delivery cannot slip past."""
         if not self.store.q1("SELECT 1 FROM sqlite_master WHERE type='table' AND name='monitor_clips'"):
             return False
-        row = self.store.q1("SELECT layout FROM monitor_clips WHERE id=?", clip_id)
+        row = self.store.q1("SELECT layout, files, trigger FROM monitor_clips WHERE id=?", clip_id)
         if not row:
             return False
         from .. import framing_review
-        lay = row["layout"]
-        return framing_review.pending({"layout": json.loads(lay) if isinstance(lay, str) and lay else lay or {}})
+        clip = {k: (json.loads(v) if isinstance(v, str) and v else v or {}) for k, v in row.items()}
+        return framing_review.pending(clip, lang)
 
     def _posting_hold(self, d: dict) -> tuple[str, str] | None:
         if self._clip_rejected(d["clip_id"]):
@@ -338,7 +338,7 @@ class Publisher:
             return "held", EDITING
         if self._subtitles_unchecked(d["clip_id"]):    # likewise: only marking the subtitles checked lifts it
             return "held", SUBTITLES
-        if self._framing_unconfirmed(d["clip_id"]):    # likewise: only choosing the layout lifts it
+        if self._framing_unconfirmed(d["clip_id"], d.get("language")):  # likewise: only a matching layout
             return "held", FRAMING
         if not d["post_approved"] and (d["mode"] == "manual" or self.mode == "manual"):
             return "held", MANUAL_HOLD
@@ -515,7 +515,7 @@ class Publisher:
                 raise ValueError(REJECTED)
             if self._subtitles_unchecked(d["clip_id"]):  # nothing changes: no approval is stored
                 raise ValueError(SUBTITLES_FIRST)
-            if self._framing_unconfirmed(d["clip_id"]):
+            if self._framing_unconfirmed(d["clip_id"], d.get("language")):
                 raise ValueError(FRAMING_FIRST)
             dest = self.store.q1("SELECT * FROM publish_destinations WHERE id=?", d["destination_id"])
             self._set(did, "paused" if dest and dest["status"] == "needs_reconnect" else "queued",
@@ -538,7 +538,7 @@ class Publisher:
             return self.post(did)
         if d["status"] != "needs_confirmation" and self._subtitles_unchecked(d["clip_id"]):
             raise ValueError(SUBTITLES_FIRST)           # a read-only provider re-check stays possible
-        if d["status"] != "needs_confirmation" and self._framing_unconfirmed(d["clip_id"]):
+        if d["status"] != "needs_confirmation" and self._framing_unconfirmed(d["clip_id"], d.get("language")):
             raise ValueError(FRAMING_FIRST)
         if d["status"] == "needs_confirmation":
             # read-only re-check: may adopt the provider post, never uploads again

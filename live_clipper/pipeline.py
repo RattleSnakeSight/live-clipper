@@ -182,7 +182,7 @@ class Selection:
         from . import framing_review, routing, subtitle_review
         if subtitle_review.pending(c):
             reasons.append(subtitle_review.HOLD)
-        if why := framing_review.reason(c):
+        if why := framing_review.reason(c, lang):
             reasons.append(why)
         known = {r[0] for r in self.db.execute("SELECT id FROM select_formats").fetchall()}
         if routed_hold := routing.hold_reason(c, known):  # never judged by the default format instead

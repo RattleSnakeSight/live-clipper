@@ -67,7 +67,7 @@ class _Publisher:
             return False
         from . import framing_review
 
-        if (force or sel is None) and framing_review.pending(c):  # likewise for an unconfirmed camera split
+        if (force or sel is None) and framing_review.pending(c, lang):  # likewise: unconfirmed camera split
             return False
         if sel is not None:
             res = None
@@ -628,9 +628,8 @@ class EditService:
             framing_held = []
             from . import framing_review
 
-            sql = ("SELECT id FROM clips WHERE status = 'ready' "
-                   "AND json_extract(layout, '$.framing_posting') "
-                   "AND json_extract(layout, '$.resolved.mode') = 'fit' ORDER BY created_at DESC")
+            sql = ("SELECT id FROM clips WHERE status = 'ready' AND (instr(files, '\"fit\"') > 0 "
+                   "OR instr(layout, '\"fit\"') > 0) ORDER BY created_at DESC")  # narrowed by the rule below
             for row in e.store.q(sql):
                 c = e.store.clip(row["id"])
                 if c and not SR.gone(c) and (why := framing_review.reason(c)):
@@ -896,7 +895,7 @@ class EditService:
                                          "listed and mark the subtitles as checked. Then post it.")
             from . import framing_review
 
-            if framing_review.pending(c):
+            if framing_review.pending(c, lang):
                 raise HTTPException(409, "Pick this clip's layout first: its camera split could not be "
                                          "confirmed. Choose the layout on this page, then post it.")
             sent = e.publish(cid, lang)
