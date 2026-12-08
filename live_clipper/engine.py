@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import collections
 import logging
-import re
 import shutil
 import time
 from collections import deque
@@ -891,7 +890,8 @@ class Engine:
         self.store.update("clips", clip_id, timings=t)
         if trig.kind == "chat_spike":
             m.peak_clip = {"trig": trig, "clip": clip_id, "end": end, "onset": trig.score, "stored": trig.score,
-                           "reason": trig.reason, "last": getattr(m.detector, "now", None) or 0.0, "pending": None}
+                           "reason": trig.reason, "baseline": trig.baseline,
+                           "last": getattr(m.detector, "now", None) or 0.0, "pending": None}
         self.store.log(f"clip {clip_id}: {trig.reason}", channel_id=m.id, clip_id=clip_id)
         self.emit("clip", {"id": clip_id})
         self.clip_tasks[clip_id] = self._spawn(self._process(m, clip_id, start, end, trig.action_time))
@@ -917,8 +917,10 @@ class Engine:
         done = final or now > p["end"]
         if p["pending"] and (done or now - p["last"] >= PEAK_WRITE_S):
             pend, onset = p["pending"], p["onset"]
-            reason = re.sub(r"\(([\d.]+)× baseline", lambda g: f"(peak {pend['score']:.2f}× baseline, "
-                            f"{g.group(1)}× at onset", p["reason"], count=1)
+            top = p["reason"].partition("; top: ")[2]
+            reason = (f"Chat spike: peak {pend['score']:.2f}× the baseline {p['baseline']:.1f} msgs/10s "
+                      f"({pend['peak_rate']:.0f} msgs/10s from {pend['unique_users']} chatters; it started at "
+                      f"{onset:.2f}×)" + (f"; top: {top}" if top else ""))
             self.store.merge_json("clips", p["clip"], "trigger", {**pend, "onset_score": onset, "reason": reason})
             p.update(stored=pend["score"], last=now, pending=None)
         if done:

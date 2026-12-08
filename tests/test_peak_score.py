@@ -95,7 +95,8 @@ def test_peak_writes_are_coalesced_and_the_last_in_window_peak_is_kept(tmp_path,
     t = rows[0]["trigger"]
     assert 1 <= len(writes) <= 10  # one per 2 s of chat at most, plus the final one
     assert t["score"] == max(w["score"] for w in writes) and t["score"] > 5
-    assert "peak" in t["reason"] and "at onset" in t["reason"]
+    assert t["reason"].startswith(f"Chat spike: peak {t['score']:.2f}× the baseline")
+    assert "it started at" in t["reason"]
 
 
 def test_an_orderly_stop_right_after_the_peak_keeps_it(tmp_path, monkeypatch, no_media):
