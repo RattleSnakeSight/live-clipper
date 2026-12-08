@@ -24,7 +24,7 @@ from .db import register_migrations
 from .render import SPLIT_FRAC
 
 DEFAULT_ID = "default"
-SHIPPED = {DEFAULT_ID: Path(__file__).parent / "presets" / "default.json"}
+SHIPPED = {pid: Path(__file__).parent / "presets" / f"{pid}.json" for pid in (DEFAULT_ID, "just-chatting")}
 
 # the `edit` namespace: editing presets (clips live in the shared pipeline store, live_clipper.store)
 register_migrations(
@@ -83,10 +83,11 @@ class Encode(_M):
 
 
 class Layout(_M):
-    mode: Literal["auto", "fit", "crop", "split", "stack"] = Field(
+    mode: Literal["auto", "fit", "crop", "split", "stack", "talk"] = Field(
         description=(
             "How the stream is framed in the vertical video: auto picks for you, fit shows the whole frame, "
-            "crop cuts the centre, split and stack place facecam and gameplay together."))
+            "crop cuts the centre, split and stack place facecam and gameplay together, talk follows the "
+            "people on camera part by part (one person close, two together or one above the other)."))
     zoom: float | None = Field(None, ge=1.0, le=4.0, description="Zoom into the picture. 1 is no zoom.")
     dy: float | None = Field(
         None, ge=-0.5, le=0.5,

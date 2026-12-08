@@ -55,10 +55,16 @@ def window_key(source: str, size: int, trim_in: float, duration: float) -> dict:
 def needs_detection(L, window: dict | None = None) -> bool:
     """An auto layout needs a (new) decision for this window. A channel calibration (auto + facecam) is validated
     per window too; an explicit split with coordinates (operator edit or channel preset) never is."""
-    if not isinstance(L, dict) or L.get("mode") != "auto":
+    if not isinstance(L, dict) or L.get("mode") not in ("auto", "talk"):
         return False
     r = L.get("resolved")
     return not r or (window is not None and r.get("window") != window)
+
+
+def resolve_talk(L: dict, decision: dict, now: float | None = None, window: dict | None = None) -> dict:
+    """A talk layout with its decision for this window (live_clipper.talk_layout.analyze)."""
+    r = {**decision, "layout_version": LAYOUT_VERSION, "resolved_at": round(now or time.time(), 3), "window": window}
+    return {**L, "resolved": r}
 
 
 def resolve(L: dict, det: dict | None = None, now: float | None = None, window: dict | None = None) -> dict:
@@ -107,6 +113,9 @@ def effective(L) -> dict:
     """What a render uses: an auto layout's final decision, else its provisional preview decision, else the whole
     frame; any other layout as it is."""
     L = L or {}
+    if L.get("mode") == "talk":                    # undecided (a cut-time preview): the whole frame
+        r = L.get("resolved")
+        return dict(r) if isinstance(r, dict) and r.get("mode") == "talk" else {"mode": "fit"}
     if L.get("mode") == "auto":
         if L.get("resolved"):
             return dict(L["resolved"])
@@ -129,6 +138,10 @@ def snapshot(L) -> dict:
             "fallback": e.get("fallback"), "confidence": (e.get("detector") or {}).get("confidence")}
     if mode == "fill":                              # automatic framing: recorded only when it applies
         snap["framing"] = e.get("framing")
+    if mode == "talk":
+        from . import talk_layout
+
+        snap.update(talk_layout.summary(e))
     if e.get("framing_skipped"):
         snap["framing_skipped"] = e["framing_skipped"]
     return snap
@@ -261,8 +274,14 @@ def layout_filter(layout: dict | None, out_h: int, *, ass: str | None = None,
              f"[top][bot]vstack=2,setsar=1[base]")
     elif mode == "split":                           # no coordinates: never invent a camera
         L["mode"] = mode = "fit"
+    if mode == "talk" and not raw.get("parts"):     # never a talk layout without its decision
+        L["mode"] = mode = "fit"
     if mode in ("split", "fill"):
         pass                                        # built above
+    elif mode == "talk":
+        from . import talk_layout
+
+        g = talk_layout.graph(raw, W, H)
     elif mode == "crop":
         z = max(1.0, float(L["zoom"]))
         cx = min(1.0, max(0.0, float(L["cx"])))

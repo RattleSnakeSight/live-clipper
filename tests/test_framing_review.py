@@ -17,6 +17,7 @@ SKIPPED = "framing not used (no steady streamer face found)"
 FIT = {"requested": "auto", "mode": "fit", "framing_skipped": SKIPPED}  # render.snapshot of a fallback video
 SPLIT = {"requested": "split", "mode": "split"}  # a video rendered after a person chose the split
 AUTO = {"mode": "auto", "framing_posting": True}
+TALK = "held for review: the talking-on-camera layout"
 
 
 def rendered(store, cid, snap=FIT, layout=AUTO):
@@ -62,22 +63,28 @@ def test_a_talking_clip_always_waits_whatever_its_video_or_verdict_says():
                  {**stamped, "editorial": {"version": editorial.VERSION, "kind": "gameplay"}}):
         bogus, chosen_fit = {"requested": "bogus", "mode": "bogus"}, {"requested": "fit", "mode": "fit"}
         for snap in (FIT, SPLIT, bogus, chosen_fit):
-            assert FR.reason(clip(snap, {"mode": "fit"}, trig)) == FR.TALK_HOLD, (trig, snap)
+            assert FR.reason(clip(snap, {"mode": "fit"}, trig)).startswith(TALK), (trig, snap)
         bare = clip(trigger=trig)
         bare["files"]["final_layout"] = {}
-        assert FR.reason(bare) == FR.TALK_HOLD
+        assert FR.reason(bare).startswith(TALK)
     game = clip(layout={"mode": "auto"}, trigger={"format_id": "gta-vi"})
     assert FR.reason(game) is None  # games unchanged
 
 
-def test_a_talking_clip_is_held_at_the_gate_and_in_the_publishing_worker(sb, tmp_path):  # noqa: F811
+TALKED = {"requested": "talk", "mode": "talk", "talk_version": 1, "duration": 30.0,
+          "parts": [{"start": 0.0, "end": 30.0, "kind": "follow", "flags": []}]}  # a verified talk video
+
+
+def test_a_talking_clip_waits_at_the_gate_and_in_the_worker_until_a_verified_talk_video_exists(sb, tmp_path):  # noqa: F811
     _s, store, sel, _seen = setup(tmp_path)
     ch = store.add_channel("custom", "rtmp://x/a", "rtmp://x/a", display_name="streamer_alpha")
     cid = gate_clip(store, ch)
     store.merge_json("clips", cid, "trigger", {"format_id": "just-chatting"})
     rendered(store, cid, SPLIT, {"mode": "split"})
     held = sel.gate(cid, "en")
-    assert held["decision"] == "held" and FR.TALK_HOLD in held["reasons"]
+    assert held["decision"] == "held" and any(r.startswith(TALK) for r in held["reasons"])
+    rendered(store, cid, TALKED, {"mode": "talk"})
+    assert not any(r.startswith(TALK) for r in sel.gate(cid, "en")["reasons"])
     (tmp_path / "w").mkdir()
     r = Rig(sb, tmp_path / "w")
     cid = r.clip()
@@ -87,6 +94,12 @@ def test_a_talking_clip_is_held_at_the_gate_and_in_the_publishing_worker(sb, tmp
     rendered(r.clips, cid, SPLIT, {"mode": "split"})
     r.w.drain()
     assert r.w.row(did)["status"] == "held" and r.w.row(did)["history"][-1]["detail"] == FRAMING
+    assert FR.pending(r.clips.clip(cid), "en")  # what the private sender reads at plan and claim
+    rendered(r.clips, cid, TALKED, {"mode": "talk"})  # the verified talk video, rendered
+    assert not FR.pending(r.clips.clip(cid), "en")
+    r.w.pub.post(did)
+    r.w.drain()
+    assert r.w.row(did)["status"] == "published"  # the local test provider: nothing leaves this computer
 
 
 def test_the_selection_gate_holds_until_a_chosen_layout_is_rendered(tmp_path):

@@ -29,6 +29,14 @@ def gaming(clip: dict) -> bool:
 MISSING = "there is no record of how this finished video was made"
 
 
+def _record(clip: dict, lang: str):
+    """The per-render record of the finished video of `lang` as it is now (None when missing)."""
+    files = clip.get("files") or {}
+    record = (files.get("final_layout") or {}).get(lang)
+    version = str((files.get("final_version") or {}).get(lang, ""))
+    return record.get(version) if isinstance(record, dict) else None
+
+
 def _rendered(clip: dict, lang: str) -> dict | None:
     """The layout record of the finished video of `lang` as it is now; None when there is no video. A
     missing, malformed or other-version record cannot prove a split: it reads as a whole-frame video."""
@@ -43,7 +51,7 @@ def _rendered(clip: dict, lang: str) -> dict | None:
     return snap
 
 
-TALK_HOLD = "held for review: no layout is verified for clips of people talking on camera yet"
+TALK_HOLD = "held for review: the talking-on-camera layout of this video is not verified ({why})"
 TALK_FORMATS = ("just-chatting",)  # built-in talk formats (editorial.content "talk")
 
 
@@ -57,13 +65,20 @@ def talk(clip: dict) -> bool:
 
 
 def reason(clip: dict | None, lang: str | None = None) -> str | None:
-    """Why the clip (its `lang` video, or any of its videos) waits for a person, or None. A talking clip
-    always waits for now: no layout (automatic or chosen) is verified for people talking on camera."""
+    """Why the clip (its `lang` video, or any of its videos) waits for a person, or None. A talking clip's
+    finished video must be recorded with a verified talk layout (live_clipper.talk_layout.verified)."""
     if not clip:
         return None
-    if talk(clip):
-        return TALK_HOLD
     langs = [lang] if lang else sorted((clip.get("files") or {}).get("final") or {})
+    if talk(clip):
+        from . import talk_layout
+
+        for lg in langs:
+            if ((clip.get("files") or {}).get("final") or {}).get(lg):
+                why = talk_layout.verified(_record(clip, lg))
+                if why:
+                    return TALK_HOLD.format(why=why)
+        return None
     if not gaming(clip):
         return None
     for lg in langs:

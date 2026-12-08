@@ -186,7 +186,19 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
                     "-movflags", "+faststart", "-f", "mp4", str(tmp)]
         args = None if decide else build(lay)
         async with (mt.media_slot() if mt else contextlib.nullcontext()):    # bounded encodes; wait at critical disk
-            if decide:                             # the auto decision on the FULL window, inside the media slot
+            if decide and lay.get("mode") == "talk":   # who is on camera, part by part, on the cut itself
+                from . import talk_layout
+
+                dec = await asyncio.to_thread(talk_layout.analyze, str(src_path), float(f.get("trim_in") or 0),
+                                              float(f.get("duration") or 1), info)
+                lay = render.resolve_talk(lay, dec, window=win)
+                clip["layout"] = lay
+                if not clip.get("_staged"):
+                    cur = engine.store.clip(clip["id"]) or {}
+                    if (cur.get("layout") or {}).get("mode") == "talk":
+                        engine.store.update("clips", clip["id"], layout=lay)
+                args = build(lay)
+            elif decide:                           # the auto decision on the FULL window, inside the media slot
                 dec, why = await framing.posting_decision(engine, clip, src_path, info)
                 if dec:
                     lay = render.resolve_framing(lay, dec, window=win)

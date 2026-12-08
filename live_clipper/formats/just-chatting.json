@@ -257,7 +257,7 @@
   },
   "output": {
     "decision": null,
-    "preset_id": null,
+    "preset_id": "just-chatting",
     "title_template": null,
     "caption_style": null,
     "destinations": null

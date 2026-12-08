@@ -1,0 +1,214 @@
+"""The talk layout (preset layout mode "talk"): parts decided from who is on camera, drawn exactly as decided,
+recorded per render, and a talking clip posts only with a verified record."""
+
+import json
+import shutil
+import subprocess
+
+import pytest
+
+from live_clipper import formats, presets, render
+from live_clipper import framing_review as FR
+from live_clipper import talk_layout as T
+
+W, H = 1280, 720
+
+
+def face(x, y=0.2, h=0.3):
+    return {"x": x, "y": y, "w": h * H / W, "h": h}
+
+
+def frames(n, *people):
+    return [list(people) for _ in range(n)]
+
+
+def test_one_person_is_followed_and_two_far_apart_are_stacked():
+    one = T.plan(frames(40, face(0.45)), [(i + 0.5) / T.FPS for i in range(40)], W, H, 10.0)
+    assert [p["kind"] for p in one] == ["follow"] and one[0]["start"] == 0.0 and one[0]["end"] == 10.0
+    x, _y, cw, ch = one[0]["crop"]
+    assert 0 < cw < W and abs(cw / ch - 9 / 16) < 0.01 and x <= 0.45 * W <= x + cw  # a 9:16 crop on the face
+    two = T.plan(frames(40, face(0.05), face(0.8)), [(i + 0.5) / T.FPS for i in range(40)], W, H, 10.0)
+    assert [p["kind"] for p in two] == ["stack"] and len(two[0]["panels"]) == 2
+    none = T.plan(frames(40), [(i + 0.5) / T.FPS for i in range(40)], W, H, 10.0)
+    assert [p["kind"] for p in none] == ["wide"]
+    assert T.verified({**OK, "duration": 10.0, "parts": none}).startswith("a part (wide)")
+    assert T.plan([], [], W, H, 10.0)[0]["kind"] == "wide"
+
+
+FOLLOW = {"start": 0.0, "end": 20.0, "kind": "follow", "flags": []}
+STACK = {"start": 20.0, "end": 30.0, "kind": "stack", "flags": []}
+OK = {"mode": "talk", "talk_version": T.VERSION, "duration": 30.0, "parts": [FOLLOW, STACK]}
+
+
+def test_only_a_complete_timeline_of_postable_parts_without_warnings_is_verified():
+    assert T.verified(OK) is None
+    assert T.verified({**OK, "parts": [{**FOLLOW, "end": 30.0, "kind": "group"}]}) is None
+    for bad in (
+        {**OK, "mode": "fit"},
+        {**OK, "talk_version": 0},
+        {**OK, "duration": None},
+        {**OK, "duration": 0},
+        {**OK, "duration": True},
+        {**OK, "parts": []},
+        {**OK, "parts": None},
+        {**OK, "parts": ["x"]},
+        {**OK, "parts": [{"kind": "follow", "flags": []}]},  # no times
+        {**OK, "parts": [{**FOLLOW, "flags": None}, STACK]},  # no record of warnings
+        {**OK, "parts": [{**FOLLOW, "flags": ["another person is partly in the frame"]}, STACK]},
+        {**OK, "parts": [{**FOLLOW, "kind": "wide"}, STACK]},
+        {**OK, "parts": [{**FOLLOW, "kind": "camera"}, STACK]},
+        {**OK, "parts": [{**FOLLOW, "kind": "bogus"}, STACK]},
+        {**OK, "parts": [{**FOLLOW, "start": 1.0}, STACK]},  # starts late
+        {**OK, "parts": [FOLLOW, {**STACK, "start": 21.0}]},  # a gap
+        {**OK, "parts": [FOLLOW, {**STACK, "start": 19.0}]},  # an overlap
+        {**OK, "parts": [FOLLOW, {**STACK, "end": 25.0}]},  # truncated
+        {**OK, "parts": [FOLLOW]},  # truncated
+        {**OK, "parts": [FOLLOW, {**STACK, "end": 20.0}]},  # an empty part
+        None,
+    ):
+        assert T.verified(bad), bad
+
+
+def record(snap, trigger=None):
+    return {
+        "trigger": trigger or {"format_id": "just-chatting"},
+        "files": {
+            "final": {"en": "final_en.mp4"},
+            "final_version": {"en": 2},
+            "final_layout": {"en": {"1": OK, "2": snap}},
+        },
+    }
+
+
+def test_a_talking_clip_posts_only_when_its_current_video_has_a_verified_talk_layout():
+    good = {**OK, "requested": "talk"}
+    assert FR.reason(record(good)) is None
+    for snap in (
+        {"requested": "auto", "mode": "fit"},
+        {"requested": "bogus", "mode": "bogus"},
+        {"requested": "fit", "mode": "fit"},
+        {**good, "parts": [{"kind": "wide", "flags": []}]},
+        None,
+    ):
+        why = FR.reason(record(snap))
+        assert why and why.startswith("held for review: the talking-on-camera layout"), snap
+    stale = record(good)
+    stale["files"]["final_version"]["en"] = 3  # the record names an older video
+    assert FR.reason(stale)
+    outdated = record(good, {"editorial": {"version": -1, "kind": "talk"}})  # by an outdated verdict too
+    outdated["files"]["final_layout"]["en"]["2"] = {"requested": "auto", "mode": "fit"}
+    assert FR.reason(outdated)
+    assert FR.reason({"trigger": {"format_id": "just-chatting"}, "files": {}}) is None  # no video yet
+
+
+def test_the_preset_is_shipped_named_and_reaches_a_new_clip_and_its_render_record():
+    p = presets.validate(presets.shipped("just-chatting"))
+    assert p["layout"] == {"mode": "talk"} and p["name"].startswith("Just Chatting")
+    assert formats.builtin_doc("just-chatting")["output"]["preset_id"] == "just-chatting"
+    s = presets.EditSettings(p, models_dir=".")
+    lay = s.new_clip_layout(None)
+    assert lay == {"mode": "talk"} and render.needs_detection(lay)
+    assert render.effective(lay) == {"mode": "fit"}  # undecided: a cut-time preview shows the whole frame
+    assert render.snapshot(lay)["mode"] == "fit"
+    parts = [
+        {
+            "start": 0.0,
+            "end": 4.0,
+            "kind": "follow",
+            "flags": [],
+            "crop": [400, 0, 404, 720],
+            "pan": [[0.125, 400], [3.875, 500]],
+        }
+    ]
+    lay = render.resolve_talk(
+        lay,
+        {"mode": "talk", "talk_version": T.VERSION, "source": [W, H], "parts": parts},
+        window={"w": 1, "duration": 4.0},
+    )
+    assert not render.needs_detection(lay, {"w": 1, "duration": 4.0}) and render.needs_detection(
+        lay, {"w": 2}
+    )
+    snap = render.snapshot(lay)
+    assert snap["mode"] == "talk" and snap["requested"] == "talk" and T.verified(snap) is None
+    assert snap["parts"] == [{"start": 0.0, "end": 4.0, "kind": "follow", "flags": []}]
+    assert "talk" not in json.dumps(presets.validate(presets.shipped())["layout"])  # the default is unchanged
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_the_graph_renders_every_kind_of_part_into_one_continuous_vertical_video(tmp_path):
+    src = tmp_path / "src.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc=size={W}x{H}:rate=30:duration=6",
+            "-pix_fmt",
+            "yuv420p",
+            str(src),
+        ],
+        check=True,
+    )
+    parts = [
+        {
+            "start": 0.0,
+            "end": 2.0,
+            "kind": "follow",
+            "flags": [],
+            "crop": [400, 0, 404, 720],
+            "pan": [[0.1, 400], [1.9, 600]],
+        },
+        {
+            "start": 2.0,
+            "end": 4.0,
+            "kind": "stack",
+            "flags": [],
+            "panels": [[0, 0, 540, 480], [700, 100, 540, 480]],
+        },
+        {"start": 4.0, "end": 6.0, "kind": "wide", "flags": []},
+    ]
+    g = render.layout_filter(
+        {"mode": "talk", "resolved": {"mode": "talk", "talk_version": T.VERSION, "parts": parts}}, 640
+    )
+    out = tmp_path / "out.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            str(src),
+            "-filter_complex",
+            g,
+            "-map",
+            "[v]",
+            "-pix_fmt",
+            "yuv420p",
+            str(out),
+        ],
+        check=True,
+    )
+    st = json.loads(
+        subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-count_frames",
+                "-show_entries",
+                "stream=width,height,nb_read_frames",
+                "-of",
+                "json",
+                str(out),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    )["streams"][0]
+    assert (st["width"], st["height"]) == (360, 640) and int(st["nb_read_frames"]) == 180

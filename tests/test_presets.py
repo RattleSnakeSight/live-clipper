@@ -54,7 +54,8 @@ def test_partial_values_merge_onto_the_default_and_bad_values_are_rejected():
 def test_seed_crud_duplicate_reset_import_export():
     eng = make_engine()
     st = eng.presets
-    assert [p["id"] for p in st.list()] == ["default"] and st.list()[0]["builtin"]
+    listed = st.list()
+    assert [p["id"] for p in listed] == ["default", "just-chatting"] and all(p["builtin"] for p in listed)
     st.update("default", {"encode": {"render_crf": 19}})
     st.seed()  # a restart never overwrites the customer's edit
     assert st.get("default")["encode"]["render_crf"] == 19
