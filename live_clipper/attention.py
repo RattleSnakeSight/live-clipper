@@ -49,6 +49,20 @@ def _route(route: dict | None) -> list[dict]:
         "at": None,
         "action": {"label": "Open Destinations", "link": "#/destinations"},
     }
+    paused = route.get("paused") if route.get("status") == "ok" else None
+    if isinstance(paused, dict):  # the sender recorded that it was stopped on purpose: not a fault
+        why = _trim(paused.get("reason")) or "No reason was given."
+        return [
+            {
+                **base,
+                "type": "Posting route paused",
+                "kind": "info",
+                "what": f"The Metricool sender was paused on purpose: posts to {names} wait until it is "
+                "started again.",
+                "why": why,
+                "at": paused.get("at") if isinstance(paused.get("at"), (int, float)) else None,
+            }
+        ]
     if route.get("issue"):
         return [
             {

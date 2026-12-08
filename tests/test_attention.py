@@ -163,3 +163,20 @@ def test_a_channel_that_needs_action_is_listed_with_its_fix():
     out = AT.build([], [], DESTS[:1], None, None, NOW, chans)
     assert [e["type"] for e in out] == ["Channel problem"] and out[0]["action"]["link"] == "#/sources/kick"
     assert out[0]["why"] == "To fix: Reconnect Kick on the Sources page"
+
+
+def test_a_deliberate_pause_is_an_information_notice_not_a_fault():
+    marker = {"reason": "kept off while the new framing check is installed ?t=abc123", "at": 1796700000.0}
+    paused = {"status": "ok", "alive": False, "issue": "paused", "owned": ["instagram", "tiktok"],
+              "posting": [], "waiting": 2, "paused": marker}
+    got = AT.build([], [], DESTS[:1], paused, None, NOW)
+    assert [(e["type"], e["kind"]) for e in got] == [("Posting route paused", "info")]
+    assert "paused on purpose" in got[0]["what"] and "Instagram and TikTok" in got[0]["what"]
+    assert "new framing check" in got[0]["why"] and "abc123" not in got[0]["why"]
+    assert got[0]["at"] == 1796700000.0
+    # the marker counts only in the sender's own file: another program's file is still "not reporting"
+    other = AT.build([], [], DESTS[:1], {**paused, "status": "other", "issue": None}, None, NOW)
+    assert other[0]["type"] == "Posting route not reporting"
+    # without the marker a stopped sender is still a warning
+    silent = AT.build([], [], DESTS[:1], {**paused, "paused": None, "issue": None}, None, NOW)
+    assert silent[0]["type"] == "Posting route not reporting" and silent[0]["kind"] == "uncertain"

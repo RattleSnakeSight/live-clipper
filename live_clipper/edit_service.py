@@ -601,7 +601,8 @@ class EditService:
                     route = {"status": status, "alive": social._alive(hb), "issue": (hb or {}).get("issue"),
                              "owned": sorted(social._registered() | social._named(hb)),
                              "posting": sorted(social._posting(hb)) if social._alive(hb) else [],
-                             "waiting": int(waiting[0]["n"]) if waiting else 0}
+                             "waiting": int(waiting[0]["n"]) if waiting else 0,
+                             "paused": (hb or {}).get("paused")}  # written by the sender's own pause command
             except Exception:  # noqa: BLE001 - no sender tables (a test setup): nothing to say about it
                 route = None
             recent = []
