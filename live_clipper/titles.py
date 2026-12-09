@@ -126,7 +126,9 @@ def make_title(transcript: dict, chat_messages: list[str], trigger_reason: str, 
     lang = lang if lang in tt.languages else first
     li = tt.languages.index(lang)
     text = _text(transcript)
-    low = text.lower() + " " + (trigger_reason or "").lower().replace("_", " ")
+    # the reason without its chat words: a viewer's word is not what happened on screen
+    why = (trigger_reason or "").partition("; top: ")[0]
+    low = text.lower() + " " + why.lower().replace("_", " ")
     acts = _find_actions(low, fmt)
     veh = _find_vehicle(low, fmt)
     place = _find_place(low, veh, fmt)

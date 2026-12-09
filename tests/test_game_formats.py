@@ -107,6 +107,14 @@ def test_titles_post_text_and_speech_words_carry_no_gta_leftovers():
     gta = formats.validate_format(formats.builtin_doc("gta-vi"))
     assert gta.language.speech_prompt == asr.GTA_PROMPT  # GTA VI keeps exactly the words it used
 
+def test_a_title_comes_from_what_was_said_not_from_a_word_in_chat():
+    fmt = formats.validate_format(formats.builtin_doc("fortnite"))
+    tr = {"segments": [{"start": 0, "end": 3, "text": "let me search for a new skin"}]}
+    reason = "Chat spike: peak 3.00x the baseline 3.0 msgs/10s; top: storm is coming x4, gg x3"
+    assert "storm" not in titles.make_title(tr, [], reason, lang="en", fmt=fmt).lower()
+    said = {"segments": [{"start": 0, "end": 3, "text": "the storm is closing in, run"}]}
+    assert "storm" in titles.make_title(said, [], reason, lang="en", fmt=fmt).lower()  # said: still used
+
 
 def test_a_clip_keeps_the_format_it_was_captured_with(tmp_path):
     s, store, _sec = env(tmp_path)
