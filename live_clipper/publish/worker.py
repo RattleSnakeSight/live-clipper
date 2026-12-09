@@ -356,8 +356,8 @@ class Publisher:
 
     def block_reason(self, dest: dict) -> str | None:
         """Why no provider effect may happen for this destination (None = allowed)."""
-        if dest.get("provider") == TEST:
-            return None
+        if dest.get("provider") == TEST:  # no rights to acknowledge, but its own switch counts like any other
+            return None if dest.get("enabled") else "destination is disabled"
         if dest.get("provider") in self.social_owned():
             return (f"{dest['provider'].capitalize()} is posted through Metricool, the preferred route; the direct "
                     "route stays off so only one sender posts it")

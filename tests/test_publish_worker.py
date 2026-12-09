@@ -321,3 +321,10 @@ def test_test_destination_is_labelled_and_never_real(tmp_path):
     assert r["status"] == "published" and r["outcome"] == "test"
     assert all(e["test"] for e in w.events) and w.notes == []
     shutdown_sandbox()
+
+
+def test_a_test_destination_switched_off_gets_no_clip(world, sb):
+    did = world.dest(enabled=False)  # "Off" on the Destinations page
+    assert world.pub.enqueue_clip(make_clip(world.ctx)) == []
+    world.store.update("destinations", did, enabled=1)
+    assert len(world.pub.enqueue_clip(make_clip(world.ctx))) == 1  # switched on: it takes clips again
