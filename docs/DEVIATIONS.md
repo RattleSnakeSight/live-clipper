@@ -204,6 +204,22 @@ the render fails and the clip is not posted.
 - Evidence: `tests/test_caption_fit.py`; the parity test compares the ASS header and styles with the original
   exactly apart from the margins, and checks the margins against `subs.safe_margins`.
 
+### Changed on purpose: pinned split (a split with its own camera area)
+
+- **The whole camera area.** The original scaled the camera area to fill the top panel and cut what did not fit.
+  A tall area (an avatar, roughly square) lost about half of its height, often the head. A split whose layout
+  gives the area itself (a preset or a person's choice, `render.pinned_split`) now shows the smallest window with
+  the panel's shape that holds the whole area, inside the frame: widened sideways (or up and down) around it and
+  moved the other way at a frame edge (`render.render_window`, recorded as `render_window` in the render record).
+  Only an area the frame cannot hold in that shape leaves room, which is padded. The area itself is still the
+  one the presence check looks at. Automatic splits are unchanged.
+- **The headline below the seam.** The whole top panel is then the camera, so the headline sits just below the
+  seam at 0.032 of the height (20 characters stay inside the 150 px side margins), not over the camera. Caption
+  lines that start while it shows keep the caption style's own safe place, over the lower part of the gameplay
+  picture, instead of running into it.
+- Evidence: `tests/test_split_layout.py`; the parity test expects exactly this rewrite of the original's split
+  graph and headline position for `split_explicit` and `final_es_split_captions`.
+
 ### Platform and packaging differences
 
 - **Title font.** The original hard-coded the Debian path `/usr/share/fonts/opentype/inter/Inter-ExtraBold.otf`.

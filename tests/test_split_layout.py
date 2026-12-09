@@ -343,6 +343,92 @@ def test_an_explicit_operator_split_is_never_redetected(fx, tmp_path, monkeypatc
     asyncio.run(postprocess.render_final(eng, cid, "en", notify=False))
     rec = st.clip(cid)["files"]["final_layout"]["en"]["1"]
     assert rec["mode"] == "split" and rec["requested"] == "split" and rec["facecam"] == exp["facecam"]
+    assert rec["render_window"] == render.render_window(exp["facecam"])
+
+
+# ---------------------------------------------------------------- pinned split: the whole camera area, headline clear
+PANEL = 9 / 16 / render.SPLIT_FRAC                                # top panel width / height
+
+
+@pytest.mark.parametrize("box,padded", [
+    ([0.135, 0.68, 0.17, 0.32], False),            # tall avatar area above the bottom edge
+    ([0.0, 0.68, 0.17, 0.32], False),              # bottom-left corner: the window grows to the right only
+    ([0.9, 0.0, 0.1, 0.25], False),                # top-right corner: grows to the left only
+    ([0.2, 0.3, 0.6, 0.1], False),                 # wider than the panel: grows up and down
+    ([0.4, 0.0, 0.2, 1.0], False),                 # full height: still fits the 16:9 frame
+    ([0.0, 0.2, 1.0, 0.7], True),                  # full width: the frame cannot hold it in the panel shape
+])
+def test_the_render_window_holds_the_whole_box_in_the_panel_shape_inside_the_frame(box, padded):
+    x, y, w, h = render.render_window(box)
+    bx, by, bw, bh = box
+    eps = 1e-4
+    assert x <= bx + eps and y <= by + eps and x + w >= bx + bw - eps and y + h >= by + bh - eps   # whole box
+    assert -eps <= x and -eps <= y and x + w <= 1 + eps and y + h <= 1 + eps                       # in the frame
+    shape = abs(w * 1920 / (h * 1080) - PANEL) < 0.01                                             # panel shape
+    if padded:
+        assert not shape and (w, h) == (1.0, 1.0)
+    else:
+        assert shape and min(w - bw, h - bh) < eps                                                 # smallest
+    assert render.render_window(box, source=[1280, 720]) == render.render_window(box)
+
+
+def test_only_a_pinned_split_uses_the_render_window():
+    auto = render.layout_filter({"mode": "auto", "resolved": {"mode": "split", "facecam": [0.7, 0.05, 0.25, 0.3],
+                                                              "facecam_frac": 0.32, "source": [1280, 720]}}, 1280)
+    assert "crop=iw*0.25:ih*0.3:iw*0.7:ih*0.05,scale=720:410:force_original_aspect_ratio=increase" in auto
+    assert "(ih-oh)*0.3[top]" in auto and "pad=" not in auto
+    assert "render_window" not in render.snapshot({"mode": "auto", "resolved": {"mode": "split",
+                                                                                 "facecam": [0, 0, 0.2, 0.3]}})
+    pinned = {"mode": "split", "facecam": [0.135, 0.68, 0.17, 0.32]}
+    x, y, w, h = render.render_window(pinned["facecam"])
+    g = render.layout_filter(pinned, 1280)
+    assert f"crop=iw*{w}:ih*{h}:iw*{x}:ih*{y},scale=720:410:force_original_aspect_ratio=decrease" in g
+    assert "pad=720:410" in g and render.snapshot(pinned)["render_window"] == [x, y, w, h]
+
+
+def test_captions_shown_with_a_pinned_headline_keep_their_own_place_until_it_ends(tmp_path):
+    from live_clipper.captions import subs
+    ass = tmp_path / "en.ass"
+    ass.write_text(subs.to_ass([{"start": 0.5, "end": 2.0, "text": "early"}, {"start": 3.0, "end": 4.0,
+                                                                            "text": "later"}], None, (1080, 1920)),
+                   encoding="utf-8")
+    style = next(ln for ln in ass.read_text(encoding="utf-8").splitlines() if ln.startswith("Style:"))
+    own_v = style.split(",")[-2]
+    pinned = {"mode": "split", "facecam": [0.135, 0.68, 0.17, 0.32]}
+    lines = Path(render.split_ass(ass, tmp_path / "p.ass", pinned, hold=2.8)).read_text(encoding="utf-8")
+    early, later = (ln for ln in lines.splitlines() if ln.startswith("Dialogue:"))
+    assert early.split(",")[7] == own_v and early.split(",", 9)[9].startswith("{\\an2}")   # its own safe place
+    assert later.split(",")[7] == "0" and "\\an" not in later                         # below the seam again
+    auto = {"mode": "auto", "resolved": {"mode": "split", "facecam": [0.7, 0.05, 0.25, 0.3]}}
+    same = Path(render.split_ass(ass, tmp_path / "a.ass", auto, hold=2.8)).read_text(encoding="utf-8")
+    assert same == Path(render.split_ass(ass, tmp_path / "b.ass", pinned)).read_text(encoding="utf-8")
+
+
+def test_a_pinned_headline_never_covers_the_camera_box_and_stays_in_the_side_margins(tmp_path):
+    from live_clipper.postprocess import TITLE_FONT
+    src = tmp_path / "src.mp4"
+    _ff("-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=2", "-c:v", "libx264", "-preset", "veryfast",
+        "-pix_fmt", "yuv420p", str(src))
+    (tmp_path / "hook.txt").write_bytes(b"I would turn around,\nand say where are\nall the")
+    box = [0.0, 0.68, 0.17, 0.32]                                                     # a frame corner
+    lay = {"mode": "split", "facecam": box}
+    out = {}
+    for name, title in (("plain", None), ("titled", "hook.txt")):
+        g = render.layout_filter(lay, 1280, title_file=title, font=TITLE_FONT)
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(src), "-filter_complex", g,
+                        "-map", "[v]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", f"{name}.mp4"],
+                       cwd=tmp_path, check=True, timeout=120)
+        out[name] = frame(tmp_path / f"{name}.mp4", 0.5, 720, 1280).astype(int)
+    diff = np.abs(out["titled"] - out["plain"]).max(axis=2) > 40
+    x, y, w, h = render.render_window(box)
+    fh = render._even(1280 * render.SPLIT_FRAC)
+    cam = (int((box[0] - x) / w * 720), int((box[1] - y) / h * fh),                  # the box in output pixels
+           int((box[0] + box[2] - x) / w * 720), int((box[1] + box[3] - y) / h * fh))
+    rows, cols = np.where(diff)
+    assert rows.size > 2000                                                           # a headline was drawn
+    assert not diff[cam[1]:cam[3], cam[0]:cam[2]].any() and rows.min() > fh           # never over the camera
+    side = 150 * 720 / 1080
+    assert cols.min() >= side and cols.max() <= 720 - side                            # inside the safe width
 
 
 # ---------------------------------------------------------------- face-model validation (no colour rules)

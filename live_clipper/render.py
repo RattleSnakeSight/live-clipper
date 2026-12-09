@@ -16,7 +16,9 @@ layout dict:
   zoom: float        fit/crop zoom (fit: >1 crops the sides a bit for a bigger picture)
   dy: float          fit: vertical offset of the gameplay as a fraction of output height
   cx: float          crop centre x (0..1)
-  facecam: [x,y,w,h] normalized source rect (stack)
+  facecam: [x,y,w,h] normalized source rect (stack; split: the camera area). A split with its own facecam (a
+                     preset or a person's choice, pinned_split) shows the smallest panel-shaped window around the
+                     whole area (render_window) and its headline below the seam, never over the camera
   gameplay: [x,y,w,h] normalized source rect (stack; default centre region)
   facecam_frac: float  share of output height for the facecam (stack, default 0.36)
   presence: dict     split with facecam (opt-in): a reference of the camera picture the clip's frames must match
@@ -31,6 +33,27 @@ DEFAULT_LAYOUT = {"mode": "fit", "zoom": 1.0, "dy": -0.06, "cx": 0.5,
 LAYOUT_VERSION = 1
 SPLIT_FRAC = 0.32                       # measured reference: 32 % facecam, 68 % gameplay, full-width seam
 SPLIT_CAPTION_GAP = 0.015               # split: captions sit just below the seam, in the padding above the gameplay
+HOOK_SIZE, PINNED_HOOK_SIZE = 0.038, 0.032   # headline font size (share of the height); pinned: 20 chars fit the safe width
+SOURCE_16_9 = (1920, 1080)
+
+
+def pinned_split(L) -> bool:
+    """A split whose camera area was given (a preset or a person's choice), not an automatic decision."""
+    return isinstance(L, dict) and L.get("mode") == "split" and bool(L.get("facecam"))
+
+
+def render_window(box, frac: float = SPLIT_FRAC, source=None) -> list[float]:
+    """The source area a pinned split shows in its top panel: the smallest window with the panel's aspect that holds
+    the whole camera box, inside the frame. It grows sideways (or up and down) around the box and moves the other
+    way at a frame edge; only a box the frame cannot hold in that aspect leaves room that the panel pads.
+    shortcut: a layout without its source size is taken as 16:9, the shape every supported capture has."""
+    sw, sh = source if source and len(source) == 2 and source[0] and source[1] else SOURCE_16_9
+    a = 9 / 16 / float(frac) * sh / sw                # panel width / height in shares of the source
+    bx, by, bw, bh = (float(v) for v in box)
+    w, h = min(1.0, max(bw, bh * a)), min(1.0, max(bh, bw / a))
+    x = min(max(bx + bw / 2 - w / 2, 0.0), 1.0 - w)
+    y = min(max(by + bh / 2 - h / 2, 0.0), 1.0 - h)
+    return [round(v, 4) for v in (x, y, w, h)]
 
 
 def is_legacy_default(L) -> bool:
@@ -152,6 +175,8 @@ def snapshot(L) -> dict:
         snap.update(talk_layout.summary(e))
     if e.get("framing_skipped"):
         snap["framing_skipped"] = e["framing_skipped"]
+    if mode == "split" and pinned_split(L):
+        snap["render_window"] = render_window(e["facecam"], snap["facecam_frac"], e.get("source"))
     if mode == "split" and (L or {}).get("mode") == "split" and L.get("presence"):   # live_clipper.presence
         chk = L.get("presence_check") or {"reason": "the check did not run"}
         snap["presence"] = {"matched": chk.get("matched", 0), "of": chk.get("of", 0), "ok": bool(chk.get("ok")),
@@ -159,9 +184,11 @@ def snapshot(L) -> dict:
     return snap
 
 
-def split_ass(src, dst, layout) -> str:
+def split_ass(src, dst, layout, hold: float = 0.0) -> str:
     """For a split render: a copy of the ASS file whose styles sit top-centred just below the seam, in the padding
-    above the centred gameplay (never over it). Returns dst; any other layout returns src unchanged."""
+    above the centred gameplay (never over it). Returns dst; any other layout returns src unchanged.
+    hold: a pinned split's headline shows below the seam for this many seconds; lines starting before then keep the
+    file's own (safe) placement, so they never run into it."""
     from pathlib import Path
     e = effective(layout)
     if e.get("mode") != "split" or not e.get("facecam"):
@@ -175,16 +202,28 @@ def split_ass(src, dst, layout) -> str:
             except ValueError:
                 pass
     top = int(round((float(e.get("facecam_frac", SPLIT_FRAC)) + SPLIT_CAPTION_GAP) * play_h))
-    fmt, out = None, []
+    fmt, ev, own, out = None, None, {}, []
+    hold = hold if pinned_split(layout) else 0.0
     for line in text.splitlines():
         if line.startswith("Format:") and fmt is None and "Alignment" in line:
             fmt = [f.strip() for f in line.split(":", 1)[1].split(",")]
+        elif line.startswith("Format:") and "Text" in line:
+            ev = [f.strip() for f in line.split(":", 1)[1].split(",")]
         if line.startswith("Style:") and fmt:
             vals = [v.strip() for v in line.split(":", 1)[1].split(",")]
             if len(vals) == len(fmt):
+                own[vals[0]] = (vals[fmt.index("Alignment")], vals[fmt.index("MarginV")])
                 vals[fmt.index("Alignment")] = "8"              # top centre
                 vals[fmt.index("MarginV")] = str(top)
                 line = "Style: " + ",".join(vals)
+        elif hold > 0 and ev and line.startswith("Dialogue:"):
+            f = line.split(":", 1)[1].split(",", len(ev) - 1)
+            hh, mm, ss = f[ev.index("Start")].strip().split(":")
+            style = own.get(f[ev.index("Style")].strip())
+            if style and int(hh) * 3600 + int(mm) * 60 + float(ss) < hold:
+                f[ev.index("MarginV")] = style[1]
+                f[-1] = "{\\an" + style[0] + "}" + f[-1]
+                line = "Dialogue:" + ",".join(f)
         out.append(line)
     Path(dst).write_text("\n".join(out) + "\n", encoding="utf-8")
     return str(dst)
@@ -214,6 +253,8 @@ def title_y(layout: dict | None, out_h: int) -> str:
     H = _even(out_h)
     if L["mode"] == "split":
         fh = _even(H * float(raw.get("facecam_frac", SPLIT_FRAC)))
+        if pinned_split(layout):                            # the whole panel is the camera: just below the seam
+            return str(fh + int(H * 0.012) + int(H * PINNED_HOOK_SIZE) // 2)
         return f"max(h*0.03\\,{fh}-text_h-h*0.025)"         # just above the seam, as in the reference
     if L["mode"] == "fit":
         W = _even(H * 9 / 16)
@@ -267,6 +308,15 @@ def layout_filter(layout: dict | None, out_h: int, *, ass: str | None = None,
         gh = H - fh
         fx, fy, fw, fhh = (float(v) for v in raw["facecam"])
         src = raw.get("source") or []
+        if pinned_split(layout):                    # the whole camera area, padded only if the frame cannot hold it
+            wx, wy, ww, wh = render_window(raw["facecam"], float(raw.get("facecam_frac", SPLIT_FRAC)), src)
+            top = (f"[fc]crop=iw*{ww}:ih*{wh}:iw*{wx}:ih*{wy},"
+                   f"scale={W}:{fh}:force_original_aspect_ratio=decrease:flags=lanczos,"
+                   f"pad={W}:{fh}:(ow-iw)/2:(oh-ih)/2[top];")
+        else:
+            top = (f"[fc]crop=iw*{fw}:ih*{fhh}:iw*{fx}:ih*{fy},"
+                   f"scale={W}:{fh}:force_original_aspect_ratio=increase:flags=lanczos,"
+                   f"crop={W}:{fh}:(iw-ow)/2:(ih-oh)*0.3[top];")                 # head and shoulders, headroom kept
         if len(src) == 2 and src[0] and src[1]:     # smooth the inset out of the gameplay (delogo needs pixels)
             sw, sh = int(src[0]), int(src[1])
             mx, my = max(2, int(sw * 0.008)), max(2, int(sh * 0.008))        # the inset's own frame/border too
@@ -275,10 +325,7 @@ def layout_filter(layout: dict | None, out_h: int, *, ass: str | None = None,
             hide = f"delogo=x={x0}:y={y0}:w={max(1, x1 - x0)}:h={max(1, y1 - y0)}," if x1 > x0 and y1 > y0 else ""
         else:
             hide = ""
-        g = (f"[0:v]split=3[fc][gp][bk];"
-             f"[fc]crop=iw*{fw}:ih*{fhh}:iw*{fx}:ih*{fy},"
-             f"scale={W}:{fh}:force_original_aspect_ratio=increase:flags=lanczos,"
-             f"crop={W}:{fh}:(iw-ow)/2:(ih-oh)*0.3[top];"                       # head and shoulders, headroom kept
+        g = (f"[0:v]split=3[fc][gp][bk];{top}"
              f"[bk]scale={W // 8}:{gh // 8}:force_original_aspect_ratio=increase,crop={W // 8}:{gh // 8},"
              f"boxblur=6:2,eq=brightness=-0.15:saturation=1.1,scale={W}:{gh}[bg];"
              f"[gp]{hide}scale={W}:{gh}:force_original_aspect_ratio=decrease:flags=lanczos[fg];"
@@ -342,7 +389,7 @@ def layout_filter(layout: dict | None, out_h: int, *, ass: str | None = None,
         if not SAFE_NAME.match(title_file):
             raise ValueError("title_file must be a plain safe file name")
         fontfile = f":fontfile='{_esc(font)}'" if font else ""
-        size = int(H * 0.038)
+        size = int(H * (PINNED_HOOK_SIZE if mode == "split" and pinned_split(layout) else HOOK_SIZE))
         g += (f";{tail}drawtext=textfile={title_file}:expansion=none{fontfile}:fontsize={size}:fontcolor=white:"
               f"line_spacing={size // 4}:"
               f"box=1:boxcolor=black@0.62:boxborderw={size // 2}:x=(w-text_w)/2:y={title_y(layout, out_h)}:"

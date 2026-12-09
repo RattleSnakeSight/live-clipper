@@ -87,6 +87,10 @@ such a channel the same way every time, pin the camera area in a preset:
 2. Use that preset for the channel: as the preset of a format picked for the channel on the Channels page, or
    in a rule limited to that streamer.
 
+The top panel shows the whole area: when its shape differs from the panel's, the app widens the view around it
+(a little of the game beside the avatar) instead of cutting off its head or feet. The headline then sits just
+below the camera panel, not over the avatar.
+
 A pinned split is used as it is for every new clip and does not wait for review. Auto with a camera area is
 different: the app then checks in each clip that a real face (or a bordered, live camera picture) is inside
 the area, which a drawn avatar on top of the game usually does not pass, so such a clip keeps the whole frame

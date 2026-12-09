@@ -247,7 +247,8 @@ def test_layout_preview(media, adapter, tmp_path, name):
     segs = segsets[lp["source"]]
     rel0 = segs[0]["pts_start"] + T0 + LAT
     exp = REF["layout_previews"][name]
-    assert adapter.render.layout_filter(json.loads(json.dumps(lay)), 1280, fps=30) == exp["filter_complex"]
+    assert adapter.render.layout_filter(json.loads(json.dumps(lay)), 1280, fps=30) == pinned_window(
+        exp["filter_complex"], lay)
     res, _, _, _ = asyncio.run(
         adapter.cut(
             segs,
@@ -350,7 +351,22 @@ def render_case(adapter, base_cut, tmp_path, case, settings=None):
     return rc, err, cmds, lay_after, out
 
 
-def exact_cut(args: list) -> list:
+def pinned_window(graph: str, lay: dict) -> str:
+    """The original's split graph with the one deliberate change for a split with its own camera area (docs/
+    DEVIATIONS.md, "Pinned split"): the top panel shows the panel-shaped window around the whole area, padded,
+    instead of the area itself scaled to fill. Automatic splits keep the original graph."""
+    from live_clipper import render
+
+    if not render.pinned_split(lay):
+        return graph
+    W, fh = re.search(r"crop=(\d+):(\d+):\(iw-ow\)/2:\(ih-oh\)\*0\.3\[top\]", graph).groups()
+    x, y, w, h = render.render_window(lay["facecam"], lay.get("facecam_frac", render.SPLIT_FRAC), lay.get("source"))
+    top = (f"[fc]crop=iw*{w}:ih*{h}:iw*{x}:ih*{y},scale={W}:{fh}:force_original_aspect_ratio=decrease:"
+           f"flags=lanczos,pad={W}:{fh}:(ow-iw)/2:(oh-ih)/2[top]")
+    return re.sub(r"\[fc\][^\[]*\[top\]", lambda _: top, graph)
+
+
+def exact_cut(args: list, lay: dict | None = None) -> list:
     """The original's final command with the one deliberate change (docs/DEVIATIONS.md, "Exact cut of
     MPEG-TS finals"): no input-side `-ss`, the same cut made inside the graph (trim + setpts before every
     filter, so subtitles and the headline run on the clip's clock) and on the audio (atrim + asetpts)."""
@@ -360,7 +376,7 @@ def exact_cut(args: list) -> list:
     cut = f"start={start}:duration={dur}"
     out = args[: i - 2] + args[i:]
     g = out.index("-filter_complex") + 1
-    out[g] = out[g].replace("[0:v]", f"[0:v]trim={cut},setpts=PTS-STARTPTS,", 1)
+    out[g] = pinned_window(out[g], lay or {}).replace("[0:v]", f"[0:v]trim={cut},setpts=PTS-STARTPTS,", 1)
     a = out.index("0:a:0?") + 1
     return out[:a] + ["-af", f"atrim={cut},asetpts=PTS-STARTPTS"] + out[a:]
 
@@ -370,7 +386,7 @@ def test_final_render(adapter, base_cut, tmp_path, case):
     exp = REF["final_renders"][case["id"]]
     rc, err, cmds, lay_after, out = render_case(adapter, base_cut, tmp_path, case)
     assert rc == exp["rc"] == 0, err
-    assert [norm_args(c["args"]) for c in cmds] == [exact_cut(a) for a in exp["ffmpeg_args"]]
+    assert [norm_args(c["args"]) for c in cmds] == [exact_cut(a, case["layout"]) for a in exp["ffmpeg_args"]]
     got_lay, exp_lay = norm_layout(lay_after), exp["layout_after"]
     assert got_lay == exp_lay
     # the original's video started at the next keyframe after the cut; the exact cut starts it at 0, with the
@@ -441,10 +457,14 @@ def test_captions_and_render_facts(adapter, tmp_path):
         f"{c}/{s}": R.fps_cap(c, s)
         for c, s in ((30, 60.0), (30, 30.0), (30, 29.97), (60, 30.0), (30, None), (0, 60.0), (30, 30.02))
     } == facts["fps_cap"]
+    cam = {"mode": "split", "facecam": [0, 0, 0.25, 0.3]}
     assert {
-        m: R.title_y({"mode": m, "facecam": [0, 0, 0.25, 0.3]} if m == "split" else {"mode": m}, 1920)
+        m: R.title_y({"mode": "auto", "resolved": cam} if m == "split" else {"mode": m}, 1920)
         for m in ("fit", "split", "crop", "stack")
     } == facts["title_y"]
+    # Changed on purpose (docs/DEVIATIONS.md, "Pinned split"): with its own camera area the headline sits just
+    # below the seam (614 + gap 23 + half its 61 px size), never over the camera panel.
+    assert R.title_y(cam, 1920) == "667"
     assert (
         R.wrap_title("Zentorno slams into the gas station — chat loses it badly today", 20)
         == facts["wrap_title_20"]
