@@ -207,6 +207,8 @@ def test_a_real_capture_is_routed_and_stamped_once_and_the_gate_reads_the_stamp(
     g = eng.selection.gate(held["id"], "en")
     assert g["decision"] == "held" and g["reasons"][0].startswith(  # Just Chatting exists but is not ticked
         "held for review: the live category 'Just Chatting' is Just Chatting, which is not chosen")
+    assert not any("gameplay moment" in r for r in g["reasons"])  # not the default format's verdict
+    assert h["topic"]["state"] == "unverified" and h["topic"]["state_before_routing"]
     fields = eng.selection.publish_fields(store.clip(held["id"]), "en")
     assert "GTA" not in json.dumps(fields) and not fields.get(
         "hashtags"

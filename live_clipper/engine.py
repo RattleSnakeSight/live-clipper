@@ -849,10 +849,13 @@ class Engine:
         stamp = {"format_id": res["format_id"], "topic": topic}
         if route is not None:  # routing is on: how this capture's format was chosen, for good
             stamp["routing"] = route
-            if route.get("by") == "category" and not route.get("held"):
+            if route.get("by") == "category":
                 from . import formats
 
-                topic.update(state=formats.effective_format(res).topic_states.category,
+                # routed: the category matched its format; held: the default format's view of the topic (for
+                # example "off topic") is not this capture's, so it is unverified until a person looks
+                ts = formats.effective_format(res).topic_states
+                topic.update(state=ts.unverified if route.get("held") else ts.category,
                              state_before_routing=ev.get("state"))
         v = res["values"]
         start, end = self.window_for(m, trig.action_time, v)
