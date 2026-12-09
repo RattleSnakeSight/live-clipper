@@ -632,13 +632,7 @@ class EditService:
             sql = ("SELECT id FROM clips WHERE status = 'ready' "
                    "AND json_extract(files, '$.final') IS NOT NULL "
                    "ORDER BY created_at DESC")  # every finished clip: a missing video record holds too
-            # shortcut: a clip already posted somewhere went out on an earlier layout decision, so its layout
-            # item is stale; a re-render after that post is not told apart (rare, done by the owner)
-            posted = {d["clip_id"] for d in e.store.q("SELECT DISTINCT clip_id FROM publish_deliveries "
-                                                       "WHERE status = 'published'")}
             for row in e.store.q(sql):
-                if row["id"] in posted:
-                    continue
                 c = e.store.clip(row["id"])
                 why = c and not SR.gone(c) and framing_review.reason(c)
                 if why and _a_person_can_unblock(c):

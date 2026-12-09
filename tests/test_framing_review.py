@@ -174,11 +174,3 @@ def test_the_bell_shows_a_layout_check_only_when_the_layout_is_what_stops_the_cl
     assert not listed({"decision": "rejected", "reasons": ["rejected by the user"]})
     from live_clipper import subtitle_review as SR
     assert listed({"decision": "held", "reasons": [SR.HOLD, why]})  # both are a person's to fix
-    db = eng.store.db
-    dest = db.execute("INSERT INTO publish_destinations (provider, label, account, settings, status, "
-                      "enabled, created_at) VALUES ('youtube', 'YouTube', '', '{}', 'connected', 1, 0)")
-    dest = dest.lastrowid
-    db.execute("INSERT INTO publish_deliveries (clip_id, destination_id, language, idempotency_key, status, "
-               "mode, created_at, updated_at) VALUES (?, ?, 'en', 'k1', 'published', 'auto', 0, 0)",
-               (cid, dest))
-    assert not listed({"decision": "held", "reasons": [why]})  # it already went out: nothing left to pick
