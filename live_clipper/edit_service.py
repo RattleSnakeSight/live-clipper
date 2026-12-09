@@ -142,6 +142,7 @@ class EditEngine:
         self._locks: dict[int, asyncio.Lock] = {}
         self.clip_tasks: dict[int, asyncio.Task] = {}
         self.framing_tasks: dict[int, asyncio.Task] = {}   # private framing previews (live_clipper.framing)
+        self.repair_tasks: dict[tuple[int, str], asyncio.Task] = {}   # live_clipper.layout_repair
 
     # ---- duck type used by the media code ---------------------------------------------------------------
     def media_slot(self):
@@ -184,8 +185,9 @@ class EditEngine:
         return _ClipEngine(self, self.settings_for(self.values_for(clip, preset_id, overrides)))
 
     def busy(self, clip_id: int) -> bool:
+        repairs = [t for (cid, _lang), t in self.repair_tasks.items() if cid == clip_id]
         return any(t is not None and not t.done()
-                   for t in (self.clip_tasks.get(clip_id), self.framing_tasks.get(clip_id)))
+                   for t in (self.clip_tasks.get(clip_id), self.framing_tasks.get(clip_id), *repairs))
 
     def spawn(self, clip_id: int, coro) -> asyncio.Task:
         t = asyncio.get_running_loop().create_task(coro)
@@ -431,7 +433,8 @@ class EditService:
     async def stop(self) -> None:
         if not self.engine:
             return
-        for t in [*self.engine.clip_tasks.values(), *self.engine.framing_tasks.values()]:
+        for t in [*self.engine.clip_tasks.values(), *self.engine.framing_tasks.values(),
+                  *self.engine.repair_tasks.values()]:
             t.cancel()
         self.engine.asr_pool.shutdown(wait=False, cancel_futures=True)
 

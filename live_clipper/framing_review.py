@@ -11,7 +11,9 @@ A clip is gaming when its preset asked for the camera split (layout.framing_post
 found the game on screen. A person's deliberate choice of the whole frame (requested "fit") is respected;
 a talking clip (editorial kind "talk") is held until a person picks its layout (see reason); IRL is not held
 here. Any clip whose pinned split carries a presence reference (live_clipper.presence) is held when its video
-was rendered without the camera picture being found (or without the check)."""
+was rendered without the camera picture being found, without the check or by an older version of it. Such
+holds of an enrolled channel are repaired once automatically (live_clipper.layout_repair); a failed repair
+says so in the reason."""
 from __future__ import annotations
 
 HOLD = ("held for review: the camera split could not be confirmed for this gaming clip ({why}); pick the "
@@ -63,6 +65,10 @@ def _rendered(clip: dict, lang: str) -> dict | None:
 
 PRESENCE_HOLD = ("held for review: the pinned camera's avatar was not seen in this clip ({why}); pick the "
                  "layout on the clip's page to post it")
+STALE_HOLD = ("held for review: the pinned camera's avatar was found by an older version of the check "
+              "({why}); it is checked again automatically, or pick the layout on the clip's page to post it")
+REPAIR_FAILED = ("held for review: automatic repair could not confirm the camera: {why}; pick the layout on "
+                 "the clip's page to post it")
 TALK_HOLD ="held for review: the talking-on-camera layout of this video is not verified ({why})"
 TALK_FORMATS = ("just-chatting",)  # built-in talk formats (editorial.content "talk")
 
@@ -82,10 +88,32 @@ def reason(clip: dict | None, lang: str | None = None) -> str | None:
     if not clip:
         return None
     langs = [lang] if lang else sorted((clip.get("files") or {}).get("final") or {})
+    for lg in langs:                               # the automatic repair of this video failed: say so
+        rec = ((clip.get("files") or {}).get("layout_repair") or {}).get(lg)
+        if isinstance(rec, dict) and rec.get("result") == "failed" and _reason(clip, [lg]):
+            return REPAIR_FAILED.format(why=str(rec.get("why") or "no reason was recorded").rstrip("."))
+    return _reason(clip, langs)
+
+
+def repairable(clip: dict | None, lang: str) -> bool:
+    """The hold of `lang` is one a render with the preset's pinned split can lift
+    (live_clipper.layout_repair): no camera split was confirmed, or the presence check it passed is out of
+    date."""
+    why = _reason(clip, [lang]) if clip else None
+    return bool(why) and why.startswith((HOLD.split("{")[0], STALE_HOLD.split("{")[0]))
+
+
+def _reason(clip: dict, langs: list) -> str | None:
     for lg in langs:                               # a pinned split whose presence check failed or did not run
         p = (_rendered(clip, lg) or {}).get("presence")
         if isinstance(p, dict) and not p.get("ok"):
             return PRESENCE_HOLD.format(why=str(p.get("reason") or "the check did not run").rstrip("."))
+        if isinstance(p, dict):                    # passed, but by an older check (unrecorded: version 1)
+            from .presence import VERSION
+
+            v = p.get("version")
+            if not isinstance(v, int) or v < VERSION:
+                return STALE_HOLD.format(why=f"version {v if isinstance(v, int) else 1}, now {VERSION}")
     if talk(clip):
         from . import talk_layout
 

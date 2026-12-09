@@ -183,7 +183,7 @@ def snapshot(L) -> dict:
     if mode == "split" and (L or {}).get("mode") == "split" and L.get("presence"):   # live_clipper.presence
         chk = L.get("presence_check") or {"reason": "the check did not run"}
         snap["presence"] = {"matched": chk.get("matched", 0), "of": chk.get("of", 0), "ok": bool(chk.get("ok")),
-                            "reason": chk.get("reason")}
+                            "reason": chk.get("reason"), "version": chk.get("version")}
     return snap
 
 

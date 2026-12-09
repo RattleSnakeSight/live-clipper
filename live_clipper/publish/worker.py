@@ -53,6 +53,7 @@ FRAMING = ("held: the camera split of this gaming clip could not be confirmed, s
 FRAMING_FIRST = ("Pick this clip's layout first: its camera split could not be confirmed. Open the clip, choose "
                  "the layout, then press Post.")
 MANUAL_HOLD = "waiting for the user to press Post for this delivery"
+REPAIRED = "the automatic layout repair confirmed the camera split; queued with the repaired video"
 REJECTED = "the operator rejected this clip"
 HISTORY_MAX = 40
 SENSITIVE_REFS = {"session", "upload_url"}
@@ -331,6 +332,27 @@ class Publisher:
         clip = {k: (json.loads(v) if isinstance(v, str) and v else v or {}) for k, v in row.items()}
         return framing_review.pending(clip, lang)
 
+    def _repaired(self, d: dict, fp: str) -> bool:
+        """An automatic delivery the framing rule held (or that waited in the queue) and that never reached a
+        provider, handed off again with the video the automatic layout repair made and confirmed
+        (live_clipper.layout_repair): it takes that video's fingerprint, exactly as a new hand-off would. A
+        person's approval (post_approved) never moves to new bytes, and nothing that was sent is touched."""
+        held = d["status"] == "held" and (d["history"] or [{}])[-1].get("detail") == FRAMING
+        sent = d["reconcile"] or d["provider_ref"] not in ("", "{}") or d["provider_post_id"] or d["outcome"]
+        if not (held or d["status"] == "queued") or d["mode"] != "auto" or d["post_approved"] or sent \
+                or not fp or d["approved_fp"] == fp:
+            return False
+        if not self.store.q1("SELECT 1 FROM sqlite_master WHERE type='table' AND name='monitor_clips'"):
+            return False
+        row = self.store.q1("SELECT files FROM monitor_clips WHERE id=?", d["clip_id"])
+        try:
+            files = json.loads((row or {}).get("files") or "{}")
+        except ValueError:
+            return False
+        rec = (files.get("layout_repair") or {}).get(d["language"]) or {}
+        current = (files.get("final_version") or {}).get(d["language"])
+        return rec.get("result") == "passed" and rec.get("made") == current   # the confirmed video, not a later one
+
     def _posting_hold(self, d: dict) -> tuple[str, str] | None:
         if self._clip_rejected(d["clip_id"]):
             return "cancelled", REJECTED
@@ -464,11 +486,13 @@ class Publisher:
         with self.store._lock, self.store.tx():
             if self._clip_rejected(clip["clip_id"]):
                 raise PublishConflict(REJECTED)
-            same = self.store.q1("SELECT id, status FROM publish_deliveries WHERE clip_id=? AND destination_id=? AND "
+            same = self.store.q1("SELECT * FROM publish_deliveries WHERE clip_id=? AND destination_id=? AND "
                                  "language=? AND version=?", clip["clip_id"], dest["id"], language, version)
             if same:
                 if explicit_post and same["status"] == "held":
                     self.post(same["id"], fp)
+                elif not explicit_post and self._repaired(same, fp):   # the posting holds still apply in _set
+                    self._set(same["id"], "queued", REPAIRED, approved_fp=fp, next_attempt_at=0)
                 return same["id"]
             if not self.video_path(clip):
                 raise PublishConflict("the clip file does not exist (any more)")

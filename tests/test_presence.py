@@ -102,7 +102,8 @@ def test_the_render_record_and_the_hold():
     assert "presence" not in render.snapshot(SPLIT) and FR.reason(clip(render.snapshot(SPLIT), SPLIT)) is None
     pinned = {**SPLIT, "presence": {"version": 1, "box": BOX, "refs": ["x"]}}
     snap = render.snapshot(pinned)                                   # not checked: proves nothing
-    assert snap["presence"] == {"matched": 0, "of": 0, "ok": False, "reason": "the check did not run"}
+    assert snap["presence"] == {"matched": 0, "of": 0, "ok": False, "reason": "the check did not run",
+                                "version": None}
     assert "the pinned camera's avatar was not seen in this clip (the check did not run)" in FR.reason(
         clip(snap, pinned))
     win = {"source": "source.ts", "size": 1, "trim_in": 0.0, "duration": 8.0}
@@ -112,8 +113,14 @@ def test_the_render_record_and_the_hold():
                                            "version": presence.VERSION}}
     assert not render.needs_presence(failed, win) and render.needs_presence(failed, {**win, "trim_in": 1.0})
     assert "(seen in 1 of 8 sampled moments)" in FR.reason(clip(render.snapshot(failed), failed), "en")
-    seen = {**pinned, "presence_check": {"matched": 7, "of": 8, "ok": True, "reason": None, "window": win}}
+    seen = {**pinned, "presence_check": {"matched": 7, "of": 8, "ok": True, "reason": None, "window": win,
+                                         "version": presence.VERSION}}
     assert render.snapshot(seen)["presence"]["ok"] and FR.reason(clip(render.snapshot(seen), seen)) is None
+    for old in (None, presence.VERSION - 1):         # passed, but by an older check (or an unrecorded one)
+        stale = {**seen, "presence_check": {**seen["presence_check"], "version": old}}
+        held = clip(render.snapshot(stale), stale)
+        assert FR.reason(held, "en").startswith(FR.STALE_HOLD.split("{")[0]) and FR.repairable(held, "en")
+    assert not FR.repairable(clip(render.snapshot(failed), failed), "en")   # a failed check is not re-run
     auto = {"mode": "auto", "facecam": BOX, "presence": pinned["presence"]}   # only a pinned split is checked
     assert not render.needs_presence(auto, win) and "presence" not in render.snapshot(auto)
 

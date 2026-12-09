@@ -303,6 +303,8 @@ async def _render_final(engine, clip_id: int, lang: str, notify: bool = True) ->
     if lang == (c.get("source_lang") or lang):       # the preset may ask for a private framing preview (off by default)
         from . import framing
         framing.maybe_auto(engine, clip_id)
+    from . import layout_repair  # an enrolled channel's unconfirmed camera split: repair once
+    layout_repair.maybe_start(engine, clip_id, lang)
 
 
 def caption_style(engine, play_res) -> dict | None:
@@ -1027,6 +1029,8 @@ async def apply_edit(engine, clip_id: int, *, layout: dict | None = None, trim: 
                 from .render import snapshot
                 files.setdefault("final_layout", {}).setdefault(lang, {})[str(fv[lang])] = snapshot(new["layout"])
         files["edit_count"] = int(files.get("edit_count", 0)) + 1
+        if layout is not None:                    # a person's layout: never replaced automatically (layout_repair)
+            files["layout_chosen"] = True
         files.pop("editing", None)
         files.pop("edit_incomplete", None)
         moves = [[f".edit/captions/{p.name}", f"captions/{p.name}"] for p in (stage / "captions").iterdir()]

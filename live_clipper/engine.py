@@ -593,6 +593,8 @@ class Engine:
         self.edit.recover()                           # edit reservations of a dead process
         self._reconcile_orphan_renders()
         self._resume_handoffs()
+        from . import layout_repair  # one automatic camera repair per video, never twice
+        layout_repair.resume(self.edit)
         queued = 0
         for c in self.store.q("SELECT * FROM clips WHERE status NOT IN ('ready','failed','discarded','expired') "
                               "ORDER BY id"):

@@ -111,6 +111,14 @@ in this clip". Choosing a layout on the clip's page renders it as you chose, wit
 reference again after the avatar changes its look or the camera area changes; remove the Presence entry from
 the preset's layout to stop the check.
 
+When a gaming clip of such a channel still finishes without a confirmed camera split (for example a clip cut
+before the reference was taken, or one checked by an older version of the check), the app renders it once
+more by itself with the preset's pinned split, and the avatar check decides. If it passes, the clip goes on to
+posting as usual; only posts that were waiting for the layout and were never sent go out, with the new video.
+If it fails, the clip waits for you with the reason "automatic repair could not confirm the camera". This
+happens once per video, only when the channel has no layout of its own, and never for a clip whose layout you
+picked.
+
 ## Rules of the editor
 
 - A clip can be edited when it is ready (the preview or final video exists). A clip still being cut cannot.
