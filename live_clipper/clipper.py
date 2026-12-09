@@ -6,8 +6,7 @@ containing the clip end arrives, only that last bit still has to be encoded, so 
 preview lands ~1 s after the source media exists. One ffmpeg process emits:
   preview.mp4   9:16 H.264/AAC, faststart (no burned captions; captions are separate tracks)
   audio.wav     16 kHz mono for speech recognition of exactly this window
-  source.ts     the untouched source segments (lets trim/reframe/recut run without the buffer); extend_source
-                can later append the segments right after it (a countdown's payoff, postprocess.payoff_tail)
+  source.ts     the untouched source segments (lets trim/reframe/recut run without the buffer)
 Footage is never joined across an epoch change or a timestamp gap: the clip is truncated and
 the reason recorded.
 """
@@ -165,36 +164,5 @@ async def cut_clip(buffers: BufferManager, channel_id: int, clip_id: int, start:
         res.error = (err or b"").decode(errors="replace")[-400:]
         return res
     res.files = {"preview": preview.name, "audio": wav.name if wav.exists() and wav.stat().st_size > 1000 else "",
-                 "source": src.name, "source_end": last.t_end}    # where extend_source continues (same epoch)
+                 "source": src.name}
     return res
-
-
-async def extend_source(buffers: BufferManager, channel_id: int, clip_id: int, src_path: Path, source_end: float,
-                        epoch: int, until: float, max_s: float = 8.0,
-                        segment_timeout: float = 20.0) -> Optional[float]:
-    """Append to source.ts the same-epoch segments that follow its end (source_end), up to `until` and never a
-    segment ending more than max_s past source_end. Stops honestly at an epoch change, a gap, an evicted segment
-    or a segment that does not arrive. Returns the new source end, or None when nothing was appended."""
-    index = buffers.index(channel_id)
-    end, limit = source_end, source_end + max_s + 0.02
-
-    def nxt():
-        return next((s for s in index.all_segments()
-                     if s.epoch > epoch or (s.epoch == epoch and s.t_end > end + 0.02)), None)
-    try:
-        with open(src_path, "ab") as out:
-            while end < until - 0.02:
-                seg = await _wait_for(nxt, segment_timeout)
-                if seg is None or seg.epoch != epoch or abs(seg.t_start - end) > GAP_TOLERANCE or seg.t_end > limit:
-                    break
-                buffers.pin(channel_id, clip_id, [seg])
-                try:
-                    with open(seg.path, "rb") as f:
-                        data = f.read()
-                except FileNotFoundError:
-                    break
-                out.write(data)
-                end = seg.t_end
-    finally:
-        buffers.release(channel_id, clip_id)
-    return end if end > source_end else None

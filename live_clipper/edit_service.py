@@ -295,7 +295,7 @@ class EditEngine:
             self.emit("clip", {"id": clip_id})
             from .postprocess import post_cut
 
-            await post_cut(eng, clip_id, buffers)
+            await post_cut(eng, clip_id)
         except asyncio.CancelledError:
             raise
         except Exception as e:
