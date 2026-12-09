@@ -90,6 +90,7 @@ def test_reject_refreshes_the_decision_and_post_controls(seeded_server, make_pag
     page.goto(seeded_server.url + "/#/clips/1")
     decision = page.locator("section").filter(has=page.get_by_role("heading", name="Decision", exact=True))
     decision.get_by_role("button", name="Reject", exact=True).press("Enter")
+    page.get_by_role("button", name="Reject and delete").click()  # the deletion is confirmed first
     expect(decision.locator("li").first).to_contain_text("rejected")
     expect(decision.get_by_role("button", name="Post anyway")).to_be_hidden()
     expect(page.locator("#clip-editor [data-key^=post-]")).to_have_count(0)
@@ -118,6 +119,7 @@ def test_an_older_answer_that_arrives_after_reject_does_not_undo_it(seeded_serve
                   "document.addEventListener('view:rendered', () => { loaded += 1; }); }")
     decision = page.locator("section").filter(has=page.get_by_role("heading", name="Decision", exact=True))
     decision.get_by_role("button", name="Reject", exact=True).press("Enter")
+    page.get_by_role("button", name="Reject and delete").click()  # the deletion is confirmed first
     expect(decision.locator("li").first).to_contain_text("rejected")
     expect(decision.get_by_role("button", name="Post anyway")).to_be_hidden()
     assert held and page.evaluate("loaded") == 0

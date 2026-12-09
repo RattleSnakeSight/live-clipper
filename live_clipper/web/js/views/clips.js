@@ -117,6 +117,19 @@ export async function render(main, params) {
   return poll(async () => { await loadQueue(); await loadLibrary(); }, 8000);
 }
 
+// What "Post anyway" actually did: new deliveries, or the ones that already had this clip and why they wait.
+// Only what this app's own delivery rows show: posting done elsewhere (a separate sender) is not visible here.
+export function postResult(added, all) {
+  const line = (d) => {
+    const [label, , desc] = DELIVERY_STATES[d.status] || [d.status];
+    const last = (d.history || []).at(-1);
+    return `${destName(d)}: ${label}${last && last.detail ? ` (${last.detail})` : desc ? ` (${desc})` : ''}`;
+  };
+  if (added.length) return `Added to posting. ${added.map(line).join('; ')}.`;
+  if (!all.length) return 'No destination in this app took this clip.';
+  return `Nothing new was added: this clip is already in posting. ${all.map(line).join('; ')}.`;
+}
+
 function actionButton(label, help, key, fn, cls = 'btn small') {
   const b = h('button', { type: 'button', class: cls, dataset: { key }, help }, label);
   b.addEventListener('click', busy(b, async () => { try { await fn(); } catch (e) { toast(e.message, true); } }));
@@ -351,6 +364,9 @@ async function renderClip(main, id) {
   const review = (approved) => actionButton(approved ? 'Approve' : 'Reject',
     approved ? 'Approve this clip. If it is finished it goes to posting.' : 'Mark this clip as not suitable. It is not posted, and its video files are deleted from this computer (unless an upload still needs them or they are shared). That cannot be undone.',
     `review-${approved}`, async () => {
+      if (!approved && !await confirmDialog({ title: 'Reject this clip?', body: 'It will not be posted, and its video '
+        + 'files are deleted from this computer unless an upload still needs them. This cannot be undone.',
+      ok: 'Reject and delete', danger: true })) return;
       const r = await post(`/clips/${enc}/review`, { approved });
       clip.trigger = { ...clip.trigger, selection: r.selection, review: { ...clip.trigger?.review, gameplay: r.evidence } };
       if (r.media?.removed) {
@@ -364,8 +380,11 @@ async function renderClip(main, id) {
       await loadHistory();
     });
   const postAnyway = actionButton('Post anyway', 'Send the finished clip to posting whatever the format or rules decided.', 'publish', async () => {
+    const deliveries = async () => list(await get(`/publish/deliveries?clip_id=${enc}`), 'deliveries').filter((d) => !d.test);
+    const before = new Set((await deliveries()).map((d) => d.id));
     await post(`/clips/${enc}/publish`, {});
-    reviewOut.textContent = 'Sent to posting.';
+    const after = await deliveries();
+    reviewOut.textContent = postResult(after.filter((d) => !before.has(d.id)), after);
     await loadHistory();
   });
   const decision = h('div');
