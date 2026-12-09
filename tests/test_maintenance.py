@@ -196,7 +196,12 @@ def test_backpressure_admission_order(tmp_path):
     assert e.m.admit_clip(0) == (True, None)
     assert e.m.admit_clip(6)[1] == "too many clips in progress"
     e.clip(1, 1500)  # over cap (unposted, so it stays)
+    assert e.m.admit_clip(0) == (True, None)  # not walked per trigger: the last scan's total counts
+    e.m.scan()                                 # the minute's pass measures it
     assert "cap" in e.m.admit_clip(6)[1]  # cap is checked before the active-clip limit
+    e.m.ctx.settings.set("storage.cap_gb", 5)   # a raised cap counts at once
+    assert e.m.admit_clip(0) == (True, None)
+    e.m.ctx.settings.set("storage.cap_gb", 1)
     e.m.captures_paused = True
     assert "paused" in e.m.admit_clip(0)[1]
     e.free = 2000 * MB  # below lo (4096 MB): reported first

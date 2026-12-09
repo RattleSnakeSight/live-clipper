@@ -256,6 +256,7 @@ class Maintenance:
         self.media_dir = Path(ctx.settings.get("storage.dir") or ctx.paths.media)
         self._free = free_fn or (lambda p: shutil.disk_usage(p).free)
         self.captures_paused = False
+        self.last_total: int | None = None             # bytes under the media folder at the last scan
         self._run_lock = threading.Lock()              # one deleting pass at a time (timer, button, old callers)
         self._plans_lock = threading.Lock()
         self._plans: dict[str, dict] = {}              # previews that may still be confirmed, in memory only
@@ -776,6 +777,7 @@ class Maintenance:
             free = 0
         protected = {_norm(u["path"]): u["bytes"] for u in units
                      if u["posted_at"] is None or u["shared"] or u["busy"]}
+        self.last_total = total
         return {"cfg": cfg, "units": units, "trash": trash, "temp": temp, "total": total, "free": free,
                 "kept_bytes": kept, "trash_bytes": trash_b, "temp_bytes": sum(t["bytes"] for t in temp),
                 "protected_bytes": sum(protected.values())}
@@ -1217,14 +1219,21 @@ class Maintenance:
 
     # --- backpressure ---
     def admit_clip(self, active_clips: int = 0) -> tuple[bool, str | None]:
-        """Same order as the original: low free space, paused captures, over the cap, too many active clips."""
-        sc = self.scan()
-        cfg = sc["cfg"]
-        if sc["free"] < cfg["lo"]:
+        """Same order as the original: low free space, paused captures, over the cap, too many active clips.
+        Free space, the pause and the settings are read now; the folder total is the last scan's (every minute):
+        walking the whole media folder on each chat trigger blocked the event loop."""
+        if self.last_total is None:
+            self.scan()                                # the first answer of a run measures once
+        cfg = self.config()
+        try:
+            free = self._free(cfg["dir"])
+        except OSError:
+            free = 0
+        if free < cfg["lo"]:
             return False, "low free disk space"
         if self.captures_paused:
             return False, "recording paused for disk space"
-        if sc["total"] > cfg["cap_bytes"]:
+        if self.last_total > cfg["cap_bytes"]:
             return False, "storage cap reached; posted clips are cleaned automatically, unposted ones are kept"
         if active_clips >= cfg["max_active"]:
             return False, "too many clips in progress"
