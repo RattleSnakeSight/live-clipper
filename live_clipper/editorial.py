@@ -175,6 +175,7 @@ def visual_evidence(F, times: list, faces: list | None = None, cols: int | None 
     n = len(F)
     out = {"frames": n, "pairs": 0, "gameplay_pairs": 0, "static_pairs": 0, "face_dominant_frames": 0,
            "gameplay_ratio": 0.0, "static_ratio": 0.0, "face_dominant_ratio": 0.0, "first_gameplay_t": None,
+           "last_gameplay_t": None,
            "camera_view_t": None}
     if n < 2:
         return out
@@ -221,6 +222,8 @@ def visual_evidence(F, times: list, faces: list | None = None, cols: int | None 
             out["gameplay_pairs"] += 1
             if out["first_gameplay_t"] is None and i + 1 < len(times):
                 out["first_gameplay_t"] = round((float(times[i]) + float(times[i + 1])) / 2, 2)
+            if i + 1 < len(times):                    # the later frame of the latest gameplay pair
+                out["last_gameplay_t"] = round(float(times[i + 1]), 2)
         elif frac < vp.static_frac:
             out["static_pairs"] += 1
     p = max(1, out["pairs"])
@@ -355,6 +358,12 @@ def decide(clip: dict, visual: dict | None, speech: dict, chat: dict, window: di
             return verdict("rejected", "",
                            f"the trigger is {act_rel:.1f} s into a {dur:.1f} s cut: not enough setup "
                            f"or payoff to understand the moment", act_rel)
+        last = vis.get("last_gameplay_t")
+        if last is not None and act_rel is not None and float(last) - trim < act_rel:
+            return verdict("unknown", "",
+                           f"no {game} gameplay on screen after the moment (the last at "
+                           f"{float(last) - trim:.1f} s, the trigger at {act_rel:.1f} s): a person checks "
+                           "what the clip ends on", act_rel)
         kind = "reaction" if reaction else "gameplay"
         return verdict("qualified", kind,
                        (f"chat reaction over {game} gameplay ({ctx})" if kind == "reaction" else
