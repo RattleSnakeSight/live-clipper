@@ -83,7 +83,10 @@ def reason(clip: dict | None, lang: str | None = None) -> str | None:
         return None
     for lg in langs:
         snap = _rendered(clip, lg)
-        if snap and snap.get("mode") == "fit" and snap.get("requested") != "fit":
+        # the whole frame by accident, or a split the face detector guessed after the framing check declined
+        # (framing_skipped): neither was confirmed; a person's own choice (requested fit/split) is respected
+        fallback_split = snap and snap.get("requested") == "auto" and snap.get("framing_skipped")
+        if snap and snap.get("requested") != "fit" and (snap.get("mode") == "fit" or fallback_split):
             why = snap.get("framing_skipped") or snap.get("fallback") or "no camera split was found"
             return HOLD.format(why=str(why).rstrip("."))
     return None

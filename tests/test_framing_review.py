@@ -39,6 +39,9 @@ def test_the_rule_reads_the_finished_video():
     assert SKIPPED in FR.reason(clip())
     assert FR.reason(clip({"requested": "auto", "mode": "fill"})) is None  # the split was made
     assert FR.reason(clip({"requested": "auto", "mode": "split"})) is None  # the older camera split
+    guessed = {"requested": "auto", "mode": "split", "framing_skipped": SKIPPED}  # detector fallback split
+    assert SKIPPED in FR.reason(clip(guessed))  # e.g. a game portrait taken for the camera: held
+    assert FR.reason(clip({**guessed, "requested": "split"}, {"mode": "split"})) is None  # a person's choice
     assert FR.reason(clip({"requested": "fit", "mode": "fit"}, {"mode": "fit"})) is None  # chosen on purpose
     assert FR.reason(clip(layout={"mode": "split", "framing_posting": True})) is not None  # old video still
     assert FR.reason(clip(layout={"mode": "auto"})) is None  # not gaming: other formats are not held here
