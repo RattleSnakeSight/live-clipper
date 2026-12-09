@@ -295,7 +295,46 @@ def caption_style(engine, play_res) -> dict | None:
     return f(play_res) if callable(f) else None
 
 
-async def post_cut(engine, clip_id: int) -> None:
+PAYOFF_MAX_S = 8.0     # most source added after a countdown (~7.6 MiB at 6 Mbit/s), only for such clips
+
+
+async def payoff_tail(engine, clip_id: int, buffers, transcript: Optional[dict]) -> None:
+    """A clip whose speech shows a countdown or timed challenge still running at its end gets up to PAYOFF_MAX_S more
+    seconds from the rolling buffer (the payoff usually lands just after), before its final is judged or rendered.
+    Ordinary clips, clips cut before source_end was recorded and clips resumed after a restart are untouched."""
+    from . import payoff
+    from .clipper import extend_source
+    from .maintenance import MB, MIN_FREE_MB
+    store = engine.store
+    clip = store.clip(clip_id) or {}
+    f = clip.get("files") or {}
+    if buffers is None or f.get("source_end") is None or not f.get("source"):
+        return
+    reason = payoff.pending(transcript or {}, float(f.get("duration") or 0))
+    if not reason:
+        return
+    d = engine.clip_dir(clip_id)
+    # the extra bytes stay in this clip's source.ts, so the retention / disk-cap cleanup removes them with it
+    if (await asyncio.to_thread(shutil.disk_usage, d)).free < MIN_FREE_MB * MB:
+        store.log(f"clip {clip_id}: payoff tail skipped ({reason}): low free disk space", clip_id=clip_id)
+        return
+    start = float(f["source_t0"]) + float(f["trim_in"])
+    until = start + float(f["duration"]) + PAYOFF_MAX_S
+    new_end = await extend_source(buffers, clip["channel_id"], clip_id, d / f["source"], float(f["source_end"]),
+                                  int(clip["epoch"]), until, PAYOFF_MAX_S)
+    if new_end is None:
+        store.log(f"clip {clip_id}: payoff tail wanted ({reason}) but the buffer had nothing contiguous after the clip",
+                  clip_id=clip_id)
+        return
+    dur = min(until, new_end) - start
+    added = round(dur - float(f["duration"]), 3)
+    store.merge_json("clips", clip_id, "files", {"duration": dur, "source_end": new_end,
+                                                 "payoff_tail": {"reason": reason, "added_s": added}})
+    store.update("clips", clip_id, window_end=start + dur)
+    store.log(f"clip {clip_id}: payoff tail +{added:.1f}s ({reason})", clip_id=clip_id)
+
+
+async def post_cut(engine, clip_id: int, buffers=None) -> None:
     from .language_policy import channel_pref, decide, original_language_check  # owned by the selection side
     store = engine.store
     clip = store.clip(clip_id)
@@ -413,6 +452,7 @@ async def post_cut(engine, clip_id: int) -> None:
             return
         if ev == CHECKED:
             checked = True
+            await payoff_tail(engine, clip_id, buffers, holder.get("transcript"))   # before any final is judged
             asr = (store.clip(clip_id)["captions"] or {}).get("asr")
             sel = getattr(engine, "selection", None)
             fmt = sel.fmt(store.clip(clip_id)) if sel is not None else None
