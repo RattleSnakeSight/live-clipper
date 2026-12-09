@@ -73,3 +73,23 @@ def test_broken_keyring_falls_back_to_file(monkeypatch):
     d = get_paths().secrets
     Vault(d).set("a", {"b": "c"})
     assert (d / "vault.key").exists()
+
+
+def test_a_keyring_that_fails_once_never_locks_out_the_saved_vault(monkeypatch):
+    store, broken = {}, [False]
+
+    def get(s, u):
+        if broken[0]:
+            raise RuntimeError("credential manager busy")
+        return store.get((s, u))
+
+    monkeypatch.setitem(sys.modules, "keyring", types.SimpleNamespace(
+        get_password=get, set_password=lambda s, u, p: store.__setitem__((s, u), p)))
+    d = get_paths().secrets
+    Vault(d).set("a", {"b": "c"})                      # saved with the keyring's key
+    broken[0] = True
+    with pytest.raises(RuntimeError, match="keyring"):
+        Vault(d).get("a")
+    assert not (d / "vault.key").exists()              # no new key that would win from now on
+    broken[0] = False
+    assert Vault(d).get("a") == {"b": "c"}

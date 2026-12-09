@@ -75,7 +75,12 @@ class Vault:
 
     def _f(self) -> Fernet:
         if self._fernet is None:
-            key = None if (self.dir / "vault.key").exists() else self._key_from_keyring()
+            keyfile = self.dir / "vault.key"
+            key = None if keyfile.exists() else self._key_from_keyring()
+            if key is None and not keyfile.exists() and self.file.exists():
+                # a new key file could never open the saved vault and would win over the keyring from then on
+                raise RuntimeError("the system keyring that holds the key of the saved accounts could not be "
+                                   "read; nothing was changed, the next try reads it again")
             self._fernet = Fernet(key or self._key_from_file())
         return self._fernet
 
