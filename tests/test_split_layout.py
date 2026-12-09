@@ -415,10 +415,11 @@ def test_a_pinned_headline_never_covers_the_camera_box_and_stays_in_the_side_mar
     out = {}
     for name, title in (("plain", None), ("titled", "hook.txt")):
         g = render.layout_filter(lay, 1280, title_file=title, font=TITLE_FONT)
+        # one lossless frame straight from the filter: an encoder's noise must not count as drawn pixels
         subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(src), "-filter_complex", g,
-                        "-map", "[v]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", f"{name}.mp4"],
+                        "-map", "[v]", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", f"{name}.rgb"],
                        cwd=tmp_path, check=True, timeout=120)
-        out[name] = frame(tmp_path / f"{name}.mp4", 0.5, 720, 1280).astype(int)
+        out[name] = np.fromfile(tmp_path / f"{name}.rgb", np.uint8).reshape(1280, 720, 3).astype(int)
     diff = np.abs(out["titled"] - out["plain"]).max(axis=2) > 40
     x, y, w, h = render.render_window(box)
     fh = render._even(1280 * render.SPLIT_FRAC)
