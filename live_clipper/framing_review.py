@@ -37,6 +37,15 @@ def _record(clip: dict, lang: str):
     return record.get(version) if isinstance(record, dict) else None
 
 
+def _at_edge(box, e: float = 0.01) -> bool:
+    """A camera box [x, y, w, h] (shares of the picture) touching an edge of the frame, as stream cameras."""
+    try:
+        x, y, w, h = (float(v) for v in box)
+    except (TypeError, ValueError):
+        return False
+    return x <= e or y <= e or x + w >= 1 - e or y + h >= 1 - e
+
+
 def _rendered(clip: dict, lang: str) -> dict | None:
     """The layout record of the finished video of `lang` as it is now; None when there is no video. A
     missing, malformed or other-version record cannot prove a split: it reads as a whole-frame video."""
@@ -84,8 +93,10 @@ def reason(clip: dict | None, lang: str | None = None) -> str | None:
     for lg in langs:
         snap = _rendered(clip, lg)
         # the whole frame by accident, or a split the face detector guessed after the framing check declined
-        # (framing_skipped): neither was confirmed; a person's own choice (requested fit/split) is respected
-        fallback_split = snap and snap.get("requested") == "auto" and snap.get("framing_skipped")
+        # (framing_skipped) whose box floats inside the picture (a game portrait, not a stream camera, which
+        # sits against an edge); a person's own choice (requested fit/split) is respected
+        fallback_split = (snap and snap.get("requested") == "auto" and snap.get("framing_skipped")
+                          and not _at_edge(snap.get("facecam")))
         if snap and snap.get("requested") != "fit" and (snap.get("mode") == "fit" or fallback_split):
             why = snap.get("framing_skipped") or snap.get("fallback") or "no camera split was found"
             return HOLD.format(why=str(why).rstrip("."))
