@@ -93,3 +93,19 @@ def test_a_keyring_that_fails_once_never_locks_out_the_saved_vault(monkeypatch):
     assert not (d / "vault.key").exists()              # no new key that would win from now on
     broken[0] = False
     assert Vault(d).get("a") == {"b": "c"}
+
+
+def test_a_saved_vault_whose_key_is_missing_from_the_keyring_gets_no_new_key(monkeypatch):
+    store = {}
+    monkeypatch.setitem(sys.modules, "keyring", types.SimpleNamespace(
+        get_password=lambda s, u: store.get((s, u)),
+        set_password=lambda s, u, p: store.__setitem__((s, u), p)))
+    d = get_paths().secrets
+    Vault(d).set("a", {"b": "c"})
+    saved = dict(store)
+    store.clear()                                      # e.g. the keyring was reset or the folder moved
+    with pytest.raises(RuntimeError, match="keyring"):
+        Vault(d).get("a")
+    assert store == {} and not (d / "vault.key").exists()   # nothing written anywhere
+    store.update(saved)
+    assert Vault(d).get("a") == {"b": "c"}

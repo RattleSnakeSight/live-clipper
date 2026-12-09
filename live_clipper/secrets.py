@@ -53,7 +53,7 @@ class Vault:
 
             user = "vault-key-" + hashlib.sha256(str(self.dir.resolve()).encode()).hexdigest()[:16]
             key = keyring.get_password(KEYRING_SERVICE, user)
-            if not key:
+            if not key and not self.file.exists():  # a saved vault's key is only ever read, never replaced
                 keyring.set_password(KEYRING_SERVICE, user, Fernet.generate_key().decode())
                 key = keyring.get_password(KEYRING_SERVICE, user)
             return key.encode() if key else None
