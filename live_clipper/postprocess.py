@@ -619,7 +619,7 @@ class EditError(ValueError):
 
 EDIT_LANGS = ("en", "es")
 TITLE_MAX = 100
-LAYOUT_MODES = ("fit", "crop", "stack", "split", "auto")
+LAYOUT_MODES = ("fit", "crop", "stack", "split", "auto", "talk")
 MAX_SRT_BYTES = 200_000
 
 

@@ -10,7 +10,8 @@ import { when } from '../bell.js';
 const LANG_NAMES = { en: 'English', es: 'Spanish' };
 const PAGE = 500;                                 // the most clips GET /api/clips returns at once
 const LAYOUTS = [['', 'Keep the current framing'], ['auto', 'Auto (facecam above gameplay when found)'], ['fit', 'Fit the whole frame'],
-  ['crop', 'Crop the centre'], ['stack', 'Stack'], ['split', 'Split (needs facecam coordinates)']];
+  ['crop', 'Crop the centre'], ['stack', 'Stack'], ['split', 'Split (needs facecam coordinates)'],
+  ['talk', 'Talking on camera (follows who is on camera, part by part)']];
 const duration = (c) => (c.files || {}).duration;
 const langOf = (c) => c.source_lang || Object.keys((c.files || {}).final || {})[0] || 'en';
 // the test destination's own label repeats that nothing is posted; the button's help line says it

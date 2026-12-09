@@ -126,6 +126,13 @@ def test_invalid_edits_rejected_before_scheduling(edit_clip, body, msg):
     assert eng.store.clip(cid) == before
 
 
+def test_a_clip_can_be_switched_to_the_talk_layout(edit_clip):
+    # clips made before their channel used the talk preset kept "auto": the clip page must offer talk
+    eng, cid = edit_clip
+    edit = validate_edit(eng.for_clip(cid), eng.store.clip(cid), {"layout": {"mode": "talk"}})
+    assert edit["layout"] == {"mode": "talk"}
+
+
 @needs_ffmpeg
 def test_failed_render_leaves_clip_untouched(edit_clip, monkeypatch):
     eng, cid = edit_clip
