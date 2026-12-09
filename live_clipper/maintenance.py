@@ -104,6 +104,7 @@ TRASH_KEEP_DEFAULT_H = 168
 UNPOSTED_KEEP_H = 24      # rule expire_unposted: how long a clip that was never posted stays after it was made
 UNPOSTED_REASON = "never posted, made more than"
 CYCLE_S = 60
+TOTAL_STALE_S = 5 * CYCLE_S  # admission trusts a folder total this old at most; older: no new clip
 ORIGINAL_NAME = "source.ts"
 # every name this app writes into a clip's folder, by place; a folder holding anything else is not treated as a
 # clip's own. Each pattern is for one path component, so none can reach into a folder of another name.
@@ -257,6 +258,7 @@ class Maintenance:
         self._free = free_fn or (lambda p: shutil.disk_usage(p).free)
         self.captures_paused = False
         self.last_total: int | None = None             # bytes under the media folder at the last scan
+        self.last_scan_at = 0.0
         self._run_lock = threading.Lock()              # one deleting pass at a time (timer, button, old callers)
         self._plans_lock = threading.Lock()
         self._plans: dict[str, dict] = {}              # previews that may still be confirmed, in memory only
@@ -777,7 +779,7 @@ class Maintenance:
             free = 0
         protected = {_norm(u["path"]): u["bytes"] for u in units
                      if u["posted_at"] is None or u["shared"] or u["busy"]}
-        self.last_total = total
+        self.last_total, self.last_scan_at = total, now
         return {"cfg": cfg, "units": units, "trash": trash, "temp": temp, "total": total, "free": free,
                 "kept_bytes": kept, "trash_bytes": trash_b, "temp_bytes": sum(t["bytes"] for t in temp),
                 "protected_bytes": sum(protected.values())}
@@ -1221,9 +1223,8 @@ class Maintenance:
     def admit_clip(self, active_clips: int = 0) -> tuple[bool, str | None]:
         """Same order as the original: low free space, paused captures, over the cap, too many active clips.
         Free space, the pause and the settings are read now; the folder total is the last scan's (every minute):
-        walking the whole media folder on each chat trigger blocked the event loop."""
-        if self.last_total is None:
-            self.scan()                                # the first answer of a run measures once
+        walking the whole media folder on each chat trigger blocked the event loop. A missing or late total
+        (the pass failing before its scan) admits nothing until a scan succeeds again; nothing is deleted."""
         cfg = self.config()
         try:
             free = self._free(cfg["dir"])
@@ -1233,6 +1234,8 @@ class Maintenance:
             return False, "low free disk space"
         if self.captures_paused:
             return False, "recording paused for disk space"
+        if self.last_total is None or self.clock() - self.last_scan_at > TOTAL_STALE_S:
+            return False, "storage use has not been measured recently; new clips wait for the next measurement"
         if self.last_total > cfg["cap_bytes"]:
             return False, "storage cap reached; posted clips are cleaned automatically, unposted ones are kept"
         if active_clips >= cfg["max_active"]:

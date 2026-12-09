@@ -9,7 +9,16 @@ from ops_common import client, make_ctx, no_keyring  # noqa: F401
 
 import live_clipper.publish.store  # noqa: F401  (publishing's tables, read for what counts as posted)
 import live_clipper.store  # noqa: F401  (the clip table, read for what the user rejected)
-from live_clipper.maintenance import GB, MB, PLAN_TTL_S, Action, Maintenance, MaintenanceService, PlanError
+from live_clipper.maintenance import (
+    GB,
+    MB,
+    PLAN_TTL_S,
+    TOTAL_STALE_S,
+    Action,
+    Maintenance,
+    MaintenanceService,
+    PlanError,
+)
 from live_clipper.store import Store as ClipStore
 
 DAY = 86400
@@ -183,6 +192,26 @@ def test_protection_rechecked_at_execution(tmp_path):
     assert e.m.execute(acts)["done"] == 0 and d.exists()
 
 
+def test_a_late_storage_measurement_admits_no_clip_and_deletes_nothing(tmp_path):
+    e = Env(tmp_path, **{"storage.cap_gb": 1})
+    e.clip(1, 10, posted_days_ago=None)                # pending media
+    e.m.scan()
+    assert e.m.admit_clip(0) == (True, None)
+    real, failed = e.m.scan, []
+
+    def broken():
+        failed.append(1)
+        raise OSError("drive away")
+
+    e.m.scan = broken
+    e.now += TOTAL_STALE_S + 1                         # the minute's pass kept failing before its scan
+    assert "measured" in e.m.admit_clip(0)[1]
+    assert not failed                                  # admission never scans on the hot path
+    assert (e.root / "clips" / "clip1").exists()
+    e.m.scan = real
+    e.m.scan()                                         # the pass works again
+    assert e.m.admit_clip(0) == (True, None)
+
 def test_purge_refuses_paths_outside_trash(tmp_path):
     e = Env(tmp_path)
     victim = e.root / "precious.txt"
@@ -193,6 +222,8 @@ def test_purge_refuses_paths_outside_trash(tmp_path):
 
 def test_backpressure_admission_order(tmp_path):
     e = Env(tmp_path, **{"storage.cap_gb": 1})
+    assert "measured" in e.m.admit_clip(0)[1]  # no scan yet this run: nothing starts on a guess
+    e.m.scan()
     assert e.m.admit_clip(0) == (True, None)
     assert e.m.admit_clip(6)[1] == "too many clips in progress"
     e.clip(1, 1500)  # over cap (unposted, so it stays)
