@@ -295,11 +295,90 @@ def caption_style(engine, play_res) -> dict | None:
     return f(play_res) if callable(f) else None
 
 
-async def post_cut(engine, clip_id: int) -> None:
+PAYOFF_MAX_S = 8.0     # most source added after a countdown (~6 MB at 6 Mbit/s), only for such clips
+
+
+class _Payoff(Exception):
+    """Raised from the speech pass before anything is captioned: the clip wants a payoff tail first."""
+
+    def __init__(self, reason: str, transcript: dict):
+        super().__init__(reason)
+        self.reason, self.transcript = reason, transcript
+
+
+async def payoff_tail(engine, clip_id: int, buffers, reason: str) -> bool:
+    """Up to PAYOFF_MAX_S more seconds from the rolling buffer for a clip whose speech shows a countdown still
+    running at its end. True when the window grew. Order, so a final never holds a second that was not captioned
+    and language-checked: (1) source.ts grows atomically and files.payoff_tail records it (a second call does
+    nothing); (2) audio.wav and preview.mp4 of the longer window are made beside the old ones and swapped in;
+    (3) only then files.duration grows. post_cut then captions and checks the new audio.wav before any final. A
+    failure before (3) leaves the old window, whose audio is what gets captioned. Never raises."""
+    from .clipper import extend_source
+    store = engine.store
+    clip = store.clip(clip_id) or {}
+    f = clip.get("files") or {}
+    if f.get("payoff_tail") or f.get("source_end") is None or not f.get("source") or not f.get("audio"):
+        return False
+    d = engine.clip_dir(clip_id)
+    trim_in, dur0 = float(f["trim_in"]), float(f["duration"])
+    start = float(f["source_t0"]) + trim_in
+    max_s = min(PAYOFF_MAX_S, float(engine.settings.max_clip_seconds) - dur0)   # never past the app's longest clip
+    if max_s < 1:
+        store.log(f"clip {clip_id}: payoff tail skipped ({reason}): the clip is already at its longest", clip_id=clip_id)
+        return False
+    until = start + dur0 + max_s
+    wav_tmp, prev_tmp = d / "audio.tail.wav", d / "preview.tail.mp4"
+    try:
+        async with engine.render_lock(clip_id):
+            new_end = await extend_source(buffers, clip["channel_id"], clip_id, d / f["source"],
+                                          float(f["source_end"]), int(clip["epoch"]), until, max_s)
+            if new_end is None:
+                store.log(f"clip {clip_id}: payoff tail wanted ({reason}) but the buffer had nothing contiguous after "
+                          f"the clip", clip_id=clip_id)
+                return False
+            store.merge_json("clips", clip_id, "files", {"source_end": new_end, "payoff_tail": {"reason": reason}})
+            dur = min(until, new_end) - start
+            new = store.clip(clip_id)
+            new["files"]["duration"], new["_staged"] = dur, True    # the render's layout decision is stored below
+            rc, err = await run_ffmpeg(["-i", str(d / f["source"]), "-ss", f"{trim_in:.3f}", "-t", f"{dur:.3f}",
+                                        "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+                                        str(wav_tmp)])
+            if rc == 0:
+                rc, err = await render_video(engine, new, prev_tmp, height=engine.settings.preview_height)
+            if rc != 0:
+                store.log(f"clip {clip_id}: payoff tail dropped ({reason}): {err}", "warn", clip_id=clip_id)
+                return False
+            os.replace(wav_tmp, d / f["audio"])
+            os.replace(prev_tmp, d / f["preview"])
+            added = round(dur - dur0, 3)
+            store.merge_json("clips", clip_id, "files", {"duration": dur,
+                                                         "payoff_tail": {"reason": reason, "added_s": added}})
+            store.update("clips", clip_id, window_end=start + dur, layout=new["layout"])
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:  # noqa: BLE001 - the clip goes on with the window it has
+        store.log(f"clip {clip_id}: payoff tail dropped ({reason}): {type(e).__name__}: {e}", "warn", clip_id=clip_id)
+        return False
+    finally:
+        wav_tmp.unlink(missing_ok=True)
+        prev_tmp.unlink(missing_ok=True)
+    store.log(f"clip {clip_id}: payoff tail +{added:.1f}s ({reason})", clip_id=clip_id)
+    engine.emit("clip", {"id": clip_id})
+    return True
+
+
+async def post_cut(engine, clip_id: int, buffers=None, room=None, reuse: Optional[dict] = None) -> None:
+    """buffers + room (a callable: "" when the app has space for a few more seconds, else why not) let a clip
+    whose speech shows a countdown still running at its end grow by a payoff tail before it is captioned; a
+    resumed clip gets neither. reuse: the speech pass already made for this exact audio.wav."""
+    from . import payoff
     from .language_policy import channel_pref, decide, original_language_check  # owned by the selection side
     store = engine.store
     clip = store.clip(clip_id)
     d = engine.clip_dir(clip_id)
+    files = clip["files"] or {}
+    tail = (buffers is not None and room is not None and files.get("source_end") is not None
+            and not files.get("payoff_tail"))
     if not clip["files"].get("audio"):
         # no audio track: a playable draft held for review (finals can still be rendered on request)
         store.update("clips", clip_id, status="ready",
@@ -334,11 +413,23 @@ async def post_cut(engine, clip_id: int) -> None:
     class _Keep:                       # keeps the transcript so titles can be made before translation ends
         def __init__(self, tr): self.tr = tr
         def transcribe(self, wav):
-            t = split_transcribe(self.tr, wav, early, d, prompts) if early else _tx(self.tr, wav, prompts=prompts)
+            if reuse is not None:
+                t = reuse
+            else:
+                t = split_transcribe(self.tr, wav, early, d, prompts) if early else _tx(self.tr, wav, prompts=prompts)
             if t.get("speech_status") == "no_speech":
                 # Whisper can hallucinate text over music/game audio: keep it for audit, caption nothing
                 t = {**t, "discarded_segments": t["segments"], "segments": []}
             elif t.get("speech_status") == "speech":
+                why = tail and payoff.pending(t, float(files.get("duration") or 0))
+                if why:                            # decided before any caption, check or final uses this audio
+                    try:
+                        refused = room()
+                    except Exception as e:  # noqa: BLE001 - unknown space is no space
+                        refused = f"{type(e).__name__}: {e}"
+                    if not refused:
+                        raise _Payoff(why, t)
+                    store.log(f"clip {clip_id}: payoff tail skipped ({why}): {refused}", clip_id=clip_id)
                 t["check_pending"] = True          # original-language check runs before translation
             # persist speech status BEFORE any language-ready dispatch: the auto-post policy reads it
             t["analysed_trim_in"] = float((clip.get("files") or {}).get("trim_in") or 0)  # the times' clock
@@ -392,6 +483,10 @@ async def post_cut(engine, clip_id: int) -> None:
         done, _ = await asyncio.wait({getter, fut}, return_when=asyncio.FIRST_COMPLETED)
         if getter not in done:
             getter.cancel()
+            if isinstance(fut.exception(), _Payoff):   # nothing is captioned yet: grow the window, caption it whole
+                p = fut.exception()
+                grown = await payoff_tail(engine, clip_id, buffers, p.reason)
+                return await post_cut(engine, clip_id, reuse=None if grown else p.transcript)
             if fut.exception() is not None:
                 # keep whatever is usable (preview, original-language final); mark the rest failed, visibly
                 e = fut.exception()

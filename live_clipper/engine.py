@@ -456,7 +456,9 @@ class Maintenance:
     def ring_free_bytes(self) -> int:
         return self.free_bytes()                       # the ring always lives under data_dir here
 
-    def admit_clip(self) -> str:
+    def admit_clip(self, grow: bool = False) -> str:
+        """Why a new clip may not start ("" = it may). grow: a clip in progress asks for a few more seconds (a
+        payoff tail): the same free-space, pause and storage-cap checks without the active-clip limit."""
         lo, crit = self.thresholds()
         free = self.free_bytes()
         if free < lo:
@@ -464,8 +466,8 @@ class Maintenance:
         if self.paused:
             return (f"captures are paused for disk space (capture ring volume: {self.ring_free_bytes() // MB} MB "
                     f"free, restart at {lo // MB} MB)")
-        active = len(self.e.clip_tasks)
-        if active >= max(1, self.s.max_active_clips):
+        active = 0 if grow else len(self.e.clip_tasks)
+        if not grow and active >= max(1, self.s.max_active_clips):
             return f"{active} clips already in progress (limit {self.s.max_active_clips})"
         if self.ops is not None:                       # the storage service: disk cap, its pause, active clips
             ok, why = self.ops.admit_clip(active)
@@ -946,7 +948,8 @@ class Engine:
 
     async def _process(self, m: Monitor, clip_id: int, start: float, end: float, action: float | None = None) -> None:
         """Cut, preview, captions, title, editorial check, finals and the hand-off to publishing (edit + select)."""
-        await self.edit.process(self.buffers, m.id, clip_id, start, end, action)
+        await self.edit.process(self.buffers, m.id, clip_id, start, end, action,
+                                room=lambda: self.maintenance.admit_clip(grow=True))
 
     async def _post_cut(self, clip_id: int) -> None:
         """Post-cut work of a clip resumed after a restart."""

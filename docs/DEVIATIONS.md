@@ -179,6 +179,16 @@ the render fails and the clip is not posted.
 - Evidence: `tests/test_word_reveal.py`; the parity test compares the words, the cue line format, the ASS header
   and styles and the split layout's style rewrite with the original exactly, and checks the new cue rules.
 
+### Changed on purpose: a countdown still running at the end gets a short tail
+
+- A live clip whose English speech shows a countdown or timer cue ("three, two, one", "I'm gonna time you",
+  "wait for it") with speech in its last 1.5 s (`payoff.pending`) gets up to 8 s more source from the rolling
+  buffer, same epoch and contiguous only, never past `max_clip_seconds`. It is decided right after speech
+  recognition and before any caption, language check or final: `source.ts` grows atomically (`files.payoff_tail`
+  marks it, once), `audio.wav` and `preview.mp4` are remade for the longer window, then `files.duration` grows,
+  and the clip is captioned and checked on the new audio. Skipped when free space is low, captures are paused or
+  the storage cap is reached; clips resumed after a restart are never extended. Evidence: `tests/test_payoff.py`.
+
 ### Changed on purpose: subtitles inside the platform-safe area (vertical outputs)
 
 - **Margins.** For a vertical picture, the ASS style's left, right and bottom (or top, for a top-aligned style)

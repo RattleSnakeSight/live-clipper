@@ -150,8 +150,16 @@ def test_ops_maintenance_gates_clips_and_pauses_captures(tmp_path):
     ops = types.SimpleNamespace(captures_paused=False, admit_clip=lambda n: (False, "storage cap reached"))
     eng.maintenance.ops = ops
     assert eng.maintenance.admit_clip() == "storage cap reached"
+    assert eng.maintenance.admit_clip(grow=True) == "storage cap reached"     # no payoff tail over the cap
     ops.admit_clip = lambda n: (True, None)
     assert eng.maintenance.admit_clip() == ""
+    eng.clip_tasks.update({i: None for i in range(max(1, s.max_active_clips))})
+    assert "already in progress" in eng.maintenance.admit_clip()
+    assert eng.maintenance.admit_clip(grow=True) == ""                        # a clip in progress may grow
+    eng.maintenance.paused.add(1)
+    assert "paused" in eng.maintenance.admit_clip(grow=True)
+    eng.maintenance.paused.clear()
+    eng.clip_tasks.clear()
 
     class FC:
         def __init__(self):

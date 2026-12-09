@@ -229,9 +229,11 @@ class EditEngine:
         )
 
     async def process(
-        self, buffers, channel_id: int, clip_id: int, start: float, end: float, action: float | None = None
+        self, buffers, channel_id: int, clip_id: int, start: float, end: float, action: float | None = None,
+        room=None,
     ) -> None:
-        """Cut [start, end] from the rolling buffer (preview, audio, source), then captions and finals."""
+        """Cut [start, end] from the rolling buffer (preview, audio, source), then captions and finals.
+        room: see post_cut (without it a clip never gets a payoff tail)."""
         from .clipper import cut_clip
 
         d = self.clip_dir(clip_id)
@@ -284,6 +286,7 @@ class EditEngine:
                     "source_t0": res.source_t0,
                     "trim_in": res.trim_in,
                     "duration": res.duration,
+                    "source_end": res.source_end,
                 },
             )
             self.store.log(
@@ -295,7 +298,7 @@ class EditEngine:
             self.emit("clip", {"id": clip_id})
             from .postprocess import post_cut
 
-            await post_cut(eng, clip_id)
+            await post_cut(eng, clip_id, buffers, room)
         except asyncio.CancelledError:
             raise
         except Exception as e:
