@@ -347,9 +347,18 @@ def test_partial_update_patches_the_stored_format_not_the_builtin(db):
     replaced = formats.import_format(db, {"id": "kart-racing", "name": "Kart, reset"}, overwrite=True)
     assert replaced["labels"]["game"] == "GTA VI"  # an import replaces the whole document
 
-def test_gameplay_that_ends_before_the_moment_waits_for_a_person():
-    c = clip_at(act_rel=18.0)
-    assert verdict(c)["state"] == "qualified"                       # gameplay on screen through the moment
-    assert verdict(c, visual={**GAMEPLAY, "last_gameplay_t": 21.0})["state"] == "qualified"
-    v = verdict(c, visual={**GAMEPLAY, "last_gameplay_t": 12.6})      # e.g. a desktop from 17 s on
-    assert v["state"] == "unknown" and "gameplay on screen after the moment" in v["reason"]
+def test_gameplay_that_stops_well_before_the_end_waits_for_a_person():
+    c = clip_at(act_rel=18.0)                                       # a 30 s cut, the trigger at 18 s
+    vis = {**GAMEPLAY, "frames": 7}                                 # frames about 4.9 s apart
+
+    def state(last, **kw):
+        return verdict(c, visual={**vis, "last_gameplay_t": last, **kw})["state"]
+
+    assert state(None) == "qualified"                               # an older record decides as before
+    assert state(29.75) == "qualified" and state(28.0) == "qualified" and state(26.0) == "qualified"
+    assert state(24.8) == "qualified"                               # a short scoreboard at the end
+    assert state(20.0) == "unknown"                                 # gameplay, then the desktop from ~20 s on
+    assert state(12.6) == "unknown"                                 # no gameplay after the moment
+    assert state(20.0, ends_on_camera=True) == "qualified"          # ending on the streamer's camera is fine
+    v = verdict(c, visual={**vis, "last_gameplay_t": 20.0})
+    assert "for the end of the clip (the last at 20.0 s of 30.0 s)" in v["reason"]

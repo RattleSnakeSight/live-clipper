@@ -175,7 +175,7 @@ def visual_evidence(F, times: list, faces: list | None = None, cols: int | None 
     n = len(F)
     out = {"frames": n, "pairs": 0, "gameplay_pairs": 0, "static_pairs": 0, "face_dominant_frames": 0,
            "gameplay_ratio": 0.0, "static_ratio": 0.0, "face_dominant_ratio": 0.0, "first_gameplay_t": None,
-           "last_gameplay_t": None,
+           "last_gameplay_t": None, "ends_on_camera": False,
            "camera_view_t": None}
     if n < 2:
         return out
@@ -190,6 +190,7 @@ def visual_evidence(F, times: list, faces: list | None = None, cols: int | None 
                 out["camera_view_t"] = round(float(times[i]), 2) if i < len(times) else None
     ch, cw = h // rows, w // cols
     big_face = [max((f.get("h", 0) for f in fl or []), default=0) >= face_h for fl in faces]
+    out["ends_on_camera"] = bool(big_face and big_face[-1])  # the last sampled frame is the streamer's camera
     for i in range(n - 1):
         if big_face[i] or big_face[i + 1]:
             out["pairs"] += 1                         # a camera view fills the frame: never gameplay
@@ -359,11 +360,19 @@ def decide(clip: dict, visual: dict | None, speech: dict, chat: dict, window: di
                            f"the trigger is {act_rel:.1f} s into a {dur:.1f} s cut: not enough setup "
                            f"or payoff to understand the moment", act_rel)
         last = vis.get("last_gameplay_t")
-        if last is not None and act_rel is not None and float(last) - trim < act_rel:
-            return verdict("unknown", "",
-                           f"no {game} gameplay on screen after the moment (the last at "
-                           f"{float(last) - trim:.1f} s, the trigger at {act_rel:.1f} s): a person checks "
-                           "what the clip ends on", act_rel)
+        if last is not None:
+            last_rel = float(last) - trim
+            # shortcut: frames are sampled about every 4-5 s, so an ending shorter than ~1.5 spacings (a quick
+            # scoreboard) is not seen; sample the tail more densely if shorter non-game endings slip through
+            step = max(0.1, dur - 0.4) / max(1, int(vis.get("frames") or 2) - 1)
+            early = act_rel is not None and last_rel < act_rel
+            tail = dur - last_rel > 1.5 * step and not vis.get("ends_on_camera")
+            if early or tail:
+                return verdict("unknown", "",
+                               f"no {game} gameplay on screen " + ("after the moment" if early else
+                                                                   "for the end of the clip")
+                               + f" (the last at {last_rel:.1f} s of {dur:.1f} s): a person checks what the "
+                               "clip ends on", act_rel)
         kind = "reaction" if reaction else "gameplay"
         return verdict("qualified", kind,
                        (f"chat reaction over {game} gameplay ({ctx})" if kind == "reaction" else
