@@ -92,6 +92,21 @@ different: the app then checks in each clip that a real face (or a bordered, liv
 the area, which a drawn avatar on top of the game usually does not pass, so such a clip keeps the whole frame
 and waits.
 
+A pinned split trusts the area even when the avatar is not there: a pause screen, a scene change or another
+game layout would put something else in the top panel. To guard against that, give the preset a reference
+picture of the avatar:
+
+1. Pick a finished clip of that channel in which the avatar is inside the pinned area the whole time.
+2. With the app running, send `POST /api/presets/<preset id>/presence` with `{"clip_id": <clip number>}` (the
+   API page lists it; your agent can do it for you). Add `"at": [seconds, ...]` to use only those moments of
+   the clip. The app refuses a clip where the avatar is missing for a while.
+
+From then on the app looks for the avatar in a few moments of each clip before it renders the split. When it
+is not seen in most of them, the clip waits for you with the reason "the pinned camera's avatar was not seen
+in this clip". Choosing a layout on the clip's page renders it as you chose, without the check. Take the
+reference again after the avatar changes its look or the camera area changes; remove the Presence entry from
+the preset's layout to stop the check.
+
 ## Rules of the editor
 
 - A clip can be edited when it is ready (the preview or final video exists). A clip still being cut cannot.

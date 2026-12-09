@@ -107,6 +107,11 @@ class Layout(_M):
             description="Share of the video height given to the webcam panel in split layouts.")
     pin: bool | None = Field(
         None, description="Keep this layout fixed instead of letting automatic detection change it.")
+    presence: dict | None = Field(
+        None, description=(
+            "Split with a camera area only: a reference picture of the camera, taken from a clip by the app. "
+            "Each clip is then checked for it and waits for you when it is not seen. Leave it as the app "
+            "wrote it; remove it to stop the check."))
 
 
 class Facecam(_M):

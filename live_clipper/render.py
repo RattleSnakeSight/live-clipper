@@ -19,6 +19,8 @@ layout dict:
   facecam: [x,y,w,h] normalized source rect (stack)
   gameplay: [x,y,w,h] normalized source rect (stack; default centre region)
   facecam_frac: float  share of output height for the facecam (stack, default 0.36)
+  presence: dict     split with facecam (opt-in): a reference of the camera picture the clip's frames must match
+                     (live_clipper.presence); the result per window is kept in presence_check
 """
 from __future__ import annotations
 
@@ -50,6 +52,12 @@ def window_key(source: str, size: int, trim_in: float, duration: float) -> dict:
     """The exact media a decision was made on: a later render reuses it only for the same window."""
     return {"source": str(source), "size": int(size), "trim_in": round(float(trim_in), 3),
             "duration": round(float(duration), 3)}
+
+
+def needs_presence(L, window: dict | None = None) -> bool:
+    """A pinned split with a presence reference (live_clipper.presence) not yet checked on this window."""
+    return (isinstance(L, dict) and L.get("mode") == "split" and bool(L.get("presence"))
+            and (L.get("presence_check") or {}).get("window") != window)
 
 
 def needs_detection(L, window: dict | None = None) -> bool:
@@ -144,6 +152,10 @@ def snapshot(L) -> dict:
         snap.update(talk_layout.summary(e))
     if e.get("framing_skipped"):
         snap["framing_skipped"] = e["framing_skipped"]
+    if mode == "split" and (L or {}).get("mode") == "split" and L.get("presence"):   # live_clipper.presence
+        chk = L.get("presence_check") or {"reason": "the check did not run"}
+        snap["presence"] = {"matched": chk.get("matched", 0), "of": chk.get("of", 0), "ok": bool(chk.get("ok")),
+                            "reason": chk.get("reason")}
     return snap
 
 

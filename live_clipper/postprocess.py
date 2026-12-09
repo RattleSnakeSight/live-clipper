@@ -189,9 +189,22 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
                     "-c:v", "libx264", "-preset", s.x264_preset, "-crf", str(int(getattr(s, "render_crf", 21))),
                     "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
                     "-movflags", "+faststart", "-f", "mp4", str(tmp)]
-        args = None if decide else build(lay)
+        presence_due = render.needs_presence(lay, win)
+        args = None if decide or presence_due else build(lay)
         async with (mt.media_slot() if mt else contextlib.nullcontext()):    # bounded encodes; wait at critical disk
-            if decide and lay.get("mode") == "talk":   # who is on camera, part by part, on the cut itself
+            if presence_due:                       # a pinned split: is its camera picture in this clip?
+                from . import presence
+
+                chk = await asyncio.to_thread(presence.check_clip, src_path, float(f.get("trim_in") or 0),
+                                              float(f.get("duration") or 1), info, lay)
+                lay = {**lay, "presence_check": {**chk, "window": win}}
+                clip["layout"] = lay
+                if not clip.get("_staged"):
+                    cur = engine.store.clip(clip["id"]) or {}
+                    if (cur.get("layout") or {}).get("presence") == lay["presence"]:
+                        engine.store.update("clips", clip["id"], layout=lay)
+                args = build(lay)
+            elif decide and lay.get("mode") == "talk":   # who is on camera, part by part, on the cut itself
                 from . import talk_layout
 
                 dec = await asyncio.to_thread(talk_layout.analyze, str(src_path), float(f.get("trim_in") or 0),
@@ -895,6 +908,8 @@ async def apply_edit(engine, clip_id: int, *, layout: dict | None = None, trim: 
                 merged = {**new["layout"], **layout}
                 if {"mode", "facecam"} & set(layout):  # an explicit operator choice: decided again from it
                     merged.pop("resolved", None)
+                    merged.pop("presence", None)       # and trusted: the preset's presence check no longer applies
+                    merged.pop("presence_check", None)
                 elif "facecam_frac" in layout and merged.get("resolved"):
                     merged["resolved"] = {**merged["resolved"], "facecam_frac": layout["facecam_frac"]}
                 new["layout"] = merged

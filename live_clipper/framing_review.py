@@ -10,7 +10,8 @@ a missing, malformed or other-version record proves nothing and holds a gaming c
 A clip is gaming when its preset asked for the camera split (layout.framing_posting) or the gameplay check
 found the game on screen. A person's deliberate choice of the whole frame (requested "fit") is respected;
 a talking clip (editorial kind "talk") is held until a person picks its layout (see reason); IRL is not held
-here."""
+here. Any clip whose pinned split carries a presence reference (live_clipper.presence) is held when its video
+was rendered without the camera picture being found (or without the check)."""
 from __future__ import annotations
 
 HOLD = ("held for review: the camera split could not be confirmed for this gaming clip ({why}); pick the "
@@ -60,7 +61,9 @@ def _rendered(clip: dict, lang: str) -> dict | None:
     return snap
 
 
-TALK_HOLD = "held for review: the talking-on-camera layout of this video is not verified ({why})"
+PRESENCE_HOLD = ("held for review: the pinned camera's avatar was not seen in this clip ({why}); pick the "
+                 "layout on the clip's page to post it")
+TALK_HOLD ="held for review: the talking-on-camera layout of this video is not verified ({why})"
 TALK_FORMATS = ("just-chatting",)  # built-in talk formats (editorial.content "talk")
 
 
@@ -79,6 +82,10 @@ def reason(clip: dict | None, lang: str | None = None) -> str | None:
     if not clip:
         return None
     langs = [lang] if lang else sorted((clip.get("files") or {}).get("final") or {})
+    for lg in langs:                               # a pinned split whose presence check failed or did not run
+        p = (_rendered(clip, lg) or {}).get("presence")
+        if isinstance(p, dict) and not p.get("ok"):
+            return PRESENCE_HOLD.format(why=str(p.get("reason") or "the check did not run").rstrip("."))
     if talk(clip):
         from . import talk_layout
 

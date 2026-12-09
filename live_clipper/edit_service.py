@@ -549,6 +549,35 @@ class EditService:
             except ValidationError as e:
                 raise bad(e) from None
 
+        @r.post("/api/presets/{pid}/presence")
+        def capture_presence(pid: str, body: dict = Body(...)):
+            """Take the presence reference of a preset's pinned split from a clip whose camera picture is on
+            screen throughout (optionally only at `at`: seconds from the clip start). Clips of the preset are
+            then checked for it at render (live_clipper.presence)."""
+            from . import presence
+
+            lay = (presets().get(pid) or _404("preset")).get("layout") or {}
+            if lay.get("mode") != "split" or not lay.get("facecam"):
+                raise HTTPException(400, "pin a split with a camera area in this preset first")
+            at = body.get("at")
+            if at is not None and (not isinstance(at, list) or not 1 <= len(at) <= 8 or not all(
+                    isinstance(t, (int, float)) and not isinstance(t, bool) and 0 <= t <= 600 for t in at)):
+                raise HTTPException(400, "at must be 1 to 8 moments in seconds from the clip start")
+            try:
+                c = self._usable(int(body.get("clip_id")))
+            except (TypeError, ValueError):
+                raise HTTPException(400, "clip_id must be a clip number") from None
+            f = c.get("files") or {}
+            src = self._e().clip_dir(c["id"]) / str(f.get("source") or "")
+            if not f.get("source") or not src.is_file():
+                raise HTTPException(409, "this clip's original is not on this computer")
+            try:
+                sig = presence.capture(src, float(f.get("trim_in") or 0), float(f.get("duration") or 1),
+                                       lay["facecam"], at)
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from None
+            return presets().update(pid, {"layout": {"presence": sig}})
+
         @r.get("/api/clips")
         def list_clips(channel_id: int | None = None, limit: int = 50, offset: int = 0,
                        status: str | None = None):
