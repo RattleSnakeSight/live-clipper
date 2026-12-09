@@ -25,6 +25,19 @@ from .update_gate import RESTART_EXIT, UpdateGate
 
 log = logging.getLogger(__name__)
 HEARTBEAT_INTERVAL = 5.0
+CUT_WAIT_S, CUT_POLL_S = 600.0, 5.0
+
+
+def restart_after_cuts(services, stop: Callable[[], None], since: float | None = None,
+                       clock=time.monotonic) -> None:
+    """A release appeared while the services ran: restart into the gate, but not while a clip is being cut
+    (a restart fails a cut that has not finished); after CUT_WAIT_S it restarts anyway, so the gate closes."""
+    since = clock() if since is None else since
+    cutting = any(getattr(getattr(s, "engine", None), "clip_tasks", None) for s in services)
+    if cutting and clock() - since < CUT_WAIT_S:
+        asyncio.get_running_loop().call_later(CUT_POLL_S, restart_after_cuts, services, stop, since, clock)
+        return
+    stop()
 
 
 class Heartbeat:
@@ -90,7 +103,7 @@ def run(port: int, host: str = "127.0.0.1") -> None:
             restart.append(True)
             server.should_exit = True
 
-        gate.on_restart = come_back_gated
+        gate.on_restart = lambda: restart_after_cuts(services, come_back_gated)
         log.info("worker %d serving on %s:%d", os.getpid(), host, port)
         server.run()
         if not server.started:
