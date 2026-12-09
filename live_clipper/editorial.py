@@ -409,7 +409,7 @@ def _transcript(clip_dir: Path, transcript: dict | None) -> dict | None:
     p = clip_dir / "transcript.json"
     if p.exists():
         try:
-            return json.loads(p.read_text())
+            return json.loads(p.read_text(encoding="utf-8"))  # written as UTF-8 (any language)
         except (OSError, ValueError):
             return None
     return None

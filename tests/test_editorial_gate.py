@@ -158,3 +158,12 @@ def test_verdict_is_current_only_for_its_cut_and_version():
     assert "older cut" in gameplay.evidence(clip)["detail"]
     off = {"trigger": {"topic": {"state": "live_off_topic"}}}
     assert "not a GTA gameplay moment" in gameplay.hold_reason(off)
+
+def test_a_transcript_in_any_language_is_read_back_as_written(tmp_path):
+    import json
+
+    from live_clipper import editorial
+
+    words = {"text": "\u4f60\u597d \u043f\u0440\u0438\u0432\u0435\u0442", "segments": []}
+    (tmp_path / "transcript.json").write_bytes(json.dumps(words, ensure_ascii=False).encode("utf-8"))
+    assert editorial._transcript(tmp_path, None) == words  # Windows' own code page would garble or refuse it

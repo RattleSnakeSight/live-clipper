@@ -445,7 +445,7 @@ async def post_cut(engine, clip_id: int) -> None:
                           "note": "only the spoken language is made (preset: original language)"}
                       for l in LANGS if l not in res["files"]})
     store.merge_json("clips", clip_id, "captions", patch)
-    (d / "transcript.json").write_text(json.dumps(res["transcript"], ensure_ascii=False))
+    (d / "transcript.json").write_text(json.dumps(res["transcript"], ensure_ascii=False), encoding="utf-8")
     store.merge_json("clips", clip_id, "timings", {"caption_detail": {k: round(v, 3) for k, v in res["timings"].items()
                                                                        if isinstance(v, (int, float))}})
     store.update("clips", clip_id, status="ready")
