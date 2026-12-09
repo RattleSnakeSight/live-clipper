@@ -57,15 +57,21 @@ def test_ntfy_and_discord_formats():
     assert json.loads(seen[0].content) == {"content": "**Hello**\nWorld"}
 
 
-def test_only_published_deliveries_notify():
+def test_a_post_is_announced_once_by_the_publisher_not_again_by_its_delivery_event():
     ctx, svc, seen = setup(url="https://example.com/h")
-    run(ctx, svc,
-        ("publish.delivery", {"delivery_id": "1", "clip_id": 5, "destination": "youtube", "state": "queued"}),
-        ("publish.delivery", {"delivery_id": "1", "clip_id": 5, "destination": "youtube",
-                              "state": "published", "url": "https://example.com/v/1"}))
-    assert len(seen) == 1
-    item = svc.recent()["items"][0]
-    assert item["kind"] == "published" and "https://example.com/v/1" in item["body"]
+
+    async def go():
+        await svc.start(ctx)
+        ctx.bus.publish("publish.delivery", {"delivery_id": "1", "clip_id": 5, "destination": "test",
+                                             "state": "published", "url": "http://127.0.0.1:9/watch/v1"})
+        # one real post: its delivery event and the publisher's own notice, as the worker sends both
+        ctx.bus.publish("publish.delivery", {"delivery_id": "2", "clip_id": 6, "destination": "youtube",
+                                             "state": "published", "url": "https://example.com/v/1"})
+        ctx.notify("Posted to YouTube Shorts", "A clip → published https://example.com/v/1")
+        await asyncio.sleep(0.05)
+    asyncio.run(go())
+    items = svc.recent()["items"]
+    assert [i["title"] for i in items] == ["Posted to YouTube Shorts"] and len(seen) == 1
 
 
 def test_no_webhook_when_disabled_or_unset():

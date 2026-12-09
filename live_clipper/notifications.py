@@ -58,8 +58,9 @@ class NotificationService:
 
     async def start(self, ctx: AppContext) -> None:
         self.ctx = ctx
-        self._unsub = [ctx.bus.subscribe("app.notify", self.handle),
-                       ctx.bus.subscribe("publish.delivery", self.handle)]
+        # a post is announced once, by the publisher's own "Posted to ..." notice (never for the test
+        # destination, and off with publish.notifications); delivery events are not announced again
+        self._unsub = [ctx.bus.subscribe("app.notify", self.handle)]
 
     async def stop(self) -> None:
         for u in self._unsub:
@@ -69,16 +70,7 @@ class NotificationService:
         return {"webhook": self.last_webhook or None}
 
     async def handle(self, topic: str, payload: dict) -> None:
-        if topic == "publish.delivery":
-            if str(payload.get("state", "")).lower() != "published":
-                return
-            title = "Clip posted"
-            body = f"Clip {payload.get('clip_id')} is on {payload.get('destination')}"
-            if payload.get("url"):
-                body += f": {payload['url']}"
-            kind = "published"
-        else:
-            title, body, kind = str(payload.get("title", "")), str(payload.get("body", "")), "notify"
+        title, body, kind = str(payload.get("title", "")), str(payload.get("body", "")), "notify"
         title, body = redact(title), redact(body)
         now = time.time()
         self.ctx.db.execute("INSERT INTO notifications_item(ts, kind, title, body) VALUES(?,?,?,?)",
