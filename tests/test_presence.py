@@ -68,6 +68,21 @@ def test_the_same_area_over_other_content_is_not_matched():
     assert "only 3 moments" in presence.check([avatar(game(1))] * 3, sig, BOX)["reason"]
 
 
+def test_a_camera_picture_gone_for_a_while_fails_even_when_most_moments_match():
+    sig = presence.signature([avatar(game(i)) for i in range(3)], BOX)
+
+    def clip(gone):  # 8 moments ~4 s apart; `gone` are the ones where the avatar is not on screen
+        return [game(50 + i) if i in gone else avatar(game(50 + i), dx, dy, s)
+                for i, (dx, dy, s) in enumerate(MOVES)]
+
+    for gone in ({0, 1}, {3, 4}, {6, 7}):  # ~8 s missing at the opening, the middle or the end: 6 of 8 seen
+        r = presence.check(clip(gone), sig, BOX)
+        assert r["matched"] == 6 and not r["ok"] and r["reason"] == "not seen in two sampled moments in a row"
+    for gone in ({7}, {2, 5}):  # an isolated glance away (a scene cut) still passes
+        assert presence.check(clip(gone), sig, BOX)["ok"]
+    old = {"mode": "split", "presence": sig, "presence_check": {"window": {"w": 1}, "version": 1}}
+    assert render.needs_presence(old, {"w": 1})  # a result from the older rule is checked again
+
 def test_a_reference_that_does_not_fit_is_not_trusted():
     sig = presence.signature([avatar(game(i)) for i in range(3)], BOX)
     frames = [avatar(game(i)) for i in range(8)]
@@ -93,7 +108,8 @@ def test_the_render_record_and_the_hold():
     win = {"source": "source.ts", "size": 1, "trim_in": 0.0, "duration": 8.0}
     assert render.needs_presence(pinned, win) and not render.needs_presence(SPLIT, win)
     why = "seen in 1 of 8 sampled moments"
-    failed = {**pinned, "presence_check": {"matched": 1, "of": 8, "ok": False, "reason": why, "window": win}}
+    failed = {**pinned, "presence_check": {"matched": 1, "of": 8, "ok": False, "reason": why, "window": win,
+                                           "version": presence.VERSION}}
     assert not render.needs_presence(failed, win) and render.needs_presence(failed, {**win, "trim_in": 1.0})
     assert "(seen in 1 of 8 sampled moments)" in FR.reason(clip(render.snapshot(failed), failed), "en")
     seen = {**pinned, "presence_check": {"matched": 7, "of": 8, "ok": True, "reason": None, "window": win}}

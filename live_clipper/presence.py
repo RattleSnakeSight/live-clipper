@@ -14,7 +14,7 @@ import base64
 
 import numpy as np
 
-VERSION = 1
+VERSION = 2                     # 2: two missed moments in a row fail the clip
 N = 32                          # reference crops are N x N RGB
 SCALES = (0.55, 0.65, 0.8, 1.0, 1.2)
 SHIFTS = (-0.24, -0.16, -0.08, 0.0, 0.08, 0.16, 0.24)   # in box sizes
@@ -117,8 +117,11 @@ def check(frames, sig, box) -> dict:
     out.update(matched=k, scores=[round(s, 2) for s in scores])
     if n < MIN_FRAMES:
         return {**out, "reason": f"only {n} moments of the clip could be read (need {MIN_FRAMES})"}
-    ok = k >= MOST * n
-    return {**out, "ok": ok, "reason": None if ok else f"seen in {k} of {n} sampled moments"}
+    # an isolated miss is a passing glance (a scene cut); two in a row (~8 s): the picture was gone a while
+    gone = any(a < MIN_SHARE and b < MIN_SHARE for a, b in zip(scores, scores[1:], strict=False))
+    if k < MOST * n:
+        return {**out, "reason": f"seen in {k} of {n} sampled moments"}
+    return {**out, "ok": not gone, "reason": "not seen in two sampled moments in a row" if gone else None}
 
 
 def _frames(samples, info):

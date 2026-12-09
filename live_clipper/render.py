@@ -79,8 +79,11 @@ def window_key(source: str, size: int, trim_in: float, duration: float) -> dict:
 
 def needs_presence(L, window: dict | None = None) -> bool:
     """A pinned split with a presence reference (live_clipper.presence) not yet checked on this window."""
+    from . import presence
+
+    done = L.get("presence_check") or {} if isinstance(L, dict) else {}
     return (isinstance(L, dict) and L.get("mode") == "split" and bool(L.get("presence"))
-            and (L.get("presence_check") or {}).get("window") != window)
+            and (done.get("window") != window or done.get("version") != presence.VERSION))
 
 
 def needs_detection(L, window: dict | None = None) -> bool:
