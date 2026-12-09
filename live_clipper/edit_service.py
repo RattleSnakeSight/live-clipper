@@ -632,28 +632,40 @@ class EditService:
             sql = ("SELECT id FROM clips WHERE status = 'ready' "
                    "AND json_extract(files, '$.final') IS NOT NULL "
                    "ORDER BY created_at DESC")  # every finished clip: a missing video record holds too
+            # shortcut: a clip already posted somewhere went out on an earlier layout decision, so its layout
+            # item is stale; a re-render after that post is not told apart (rare, done by the owner)
+            posted = {d["clip_id"] for d in e.store.q("SELECT DISTINCT clip_id FROM publish_deliveries "
+                                                       "WHERE status = 'published'")}
             for row in e.store.q(sql):
+                if row["id"] in posted:
+                    continue
                 c = e.store.clip(row["id"])
                 why = c and not SR.gone(c) and framing_review.reason(c)
-                if why and _only_layout_blocks(c, why):
+                if why and _a_person_can_unblock(c):
                     caps = (c.get("captions") or {}).get(c.get("source_lang") or "en") or {}
                     framing_held.append({"clip_id": c["id"], "why": why, "created_at": c.get("created_at"),
                                          "title": caps.get("title") or c.get("title") or f"Clip {c['id']}"})
-            items = AT.build(subtitle_items(), rows, dests, route, summary, now, channels, framing_held)
+            items = AT.build(subtitle_items(bell=True), rows, dests, route, summary, now, channels,
+                             framing_held)
             return {"count": len(items), "items": items}
 
-        def _only_layout_blocks(c: dict, why: str) -> bool:
-            """A layout check is worth a person's time only when the layout is what stops the clip: not when
-            the selection rejected it or holds it for another reason too (a low score, an unclear scene)."""
+        def _a_person_can_unblock(c: dict) -> bool:
+            """A layout or subtitle check is worth a person's time only when those checks are all that stops
+            the clip: not when the selection rejected it or holds it for another reason too (a low score, an
+            unclear scene). Only the bell asks less; every hold and the clip page stay as they are."""
+            from . import framing_review
+            from . import subtitle_review as SR
+
             sel = (c.get("trigger") or {}).get("selection") or {}
             d = sel.get(c.get("source_lang") or "en") or sel.get("en") or sel.get("any")
             if not isinstance(d, dict):
-                return True                           # no selection record: the layout is all that is known
+                return True                           # no selection record: the checks are all that is known
             if d.get("decision") == "rejected":
                 return False
-            return d.get("decision") == "qualified" or not [r for r in d.get("reasons") or [] if r != why]
+            fixable = {SR.HOLD, framing_review.reason(c)}
+            return d.get("decision") == "qualified" or all(r in fixable for r in d.get("reasons") or [])
 
-        def subtitle_items():
+        def subtitle_items(bell: bool = False):
             from . import subtitle_review as SR
 
             e, items = self._e(), []
@@ -662,7 +674,7 @@ class EditService:
                    "OR json_array_length(captions, '$.es.fit.unfit') > 0 ORDER BY created_at DESC")
             for row in e.store.q(sql):
                 c = e.store.clip(row["id"])
-                if not c or SR.gone(c) or not SR.pending(c):
+                if not c or SR.gone(c) or not SR.pending(c) or (bell and not _a_person_can_unblock(c)):
                     continue
                 ch = e.store.channel(c["channel_id"]) or {}
                 caps = (c.get("captions") or {}).get(c.get("source_lang") or "en") or {}

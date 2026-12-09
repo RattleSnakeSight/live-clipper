@@ -188,6 +188,26 @@ def test_the_notifications_bell_lists_the_hold_and_a_failed_post_through_the_api
     assert got["count"] == 2 and "Reason recorded: video too long" in str(got["items"])
 
 
+def test_the_bell_asks_for_subtitles_only_when_they_are_what_stops_the_clip(api):  # noqa: F811
+    from tests.edit_util import make_clip
+
+    c, eng, _topics = api
+    cid = make_clip(eng)
+    eng.store.update("clips", cid, files={"final": {"en": "final_en.mp4"}, "final_version": {"en": 1}})
+    flag(eng.store, cid)
+
+    def bell(selection):
+        eng.store.merge_json("clips", cid, "trigger", {"selection": {"en": selection}})
+        return [i for i in c.get("/api/attention").json()["items"] if i["type"].startswith("Subtitle")]
+
+    assert bell({"decision": "held", "reasons": [SR.HOLD]})  # only the subtitles: a person can act
+    low = "chat spike 2.2x is below the threshold (2.6x)"
+    assert not bell({"decision": "held", "reasons": [low, SR.HOLD]})
+    assert not bell({"decision": "rejected", "reasons": ["rejected by the user"]})
+    assert c.get("/api/subtitle-review").json()["count"] == 1  # the clip's own check is still listed and held
+    assert SR.pending(eng.store.clip(cid))
+
+
 def test_times_follow_a_trim_and_a_cut_away_moment_says_so():
     clip = {
         "captions": {"asr": {"timing_review": [FINDING], "analysed_trim_in": 18.0}},
