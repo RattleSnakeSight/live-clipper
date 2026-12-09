@@ -323,9 +323,10 @@ async def payoff_tail(engine, clip_id: int, buffers, reason: str) -> bool:
     """Up to PAYOFF_MAX_S more seconds from the rolling buffer for a clip whose speech shows a countdown still
     running at its end. True when the window grew. Order, so a final never holds a second that was not captioned
     and language-checked: (1) source.ts grows atomically and files.payoff_tail records it (a second call does
-    nothing); (2) audio.wav and preview.mp4 of the longer window are made beside the old ones and swapped in;
-    (3) only then files.duration grows. post_cut then captions and checks the new audio.wav before any final. A
-    failure before (3) leaves the old window, whose audio is what gets captioned. Never raises."""
+    nothing); (2) audio.wav and preview.mp4 of the longer window are made beside the old ones; (3) both are
+    swapped in and files.duration, window_end and the layout grow in one transaction, all or nothing (_swap_in).
+    post_cut then captions and checks the new audio.wav before any final. A failure anywhere leaves the old
+    window with its own audio and preview, whose transcript post_cut reuses. Never raises."""
     from .clipper import extend_source
     store = engine.store
     clip = store.clip(clip_id) or {}
@@ -361,12 +362,16 @@ async def payoff_tail(engine, clip_id: int, buffers, reason: str) -> bool:
             if rc != 0:
                 store.log(f"clip {clip_id}: payoff tail dropped ({reason}): {err}", "warn", clip_id=clip_id)
                 return False
-            os.replace(wav_tmp, d / f["audio"])
-            os.replace(prev_tmp, d / f["preview"])
+            if not (wav_tmp.stat().st_size and prev_tmp.stat().st_size):
+                raise RuntimeError("the new audio or preview is empty")
             added = round(dur - dur0, 3)
-            store.merge_json("clips", clip_id, "files", {"duration": dur,
-                                                         "payoff_tail": {"reason": reason, "added_s": added}})
-            store.update("clips", clip_id, window_end=start + dur, layout=new["layout"])
+
+            def commit():                          # one transaction: the window and its record grow together
+                with store.tx():
+                    store.merge_json("clips", clip_id, "files", {"duration": dur,
+                                                                 "payoff_tail": {"reason": reason, "added_s": added}})
+                    store.update("clips", clip_id, window_end=start + dur, layout=new["layout"])
+            _swap_in([(prev_tmp, d / f["preview"]), (wav_tmp, d / f["audio"])], commit)
     except asyncio.CancelledError:
         raise
     except Exception as e:  # noqa: BLE001 - the clip goes on with the window it has
@@ -380,8 +385,42 @@ async def payoff_tail(engine, clip_id: int, buffers, reason: str) -> bool:
     return True
 
 
+def _swap_in(pairs: list, commit) -> None:
+    """Put each new file (new, live) in place of the live one, then commit(): all or nothing. Every live file is
+    moved aside before anything else changes; on Windows that move is refused while a reader holds the file (a
+    preview open in the browser), so list that one first. On any failure the old files go back, audio before
+    preview, and the record is not touched. The old files are removed only after commit()."""
+    moved = []
+    try:
+        for _, cur in pairs:
+            old = cur.with_name(cur.name + ".old")
+            os.replace(cur, old)
+            moved.append((old, cur))
+        for new, cur in pairs:
+            os.replace(new, cur)
+        commit()
+    except BaseException:
+        for old, cur in reversed(moved):
+            os.replace(old, cur)
+        raise
+    for old, _ in moved:
+        old.unlink(missing_ok=True)
+
+
+def _tail_bytes(d: Path, f: dict) -> int:
+    """The most extra disk a payoff tail holds at once: the temporary copy of source.ts with up to PAYOFF_MAX_S
+    of new segments (at the source's own rate), and the new audio (16 kHz mono s16) and preview made beside the
+    old ones."""
+    dur = float(f["duration"])
+    grown = dur + PAYOFF_MAX_S
+    span = max(1.0, float(f["source_end"]) - float(f["source_t0"]))
+    return int((d / f["source"]).stat().st_size * (1 + PAYOFF_MAX_S / span) + 32000 * grown
+               + (d / f["preview"]).stat().st_size * grown / max(1.0, dur))
+
+
 async def post_cut(engine, clip_id: int, buffers=None, room=None, reuse: Optional[dict] = None) -> None:
-    """buffers + room (a callable: "" when the app has space for a few more seconds, else why not) let a clip
+    """buffers + room (a callable given the bytes a tail needs, _tail_bytes: "" when the app has that space, else
+    why not) let a clip
     whose speech shows a countdown still running at its end grow by a payoff tail before it is captioned; a
     resumed clip gets neither. reuse: the speech pass already made for this exact audio.wav."""
     from . import payoff
@@ -437,7 +476,7 @@ async def post_cut(engine, clip_id: int, buffers=None, room=None, reuse: Optiona
                 why = tail and payoff.pending(t, float(files.get("duration") or 0))
                 if why:                            # decided before any caption, check or final uses this audio
                     try:
-                        refused = room()
+                        refused = room(_tail_bytes(d, files))
                     except Exception as e:  # noqa: BLE001 - unknown space is no space
                         refused = f"{type(e).__name__}: {e}"
                     if not refused:

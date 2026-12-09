@@ -185,9 +185,11 @@ the render fails and the clip is not posted.
   "wait for it") with speech in its last 1.5 s (`payoff.pending`) gets up to 8 s more source from the rolling
   buffer, same epoch and contiguous only, never past `max_clip_seconds`. It is decided right after speech
   recognition and before any caption, language check or final: `source.ts` grows atomically (`files.payoff_tail`
-  marks it, once), `audio.wav` and `preview.mp4` are remade for the longer window, then `files.duration` grows,
-  and the clip is captioned and checked on the new audio. Skipped when free space is low, captures are paused or
-  the storage cap is reached; clips resumed after a restart are never extended. Evidence: `tests/test_payoff.py`.
+  marks it, once), `audio.wav` and `preview.mp4` are remade for the longer window and swapped in together with
+  `files.duration` and `window_end` (old files moved aside first and put back on any failure, so a preview held
+  open on Windows leaves the old window whole), and the clip is captioned and checked on the new audio. Skipped
+  when free space is low, captures are paused, or the storage cap is reached or would be crossed by the tail's own
+  bytes (source copy, new segments, new audio and preview); clips resumed after a restart are never extended. Evidence: `tests/test_payoff.py`.
 
 ### Changed on purpose: subtitles inside the platform-safe area (vertical outputs)
 

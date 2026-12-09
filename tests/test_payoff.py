@@ -197,6 +197,40 @@ def test_a_failed_preview_keeps_the_old_window_and_its_audio(tmp_path, fake_medi
     assert not list(d.glob("*.tail.*"))
 
 
+@pytest.mark.parametrize("fail", ["preview_held", "second_swap", "record"])
+def test_a_failed_swap_leaves_the_old_window_audio_and_preview_whole(tmp_path, fake_media, monkeypatch, fail):
+    """preview_held: Windows refuses to move a preview a reader has open; second_swap: placing the new preview
+    fails after the new audio is in place; record: the store update fails after both files are in place."""
+    eng = make_engine()
+    buffers, cid, d = tail_clip(tmp_path, eng)
+    before = eng.store.clip(cid)
+    real = postprocess.os.replace
+
+    live, aside = d / "preview.mp4", d / "preview.mp4.old"
+
+    def replace(a, b):
+        if (fail == "preview_held" and a == live) or (fail == "second_swap" and b == live and a != aside):
+            raise PermissionError("the process cannot access the file because it is being used")
+        return real(a, b)
+    monkeypatch.setattr(postprocess.os, "replace", replace)
+    if fail == "record":
+        update = eng.store.update
+
+        def broken(table, row_id, **kw):
+            if "window_end" in kw:
+                raise RuntimeError("database is locked")
+            return update(table, row_id, **kw)
+        monkeypatch.setattr(eng.store, "update", broken)
+    assert asyncio.run(payoff_tail(eng, cid, buffers, "countdown")) is False
+    c = eng.store.clip(cid)
+    assert (c["window_start"], c["window_end"], c["layout"]) == (before["window_start"], before["window_end"],
+                                                                 before["layout"])
+    assert c["files"]["duration"] == 9.0 and "added_s" not in c["files"]["payoff_tail"]
+    # the old audio is what post_cut's reused transcript was made from, and it goes with the old preview
+    assert (d / "audio.wav").read_bytes() == b"old wav" and (d / "preview.mp4").read_bytes() == b"old preview"
+    assert sorted(p.name for p in d.iterdir() if p.is_file()) == ["audio.wav", "preview.mp4", "source.ts"]
+
+
 # ---------------------------------------------------------------- the whole path, real media
 class Speech:
     """English speech running to the end of whatever audio it is given; `countdown` puts the cue in."""
@@ -267,10 +301,15 @@ def test_a_pending_clip_is_captioned_and_rendered_over_its_tail(tmp_path, monkey
     eng.captioner = (speech, Translator())
     buffers, segs = media_ring(tmp_path)
     cid = make_clip(eng, status="detected")
-    asyncio.run(eng.process(buffers, 1, cid, segs[1].t_start + 0.5, segs[4].t_end, room=lambda: room))
+    asked = []
+    asyncio.run(eng.process(buffers, 1, cid, segs[1].t_start + 0.5, segs[4].t_end,
+                            room=lambda need: asked.append(need) or room))
     c = eng.store.clip(cid)
     d = eng.clip_dir(cid)
     want = 15.5 if longer else 7.5
+    # asked with the bytes the tail would hold: at least the new 15.5 s of 16 kHz audio and a source.ts copy
+    least = 32000 * 15.5 + (d / "source.ts").stat().st_size // 2
+    assert bool(asked) is countdown and all(n > least for n in asked)
     assert c["status"] == "ready" and c["files"]["duration"] == pytest.approx(want, abs=0.05)
     assert bool(c["files"].get("payoff_tail")) is longer
     assert speech.heard == ([7.5, 15.5] if longer else [7.5])           # the longer audio was heard whole

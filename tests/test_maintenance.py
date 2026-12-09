@@ -239,6 +239,17 @@ def test_backpressure_admission_order(tmp_path):
     assert e.m.admit_clip(0)[1] == "low free disk space"
 
 
+def test_a_payoff_tail_whose_bytes_would_cross_the_cap_is_refused(tmp_path):
+    e = Env(tmp_path, **{"storage.cap_gb": 0.01})      # a cap of about 10.2 MB
+    e.clip(1, 10)                                      # usage just below it
+    e.m.scan()
+    assert e.m.admit_clip(0) == (True, None) and e.m.admit_clip(0, extra=MB // 8) == (True, None)
+    assert e.m.admit_clip(0, extra=2 * MB) == (False, "a payoff tail would cross the storage cap")
+    e.m.ctx.settings.set("storage.cap_gb", 5)
+    e.free = 4096 * MB + MB                            # 1 MB above the minimum free space
+    assert e.m.admit_clip(0, extra=2 * MB) == (False, "low free disk space")
+
+
 def test_health_states_and_producer_pause(tmp_path):
     e = Env(tmp_path, **{"storage.cap_gb": 50})
     assert e.m.health()["state"] == "healthy"

@@ -1220,17 +1220,18 @@ class Maintenance:
                 "next_due_at": min(ahead, default=None), "waiting": len(ahead)}
 
     # --- backpressure ---
-    def admit_clip(self, active_clips: int = 0) -> tuple[bool, str | None]:
+    def admit_clip(self, active_clips: int = 0, extra: int = 0) -> tuple[bool, str | None]:
         """Same order as the original: low free space, paused captures, over the cap, too many active clips.
         Free space, the pause and the settings are read now; the folder total is the last scan's (every minute):
         walking the whole media folder on each chat trigger blocked the event loop. A missing or late total
-        (the pass failing before its scan) admits nothing until a scan succeeds again; nothing is deleted."""
+        (the pass failing before its scan) admits nothing until a scan succeeds again; nothing is deleted.
+        extra: bytes a clip in progress is about to add (a payoff tail), counted against free space and the cap."""
         cfg = self.config()
         try:
             free = self._free(cfg["dir"])
         except OSError:
             free = 0
-        if free < cfg["lo"]:
+        if free - extra < cfg["lo"]:
             return False, "low free disk space"
         if self.captures_paused:
             return False, "recording paused for disk space"
@@ -1238,6 +1239,8 @@ class Maintenance:
             return False, "storage use has not been measured recently; new clips wait for the next measurement"
         if self.last_total > cfg["cap_bytes"]:
             return False, "storage cap reached; posted clips are cleaned automatically, unposted ones are kept"
+        if self.last_total + extra > cfg["cap_bytes"]:
+            return False, "a payoff tail would cross the storage cap"
         if active_clips >= cfg["max_active"]:
             return False, "too many clips in progress"
         return True, None

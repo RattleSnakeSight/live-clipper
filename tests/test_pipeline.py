@@ -12,7 +12,7 @@ from monitor_env import env
 from test_maintenance import Env
 
 from live_clipper import formats
-from live_clipper.engine import Engine
+from live_clipper.engine import MB, Engine
 from live_clipper.events import Trigger
 from live_clipper.pipeline import Selection, evidence
 from live_clipper.services import EventBus
@@ -147,17 +147,22 @@ def test_effective_values_feed_the_engine_window_preset_and_detector(tmp_path):
 def test_ops_maintenance_gates_clips_and_pauses_captures(tmp_path):
     s, store, _, _ = setup(tmp_path)
     eng = Engine(s, store, None)
-    ops = types.SimpleNamespace(captures_paused=False, admit_clip=lambda n: (False, "storage cap reached"))
+    ops = types.SimpleNamespace(captures_paused=False, admit_clip=lambda n, extra=0: (False, "storage cap reached"))
     eng.maintenance.ops = ops
     assert eng.maintenance.admit_clip() == "storage cap reached"
-    assert eng.maintenance.admit_clip(grow=True) == "storage cap reached"     # no payoff tail over the cap
-    ops.admit_clip = lambda n: (True, None)
+    assert eng.maintenance.admit_clip(grow=MB) == "storage cap reached"       # no payoff tail over the cap
+    ops.admit_clip = lambda n, extra=0: (extra < 4 * MB, "a payoff tail would cross the storage cap")
     assert eng.maintenance.admit_clip() == ""
     eng.clip_tasks.update({i: None for i in range(max(1, s.max_active_clips))})
     assert "already in progress" in eng.maintenance.admit_clip()
-    assert eng.maintenance.admit_clip(grow=True) == ""                        # a clip in progress may grow
+    assert eng.maintenance.admit_clip(grow=MB) == ""                          # a clip in progress may grow
+    assert "cross the storage cap" in eng.maintenance.admit_clip(grow=8 * MB)  # the tail's bytes go to the cap check
+    lo = eng.maintenance.thresholds()[0]
+    eng.maintenance.free_bytes = lambda: lo + 2 * MB
+    assert "less 3 MB for the tail is below" in eng.maintenance.admit_clip(grow=3 * MB)  # nor below the free minimum
+    del eng.maintenance.free_bytes
     eng.maintenance.paused.add(1)
-    assert "paused" in eng.maintenance.admit_clip(grow=True)
+    assert "paused" in eng.maintenance.admit_clip(grow=MB)
     eng.maintenance.paused.clear()
     eng.clip_tasks.clear()
 
