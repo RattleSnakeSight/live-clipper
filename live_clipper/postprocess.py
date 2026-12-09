@@ -419,6 +419,8 @@ async def post_cut(engine, clip_id: int) -> None:
             pref = channel_pref((store.channel(clip["channel_id"]) or {}).get("settings"), fmt)
             dec = decide(asr, pref, fmt)
             target = dec["lang"] if dec["status"] == "ok" else None
+            if target is None and sel is not None:     # nothing is rendered or judged: visible as held, not Ready
+                sel.language_hold(clip_id, dec["reason"])
             store.merge_json("clips", clip_id, "captions", {
                 "policy": {"render_default": target, "pref_at_render": pref, "reason": dec["reason"]},
                 **{l: {"final_status": "on_request"} for l in LANGS if l != target and not (render_both and target)}})

@@ -274,3 +274,13 @@ def test_rule_evidence_uses_the_channels_format_not_the_active_one(tmp_path):
     cid = clip(store, ch, topic={"state": "live_own_topic"})
     res = sel.resolve(ch, store.clip(cid))
     assert res["format_id"] == "own" and [r["id"] for r in res["matched_rules"]] == ["topic-bar"]
+
+def test_a_clip_without_a_confirmed_language_is_held_visibly_and_never_qualifies(tmp_path):
+    _s, store, sel, seen = setup(tmp_path)
+    ch = store.add_channel("custom", "streamer_alpha", "rtmp://x/a")
+    cid = clip(store, ch, score=5.0)
+    sel.language_hold(cid, "the spoken language could not be confirmed (1.4 s of speech)")
+    d = store.clip(cid)["trigger"]["selection"]["any"]
+    assert d["decision"] == "held" and d["reasons"] == [
+        "held for review: the spoken language could not be confirmed (1.4 s of speech)"]
+    assert [p["decision"] for t, p in seen if t == "select.moment"] == ["held"]  # nothing is handed to posting

@@ -209,6 +209,18 @@ class Selection:
                 return
             self.record(c, "rejected", [why], res, None, moments.moment_id(self.store, clip_id))
 
+    def language_hold(self, clip_id: int, reason: str) -> None:
+        """No spoken language was confirmed, so no final is made and nothing is judged: the clip waits for a
+        person, visibly, with that reason (it never posts by itself). A routing hold stays first."""
+        from . import moments, routing
+
+        c = self.store.clip(clip_id)
+        if c:
+            known = {r[0] for r in self.db.execute("SELECT id FROM select_formats").fetchall()}
+            reasons = [r for r in (routing.hold_reason(c, known), f"held for review: {reason}") if r]
+            self.record(c, "held", reasons, self.resolve(c["channel_id"], c), None,
+                        moments.moment_id(self.store, clip_id))
+
     def record(self, c: dict, decision: str, reasons: list, res: dict, lang: str | None, moment_id: str) -> None:
         entry = {"decision": decision, "reasons": reasons, "format_id": res["format_id"],
                  "matched_rules": [r["id"] for r in res["matched_rules"]], "at": round(time.time(), 3)}
