@@ -11,7 +11,7 @@ from test_publish_storage_reject import Rig, qualify
 
 from live_clipper import postprocess
 from live_clipper.postprocess import apply_edit, validate_edit
-from live_clipper.publish.worker import EDITED, EDITING, UNQUALIFIED, UNVERIFIED
+from live_clipper.publish.worker import EDITED, EDITING, FRAMING, UNQUALIFIED, UNVERIFIED
 from tests.edit_util import needs_ffmpeg
 from tests.test_edit_postprocess import edit_clip  # noqa: F401
 
@@ -199,3 +199,20 @@ def test_a_refused_write_shows_as_a_review_hold_not_an_uncertain_post(sb, tmp_pa
     d = r.w.row(did)
     assert d["status"] == "held" and detail(r, did) == EDITED
     assert d["post_approved"] == 0 and d["reconcile"] == 0 and d["provider_post_id"] == ""
+
+
+def test_a_framing_hold_found_at_the_write_waits_for_a_person_not_cancelled(sb, tmp_path):
+    r = Rig(sb, tmp_path)
+    cid = r.clip()
+    qualify(r, cid)
+    did = r.deliver(cid)
+    real = r.w.pub._claim_upload
+
+    def layout_lost_after_the_claim(d_id):
+        out = real(d_id)
+        r.w.pub._framing_unconfirmed = lambda *a: True  # e.g. re-rendered with the whole frame mid-upload
+        return out
+
+    r.w.pub._claim_upload = layout_lost_after_the_claim
+    r.w.drain(horizon=0)
+    assert r.w.row(did)["status"] == "held" and detail(r, did) == FRAMING

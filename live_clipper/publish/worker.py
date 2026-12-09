@@ -931,7 +931,7 @@ class Publisher:
             # The adapter guarantees this attempt cannot become public without another write.
             if res.provider_ref and not job.ref.get("id"):
                 job.save(id=res.provider_ref)
-            review = (EDITED, UNQUALIFIED, UNVERIFIED, EDITING, SUBTITLES)  # nothing went out: it waits for a person
+            review = (EDITED, UNQUALIFIED, UNVERIFIED, EDITING, SUBTITLES, FRAMING)  # nothing went out: a person decides
             state = "held" if res.detail.startswith((MANUAL_HOLD, *review)) else "cancelled"
             if state == "held":
                 # Cancel and Reject are safe now. Post will reconcile any retained reference before sending.
