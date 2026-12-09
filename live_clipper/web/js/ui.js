@@ -126,8 +126,13 @@ export function confirmDialog({ title, body, ok = 'Confirm', danger = false }) {
         btn(ok, `${ok}. ${body}`, () => d.close('ok'), danger ? 'danger' : 'primary')));
     d.addEventListener('close', () => {
       d.remove();
-      if (opener && opener.focus) opener.focus();
       resolve(d.returnValue === 'ok');
+      // after the opener's own click handler has finished (a busy() button is disabled until then, and a
+      // disabled button cannot take the focus back), unless that handler has put the focus somewhere itself
+      setTimeout(() => {
+        const lost = !document.activeElement || document.activeElement === document.body;
+        if (lost && opener && opener.focus) opener.focus();
+      });
     });
     document.body.append(d);
     d.showModal();

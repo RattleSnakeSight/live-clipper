@@ -13,13 +13,15 @@ def test_reject_asks_first_and_cancel_keeps_the_clip(seeded_server, make_page):
     page.on("request", lambda r: rejected.append(r.url) if r.url.endswith("/review") else None)
     page.goto(seeded_server.url + "/#/clips/1")
     decision = decision_of(page)
-    decision.get_by_role("button", name="Reject", exact=True).press("Enter")
+    reject = decision.get_by_role("button", name="Reject", exact=True)
+    reject.press("Enter")
     dialog = page.get_by_role("dialog")
     expect(dialog).to_contain_text("This cannot be undone")
     dialog.get_by_role("button", name="Cancel").click()
+    expect(reject).to_be_focused()                     # focus comes back to Reject, which works again
     expect(decision.get_by_role("button", name="Post anyway")).to_be_visible()  # nothing was sent
     assert rejected == []
-    decision.get_by_role("button", name="Reject", exact=True).press("Enter")
+    page.keyboard.press("Enter")                       # the keyboard user's next press reopens it
     page.get_by_role("button", name="Reject and delete").click()
     expect(decision.locator("li").first).to_contain_text("rejected")
     assert len(rejected) == 1
