@@ -29,6 +29,8 @@ POSTABLE = ("follow", "group", "stack")  # parts a talking clip may post without
 TOP = 0.32  # reaction: share of the height for the streamer's camera
 SMALL = 0.12  # a face under this share of the picture height can be a camera window's face
 RIGHTS = "shows another person's video: posting it needs a person's OK"
+OVERLAY_SHOWN = ("a stream overlay (chat box, alert) shows in a panel: viewers' names are not posted "
+                 "without a person")
 HOST_FLAG = "the host is not on camera here: the other person is followed"
 
 
@@ -180,6 +182,11 @@ def plan(
             part.update(crop=[x, y, cw, ch], pan=[[round(t, 3), int(px)] for t, px in A.pan(s, src_w, src_h)])
         elif s["kind"] == "stack":
             part["panels"] = [list(A.panel(p, src_w, src_h)) for p in s["people"][:2]]
+            rects = [(o["x"] * src_w, o["y"] * src_h, (o["x"] + o["w"]) * src_w, (o["y"] + o["h"]) * src_h)
+                     for o in s.get("overlays") or []]
+            if any(r[0] < x + w and x < r[2] and r[1] < y + h and y < r[3]
+                   for r in rects for x, y, w, h in part["panels"]):
+                part["flags"].append(OVERLAY_SHOWN)
         elif s["kind"] == "camera":
             part["cam"] = [round(float(v), 4) for v in s["cam"]]
             part["flags"] += list(s.get("flags") or [])

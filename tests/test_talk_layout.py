@@ -300,3 +300,15 @@ def test_only_the_caption_lines_of_a_reaction_move_below_the_seam(tmp_path):
     assert lines[-1].endswith(",,later")
     solo = {"parts": [{"start": 0.0, "end": 30.0, "kind": "follow"}]}
     assert T.place_captions(src, tmp_path / "x.ass", solo) == str(src)
+
+def test_a_stack_panel_showing_a_chat_box_needs_a_person(monkeypatch):
+    np = pytest.importorskip("numpy")
+    from live_clipper import adaptive_layout as A
+
+    times = [(i + 0.5) / T.FPS for i in range(40)]
+    small = np.zeros((40, 72, 128, 3), np.uint8)          # analysis frames: no overlay found in them
+    clean = T.plan(frames(40, face(0.05), face(0.8)), times, W, H, 10.0, frames=small)
+    assert [p["kind"] for p in clean] == ["stack"] and T.OVERLAY_SHOWN not in clean[0]["flags"]
+    monkeypatch.setattr(A, "overlay_boxes", lambda *a, **k: [{"x": 0.0, "y": 0.0, "w": 0.3, "h": 0.6}])
+    chat = T.plan(frames(40, face(0.05), face(0.8)), times, W, H, 10.0, frames=small)
+    assert T.OVERLAY_SHOWN in chat[0]["flags"]           # a chat box beside the host: held for a person
