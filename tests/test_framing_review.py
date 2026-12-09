@@ -7,9 +7,10 @@ from test_pipeline import clip as gate_clip
 from test_pipeline import setup
 from test_publish_storage_reject import Rig, qualify
 
-from live_clipper import editorial
+from live_clipper import editorial, render
 from live_clipper import framing_review as FR
 from live_clipper.publish.worker import FRAMING
+from tests.edit_util import make_engine
 
 sb, no_keyring = publish_util.sb, publish_util.no_keyring
 
@@ -60,6 +61,25 @@ def test_the_rule_reads_the_finished_video():
     malformed["files"]["final_layout"] = {"en": "not a record"}
     assert FR.MISSING in FR.reason(malformed)
     assert FR.reason({"layout": AUTO}) is None and FR.reason(None) is None  # no video yet: nothing to send
+
+
+def test_a_camera_the_detector_cannot_find_is_pinned_in_a_preset():
+    """A VTuber avatar (an animated drawing at a frame edge, no face the model trusts in most frames) is not
+    detected automatically. A preset that pins the split on its area is the reliable path: every new clip
+    starts with that split, it is never re-detected and it is not held. "auto" with the same area is checked
+    per clip for a real face, which an avatar fails: whole frame, held."""
+    box = [0.135, 0.68, 0.17, 0.32]
+    eng = make_engine()
+    eng.presets.create({"id": "avatar", "name": "Avatar camera", "layout": {"mode": "split", "facecam": box}})
+    lay = eng.store.clip(eng.create_clip(1, 0.0, 30.0, 15.0, preset_id="avatar"))["layout"]
+    assert lay["mode"] == "split" and lay["facecam"] == box
+    assert not render.needs_detection(lay, {"source": "x"})  # never re-detected
+    snap = render.snapshot(lay)
+    assert (snap["requested"], snap["mode"], snap["facecam"]) == ("split", "split", box)
+    assert FR.reason(clip(snap, {**lay, "framing_posting": True})) is None
+    no_face = {"facecam": None, "reason": "no face inside the webcam area"}  # faces.validate on an avatar
+    auto = render.resolve({**AUTO, "facecam": box}, no_face)
+    assert render.snapshot(auto)["mode"] == "fit" and FR.reason(clip(render.snapshot(auto), auto)) is not None
 
 
 def test_a_talking_clip_always_waits_whatever_its_video_or_verdict_says():

@@ -75,6 +75,23 @@ and every language version of the clip uses the same framing. Choosing another f
 replaces it for that clip. The posting rules stay as they are: the gameplay check, the two hours between a
 streamer's posts and one post per moment on each account.
 
+### A camera the app cannot find
+
+Some streams show something the app cannot recognise as the streamer's camera, for example an animated avatar
+(a VTuber) instead of a webcam. The app does not guess: a gaming clip whose camera was not found, or whose
+guessed camera floats inside the game picture (often a character portrait of the game), waits for you. To frame
+such a channel the same way every time, pin the camera area in a preset:
+
+1. Duplicate a preset. Under Layout choose Split and enter the camera area as left, top, width and height, each
+   from 0 to 1. Make it a little larger than the avatar so its movements stay inside.
+2. Use that preset for the channel: as the preset of a format picked for the channel on the Channels page, or
+   in a rule limited to that streamer.
+
+A pinned split is used as it is for every new clip and does not wait for review. Auto with a camera area is
+different: the app then checks in each clip that a real face (or a bordered, live camera picture) is inside
+the area, which a drawn avatar on top of the game usually does not pass, so such a clip keeps the whole frame
+and waits.
+
 ## Rules of the editor
 
 - A clip can be edited when it is ready (the preview or final video exists). A clip still being cut cannot.
