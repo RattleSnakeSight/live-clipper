@@ -186,3 +186,21 @@ def test_only_a_never_sent_delivery_held_by_the_framing_rule_goes_out_with_the_r
     r.w.drain()
     assert r.w.row(sent) == before                   # the published delivery is never touched
     assert len(videos(sb)) == 2
+
+def test_a_clip_captured_before_its_channel_was_enrolled_is_repaired_with_the_current_preset(monkeypatch):
+    eng, ch, renders = rig(monkeypatch)
+    cid = held_clip(eng, ch, pid="default")                 # captured with the default preset (no pin)
+
+    class Now:  # the channel's format now names the enrolled preset
+        def resolve(self, channel_id, clip):
+            return {"values": {"output.preset_id": "avatar" if channel_id == ch else "default"}}
+
+        def preset_id(self, values, presets):
+            return values["output.preset_id"]
+
+    assert layout_repair.pinned(eng, eng.store.clip(cid)) is None   # without a current answer: not enrolled
+    eng.selection = Now()
+    assert layout_repair.pinned(eng, eng.store.clip(cid))["facecam"] == BOX
+    other = eng.store.add_channel("custom", "streamer_beta", "rtmp://x/b")
+    stranger = held_clip(eng, other, pid="default")
+    assert layout_repair.pinned(eng, eng.store.clip(stranger)) is None  # another channel's format: untouched

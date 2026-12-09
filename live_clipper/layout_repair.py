@@ -45,9 +45,22 @@ def pinned(engine, clip: dict) -> dict | None:
     ch = engine.store.channel(clip["channel_id"]) or {}
     if not render.is_legacy_default((ch.get("settings") or {}).get("layout")):
         return None                                  # the channel's own layout frames its clips
-    values = engine.for_clip(clip).settings.values.get("layout") or {}
-    L = {k: v for k, v in values.items() if v is not None}
-    return L if render.pinned_split(L) and L.get("presence") else None
+
+    def enrolled(preset_id=None):
+        values = engine.for_clip(clip, preset_id).settings.values.get("layout") or {}
+        L = {k: v for k, v in values.items() if v is not None}
+        return L if render.pinned_split(L) and L.get("presence") else None
+
+    L = enrolled()
+    sel = getattr(engine, "selection", None)
+    if L is None and sel is not None:  # captured before the channel was enrolled: its preset as of now
+        try:
+            now = sel.preset_id(sel.resolve(clip["channel_id"], clip)["values"], engine.presets)
+        except Exception:  # noqa: BLE001 - no selection answer: only the captured preset counts
+            now = None
+        if now and now != clip.get("preset_id"):
+            L = enrolled(now)
+    return L
 
 
 def blocked(engine, clip: dict | None, lang: str) -> str | None:
