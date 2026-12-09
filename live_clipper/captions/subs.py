@@ -232,7 +232,9 @@ def safe_margins(st: dict, play_res) -> dict:
     w, h = play_res
     if h <= w:
         return st
-    pad = float(st["outline"]) + float(st["shadow"])
+    # + the anti-aliased edge of the outline (2 px at 1080 wide): at exactly outline + shadow, three real
+    # subtitles were drawn one pixel past the side of the safe area
+    pad = float(st["outline"]) + float(st["shadow"]) + 2 * w / 1080
     side = math.ceil(w * SAFE_SIDE + pad)
     out = {**st, "margin_l": max(int(st["margin_l"]), side), "margin_r": max(int(st["margin_r"]), side)}
     a = int(st["alignment"])

@@ -18,6 +18,9 @@ def test_vertical_margins_are_raised_to_the_safe_area_and_never_lowered():
     st = _style(subs.to_ass([{"start": 0, "end": 1, "text": "x"}], None, (1080, 1920)))
     margin_l, margin_r, margin_v = int(st[-4]), int(st[-3]), int(st[-2])
     assert margin_l >= 150 + 8 and margin_r >= 150 + 8 and margin_v >= 520 + 8  # outline, shadow included
+    style = subs.default_style((1080, 1920))
+    ink = 150 + float(style["outline"]) + float(style["shadow"])
+    assert margin_l >= ink + 2 and margin_r >= ink + 2  # and the outline's anti-aliased edge
     wide = _style(subs.to_ass([{"start": 0, "end": 1, "text": "x"}], None, (1920, 1080)))
     unchanged = [str(round(1920 * 0.06)), str(round(1920 * 0.06)), str(round(1080 * 0.27))]
     assert wide[-4:-1] == unchanged  # not vertical: as before
