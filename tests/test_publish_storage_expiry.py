@@ -615,7 +615,8 @@ def test_the_apps_own_files_never_count_as_someone_elses(sb, tmp_path):
     d = r.folder(cid)
     for name in ("audio.wav", "transcript.json", "thumbnail.jpg", "final_es.mp4", "captions/en.srt",
                  "captions/en.vtt", "captions/es.ass", "final_en.123.456.part.mp4", "hook_en_123_456.txt", "audio_pre.wav",
-                 "audio_tail.wav", ".edit/COMMIT.json", ".edit/COMMIT.json.tmp", ".edit/en.in.srt",
+                 "audio_tail.wav", "source.ts.tail", "audio.tail.wav", "preview.tail.mp4", "audio.wav.old",
+                 "preview.mp4.old", ".edit/COMMIT.json", ".edit/COMMIT.json.tmp", ".edit/en.in.srt",
                  ".edit/final_en.mp4", ".edit/preview.mp4", ".edit/captions/en.ass", ".edit/captions/en.srt"):
         assert own_name(name), name                            # an edit in progress stages copies in .edit
         (d / name).parent.mkdir(parents=True, exist_ok=True)

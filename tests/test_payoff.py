@@ -7,6 +7,7 @@ import asyncio
 import json
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 
@@ -318,3 +319,18 @@ def test_a_pending_clip_is_captioned_and_rendered_over_its_tail(tmp_path, monkey
     assert c["captions"]["asr"]["original_check"]                       # checked on that same audio
     assert duration(d / "preview.mp4") == pytest.approx(want, abs=0.3)
     assert duration(d / c["files"]["final"]["en"]) == pytest.approx(want, abs=0.3)
+
+def test_a_backup_left_after_the_switch_does_not_undo_the_tail(tmp_path, fake_media, monkeypatch):
+    eng = make_engine()
+    buffers, cid, d = tail_clip(tmp_path, eng)
+    real = Path.unlink
+
+    def held(self, *a, **k):
+        if self.name.endswith(".old"):
+            raise PermissionError("the process cannot access the file because it is being used")
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "unlink", held)
+    assert asyncio.run(payoff_tail(eng, cid, buffers, "countdown")) is True  # the new window is committed
+    f = eng.store.clip(cid)["files"]
+    assert f["duration"] > 9.0 and f["payoff_tail"]["added_s"] > 0
+    assert (d / "audio.wav").read_bytes() != b"old wav"  # so the speech pass reruns on the longer audio

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import shutil
 import time
@@ -14,6 +15,8 @@ from pathlib import Path
 from typing import Optional
 
 from .render import layout_filter, size_for, wrap_title
+
+log = logging.getLogger(__name__)
 
 REFERENCE_TITLE_FONT = "/usr/share/fonts/opentype/inter/Inter-ExtraBold.otf"   # Debian fonts-inter
 
@@ -403,8 +406,11 @@ def _swap_in(pairs: list, commit) -> None:
         for old, cur in reversed(moved):
             os.replace(old, cur)
         raise
-    for old, _ in moved:
-        old.unlink(missing_ok=True)
+    for old, _ in moved:  # after the commit the new window is real: a backup that cannot go yet is not a failure
+        try:
+            old.unlink(missing_ok=True)
+        except OSError as e:  # e.g. held open on Windows; its name is the clip's own, so cleanup removes it later
+            log.warning("could not remove %s yet: %s", old.name, type(e).__name__)
 
 
 def _tail_bytes(d: Path, f: dict) -> int:

@@ -108,7 +108,9 @@ TOTAL_STALE_S = 5 * CYCLE_S  # admission trusts a folder total this old at most;
 ORIGINAL_NAME = "source.ts"
 # every name this app writes into a clip's folder, by place; a folder holding anything else is not treated as a
 # clip's own. Each pattern is for one path component, so none can reach into a folder of another name.
-OWN_TOP = ("source.ts", "preview.mp4", "audio.wav", "final_*.mp4", "transcript.json", "thumbnail.jpg")
+OWN_TOP = ("source.ts", "preview.mp4", "audio.wav", "final_*.mp4", "transcript.json", "thumbnail.jpg",
+           # a payoff tail's staged copies and the swapped-out originals a crash can leave behind
+           "source.ts.tail", "audio.tail.wav", "preview.tail.mp4", "audio.wav.old", "preview.mp4.old")
 OWN_CAPTIONS = ("*.srt", "*.vtt", "*.ass", "*.words.json")   # in captions/
 OWN_EDIT = ("COMMIT.json", "COMMIT.json.tmp", "*.in.srt")   # in .edit/, beside staged copies of the names above
 OWN_FRAMING = ("decision.json", "decision.json.tmp", "preview.mp4", "full.mp4",   # in framing/ (live_clipper.framing)
