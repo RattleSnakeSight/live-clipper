@@ -319,6 +319,9 @@ def test_a_pending_clip_is_captioned_and_rendered_over_its_tail(tmp_path, monkey
     assert c["captions"]["asr"]["original_check"]                       # checked on that same audio
     assert duration(d / "preview.mp4") == pytest.approx(want, abs=0.3)
     assert duration(d / c["files"]["final"]["en"]) == pytest.approx(want, abs=0.3)
+    logged = eng.store.q("SELECT level, channel_id, clip_id FROM log WHERE message LIKE ?",
+                         f"clip {cid} playable%")
+    assert [(r["level"], r["channel_id"], r["clip_id"]) for r in logged] == [("info", 1, cid)]  # own columns
 
 def test_a_backup_left_after_the_switch_does_not_undo_the_tail(tmp_path, fake_media, monkeypatch):
     eng = make_engine()

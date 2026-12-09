@@ -294,8 +294,8 @@ class EditEngine:
             self.store.log(
                 f"clip {clip_id} playable ({res.duration:.1f}s, encode tail {res.encode_tail_s:.2f}s)"
                 + (f" truncated: {res.truncated}" if res.truncated else ""),
-                channel_id,
-                clip_id,
+                channel_id=channel_id,
+                clip_id=clip_id,
             )
             self.emit("clip", {"id": clip_id})
             from .postprocess import post_cut
