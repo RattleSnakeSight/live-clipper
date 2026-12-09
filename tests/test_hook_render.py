@@ -64,19 +64,35 @@ def test_render_exception_is_a_retryable_failure_and_temp_files_are_cleaned(monk
     eng = make_engine()
     cid, d = source_clip(eng)
     eng.store.merge_json("clips", cid, "captions", {"en": {"status": "ready", "title": "Alpha's 100%: wild, run"}})
-    real = Path.write_text
+    real = Path.write_bytes  # hook files are written as bytes (LF only)
 
     def boom(self, *a, **k):
         if self.name.startswith("hook_"):
             raise OSError(28, "No space left on device")
         return real(self, *a, **k)
-    monkeypatch.setattr(Path, "write_text", boom)
+    monkeypatch.setattr(Path, "write_bytes", boom)
     asyncio.run(render_final(eng.for_clip(cid), cid, "en", notify=False))
     c = eng.store.clip(cid)["captions"]["en"]
     assert c["final_status"] == "failed" and "No space left" in c["final_error"]   # not stuck in rendering
     assert not list(d.glob("hook_*")) and not list(d.glob("*.part.mp4"))
-    monkeypatch.setattr(Path, "write_text", real)
+    monkeypatch.setattr(Path, "write_bytes", real)
     asyncio.run(render_final(eng.for_clip(cid), cid, "en", notify=False))       # disk fixed: succeeds
     c = eng.store.clip(cid)
     assert c["captions"]["en"]["final_status"] == "ready" and (d / "final_en.mp4").exists()
     assert "final_error" not in c["captions"]["en"] and c["files"]["final_version"]["en"] == 1
+
+@needs_ffmpeg
+def test_a_two_line_headline_file_has_no_windows_line_breaks(monkeypatch):
+    eng = make_engine()
+    cid, _d = source_clip(eng)
+    title = "A headline long enough to wrap onto a second line"
+    eng.store.merge_json("clips", cid, "captions", {"en": {"status": "ready", "title": title}})
+    real, hooks = Path.write_bytes, []
+
+    def keep(self, data, *a, **k):
+        if self.name.startswith("hook_"):
+            hooks.append(bytes(data))
+        return real(self, data, *a, **k)
+    monkeypatch.setattr(Path, "write_bytes", keep)
+    asyncio.run(render_final(eng.for_clip(cid), cid, "en", notify=False))
+    assert hooks and all(b"\r" not in h for h in hooks)  # drawtext shows a CR as an extra blank line

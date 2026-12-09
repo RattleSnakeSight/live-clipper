@@ -142,7 +142,7 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
                 hooks.append(name)
             return list(hooks)
         name = f"hook_{lang or 'x'}_{tag}.txt"
-        (d / name).write_text(wrap_title(title, getattr(s, "title_wrap", 20)), encoding="utf-8")
+        (d / name).write_bytes(wrap_title(title, getattr(s, "title_wrap", 20)).encode("utf-8"))  # LF only: a CRLF draws a blank line
         hooks.append(name)
         return name
     try:                                       # temp files are removed on every path, exceptions included
