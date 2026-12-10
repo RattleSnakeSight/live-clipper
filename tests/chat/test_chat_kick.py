@@ -184,3 +184,123 @@ def test_chat_that_stops_after_working_names_the_next_step_too(monkeypatch):
     ad, _calls = _run_once(h, worked_an_hour_ago)
     assert "no chat has arrived in the last 60 min" in ad.health.detail and ad.health.action_needed == K.ACT_QUIET
     assert "Method Not Allowed" in K.ACT_QUIET and "quiet" in K.ACT_QUIET  # a normal answer is not a failure
+
+
+class FakeKick:
+    """The app's subscriptions on a fake Kick API: one for another broadcaster (6) is always there; `fail`
+    holds HTTP methods whose next call answers 500 (one entry per failing call)."""
+
+    def __init__(self):
+        self.subs = [{"id": "other", "event": "chat.message.sent", "broadcaster_user_id": 6}]
+        self.fail, self.calls, self.n = [], [], 0
+
+    def __call__(self, req):
+        self.calls.append(req.method)
+        if req.method in self.fail:
+            self.fail.remove(req.method)
+            return httpx.Response(500, text="try later")
+        if req.url.path.endswith("/channels"):
+            return httpx.Response(200, json={"data": [{"broadcaster_user_id": 5, "slug": "chan"}]})
+        if req.method == "GET":
+            bid = req.url.params.get("broadcaster_user_id")
+            return httpx.Response(200, json={"data": [s for s in self.subs if str(s["broadcaster_user_id"]) == bid]})
+        if req.method == "POST":
+            self.n += 1
+            self.subs.append({"id": f"s{self.n}", "event": "chat.message.sent", "broadcaster_user_id": 5})
+            return httpx.Response(200, json={"data": [{"name": "chat.message.sent", "subscription_id": f"s{self.n}"}]})
+        gone = req.url.params.get_list("id")
+        self.subs = [s for s in self.subs if s["id"] not in gone]
+        return httpx.Response(204)
+
+    def mine(self):
+        return [s["id"] for s in self.subs if s["broadcaster_user_id"] == 5]
+
+
+def _kick(api, opts=None):
+    return make_adapter("kick", "chan", lambda e: None, {"access_token": "t"},
+                        {"public_url": "https://x", "transport": httpx.MockTransport(api), "base_url": "http://k",
+                         "sleep": lambda s: asyncio.sleep(0.01), **(opts or {})})
+
+
+async def _until(cond):
+    for _ in range(300):
+        if cond():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("condition not reached")
+
+
+def test_the_chat_subscription_follows_capture_on_off_on_off():
+    api = FakeKick()
+
+    async def go():
+        for _ in range(2):                          # gate opens, closes, opens, closes
+            ad = _kick(api)
+            ad.start()
+            await _until(lambda ad=ad: "waiting" in ad.health.detail)
+            assert len(api.mine()) == 1
+            await ad.stop()
+            assert api.mine() == []
+    asyncio.run(go())
+    assert [s["id"] for s in api.subs] == ["other"]  # another broadcaster's subscription is never touched
+
+
+def test_a_failed_unsubscribe_is_tried_again_at_the_next_stop():
+    api = FakeKick()
+
+    async def go():
+        ad = _kick(api)
+        ad.start()
+        await _until(lambda: "waiting" in ad.health.detail)
+        api.fail.append("DELETE")
+        await ad.stop()                             # returns: a failed delete never holds up the channel
+        assert len(api.mine()) == 1
+        ad = _kick(api)
+        ad.start()
+        await _until(lambda: "waiting" in ad.health.detail)
+        assert len(api.mine()) == 1 and api.calls.count("POST") == 1  # the leftover is used, not doubled
+        await ad.stop()
+        assert api.mine() == []
+    asyncio.run(go())
+
+
+def test_a_failed_subscribe_is_retried():
+    api = FakeKick()
+    api.fail.append("POST")
+
+    async def go():
+        ad = _kick(api)
+        ad.start()
+        await _until(lambda: "waiting" in ad.health.detail)
+        assert len(api.mine()) == 1 and ad.health.reconnects == 1
+        await ad.stop()
+    asyncio.run(go())
+    assert api.mine() == []
+
+
+def test_a_subscription_another_reader_still_uses_is_kept():
+    api = FakeKick()
+
+    async def go():
+        a, b = _kick(api), _kick(api)               # e.g. two channel rows for the same Kick channel
+        a.start()
+        b.start()
+        await _until(lambda: "waiting" in a.health.detail and "waiting" in b.health.detail)
+        await a.stop()
+        assert len(api.mine()) == 1
+        await b.stop()
+        assert api.mine() == []
+    asyncio.run(go())
+
+
+def test_an_adapter_that_never_subscribed_removes_nothing():
+    api = FakeKick()
+    api.subs.append({"id": "s9", "event": "chat.message.sent", "broadcaster_user_id": 5})
+
+    async def go():
+        ad = _kick(api, {"public_url": ""})
+        ad.start()
+        await _until(lambda: ad.health.state == "unavailable")
+        await ad.stop()
+    asyncio.run(go())
+    assert api.calls == [] and api.mine() == ["s9"]

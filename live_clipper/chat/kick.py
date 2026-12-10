@@ -25,12 +25,18 @@ broadcaster.channel_slug, content with [emote:id:NAME], emotes, created_at RFC33
 Assumptions: the public-key endpoint works with our bearer token; list-subscriptions response items
 carry `event`/`name`; the webhook URL itself is configured in the Kick app, not via API (so
 public_url is only checked for presence, not registered).
+
+The chat subscription follows capture: stop() (topic gate closed, offline, disarm, shutdown) deletes this
+broadcaster's `chat.message.sent` subscriptions unless another running Kick chat in this app reads the same
+channel, so Kick does not send chat to the webhook address while nothing listens. A failed delete is logged and
+tried again at the next stop; it never delays capture beyond UNSUB_TIMEOUT_S. Assumption: list items carry `id`.
 """
 from __future__ import annotations
 
 import asyncio
 import base64
 import json
+import logging
 import re
 import time
 from collections import OrderedDict
@@ -53,6 +59,9 @@ ACT_QUIET = ("No Kick chat has reached this computer for a while. The chat may j
              "ERR_NGROK_727 usage limit, or 'tunnel not found') means Kick's deliveries are refused before they "
              "arrive. Then fix the tunnel, or set a new address in Sources > Kick and in your Kick app's Webhook URL.")
 _EMOTE = re.compile(r"\[emote:\d+:([^\]]+)\]")
+UNSUB_TIMEOUT_S = 10.0
+_RUNNING: set = set()  # started Kick chat adapters in this process: a channel's subscription is shared by them
+log = logging.getLogger(__name__)
 
 
 class KickChat(ChatAdapter):
@@ -174,10 +183,41 @@ class KickChat(ChatAdapter):
         return any((s.get("event") or s.get("name")) == "chat.message.sent"
                    and str(s.get("broadcaster_user_id", bid)) == str(bid) for s in d.get("data") or [])
 
+    def _shared(self) -> bool:
+        return any(o is not self and o.channel.lower() == self.channel.lower() for o in _RUNNING)
+
+    async def _unsubscribe_chat(self, client) -> None:
+        """Delete this broadcaster's chat subscriptions (listed by broadcaster_user_id; an item without a matching
+        broadcaster id is never touched)."""
+        bid = await self.resolve_channel_id(client)
+        d = await self._api(client, "GET", "/events/subscriptions", params={"broadcaster_user_id": bid})
+        ids = [str(s["id"]) for s in d.get("data") or [] if s.get("id")
+               and (s.get("event") or s.get("name")) == "chat.message.sent"
+               and str(s.get("broadcaster_user_id")) == str(bid)]
+        if not self._shared():                      # re-checked: another reader may have started meanwhile
+            await self.unsubscribe(client, ids)
+
+    def start(self) -> None:
+        _RUNNING.add(self)
+        super().start()
+
+    async def stop(self) -> None:
+        _RUNNING.discard(self)
+        await super().stop()
+        if not getattr(self, "_subscribing", False) or self._shared():
+            return
+        try:
+            async with self._client() as client:
+                await asyncio.wait_for(self._unsubscribe_chat(client), UNSUB_TIMEOUT_S)
+        except Exception as e:                      # never blocks capture; the next stop tries again
+            log.warning("Kick chat %s: could not remove the chat subscription (%s)", self.channel,
+                        redact(f"{type(e).__name__}: {e}", self._secrets)[:200])
+
     async def run(self) -> None:
         if not self.options.get("public_url"):
             self.health.state, self.health.detail, self.health.action_needed = "unavailable", "no public webhook URL configured", ACT_URL
             return
+        self._subscribing = True
         async with self._client() as client:
             while True:
                 try:
