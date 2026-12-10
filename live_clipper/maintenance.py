@@ -8,9 +8,12 @@ after it was made, and only when nothing waits for it). Files this module does n
 either, except temporary render files.
 
 A posted clip's keep time counts from its last successful publication on any platform (the provider's public
-time, or an outside sender's confirmed post, also when nothing went out from this app). When it ends the clip
-moves to the trash for trash_keep_h, or, where the user ticked skip_trash, is deleted at once together with
-what is still in the trash. A sender that failed or skipped a network holds a clip for that keep time at most.
+time, or an outside sender's post that its receipt shows public, also when nothing went out from this app). When
+it ends the clip moves to the trash for trash_keep_h, or, where the user ticked skip_trash, is deleted at once
+together with what is still in the trash. A sender that failed or skipped a network holds a clip for that keep
+time at most. A claim the sender settled without such a receipt is an unknown outcome: the clip is kept for the
+keep time from the claim's time (neither posted cleanup nor the shorter never-posted keep applies), then it is
+treated like a clip that was never posted there.
 
 What the user's own presses do (immediately, not on a schedule): Reject removes that clip's files, and Clean up
 now also removes every fully posted clip and every clip the user rejected, found by its folder even when the
@@ -313,7 +316,7 @@ class Maintenance:
     def posted_at(self, clip_id: str) -> float | None:
         """When the clip was last really posted, if it counts as posted, else None. Publishing's own table decides
         when it has rows for the clip: no delivery still open (a refusal the provider is done with is not open) and
-        at least one real post, by this app or confirmed by an outside sender.
+        at least one real post, by this app or by an outside sender whose receipt shows it public.
         Otherwise the deliveries recorded from the bus: every one finished and at least one real one published.
         A delivery to the test destination posts nothing, so it never counts: a simulation must not make real
         media removable (by the button, the retention time or the disk cap). Nor does a delivery whose destination
@@ -400,23 +403,41 @@ class Maintenance:
         except sqlite3.OperationalError:
             return None
 
+    def _outside_settled(self, clip_id, rows) -> tuple[list[float], list[float]]:
+        """The times of the outside sender's settled claims of this clip (pending=0, occupies=1), as (confirmed,
+        unknown). Confirmed needs the sender's receipt for that network showing the post public (PUBLISHED with a
+        link to the post, publish.social.confirmed); a draft, an ERROR, a missing or unreadable receipt or an
+        unknown receipts folder leaves the outcome unknown."""
+        settled = [r for r in rows or [] if not r[1] and r[2] and not str(r[4]).startswith("native:")]
+        if not settled:
+            return [], []
+        from .publish.social import Social, confirmed
+        done = confirmed(Social(self.ctx).read()[1], int(clip_id))
+        split: tuple[list[float], list[float]] = ([], [])
+        for r in settled:
+            split[r[0] not in done].append(float(r[3] or 0))
+        return split
+
     def _outside_posts(self, clip_id) -> list[float]:
         """When the outside sender's confirmed posts of this clip went out."""
-        return [float(r[3] or 0) for r in self._outside_claims(clip_id) or []
-                if not r[1] and r[2] and not str(r[4]).startswith("native:")]
+        return self._outside_settled(clip_id, self._outside_claims(clip_id))[0]
 
     def _external_hold(self, clip_id) -> str:
-        """Why an outside sender may still need this clip ("" = no reason): a claim it has not confirmed, or a clip
-        it may still pick up (selection still qualifies it and a social network has no settled claim). Neither holds
-        for ever: an open claim counts for the keep time after it was made, and a clip the sender has not picked up
-        counts for the keep time after its last publication, or for UNPOSTED_KEEP_H after it was made if it was
-        never posted. A sender that fails or skips a network must not keep the files on the disk without end."""
+        """Why an outside sender may still need this clip ("" = no reason): a claim it has not confirmed, a claim it
+        settled with no receipt showing the post public (the outcome is unknown, so the clip is neither posted nor
+        never posted), or a clip it may still pick up (selection still qualifies it and a social network has no
+        settled claim). None holds for ever: a claim counts for the keep time after its time, and a clip the sender
+        has not picked up counts for the keep time after its last publication, or for UNPOSTED_KEEP_H after it was
+        made if it was never posted. A sender that fails or skips a network must not keep the files on the disk
+        without end."""
         rows = self._outside_claims(clip_id)
         if rows is None:
             return ""
         now, keep = self.clock(), self.config()["retention_days"] * 86400
         if any(r[1] and float(r[3] or 0) > now - keep for r in rows):
             return "an outside sender has claimed this clip and has not confirmed the post"
+        if any(t > now - keep for t in self._outside_settled(clip_id, rows)[1]):
+            return "an outside sender took this clip and no receipt shows the post public"
         from .store import Store
         clip = Store(self.ctx.db).clip(int(clip_id)) or {}
         sel = (clip.get("trigger") or {}).get("selection") or {}

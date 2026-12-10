@@ -3,10 +3,11 @@ shown as posted, a private or draft upload is not public, a released Metricool c
 or unknown attempt is never hidden, and a platform without any record says so. Synthetic rows and a real
 schema."""
 
+import json
 import time
 
 import publish_util
-from test_publish_storage_reject import Rig, outside_claim, qualify, with_outside_sender
+from test_publish_storage_reject import POST_LINK, Rig, outside_claim, qualify, receipt, with_outside_sender
 
 from live_clipper.posting_status import collect, outcome
 
@@ -56,15 +57,19 @@ def test_only_public_evidence_counts_as_posted_and_worrying_attempts_stay_visibl
     assert unsafe["platforms"]["youtube"]["url"] is None
 
 
-def test_metricool_claims_count_only_when_the_sender_settled_them():
+def test_metricool_claims_count_only_when_the_sender_settled_them_and_its_receipt_shows_them_public():
     cl = [
         {"owner": "metricool:9:tiktok", "network": "tiktok", "occupies": 1, "pending": 0},
         {"owner": "metricool:9:instagram", "network": "instagram", "occupies": 1, "pending": 1},
         {"owner": "metricool:8:instagram", "network": "instagram", "occupies": 0, "pending": 0},
         {"owner": "native:3", "network": "youtube", "occupies": 1, "pending": 0},
     ]  # the app's own row: ignored
-    p = outcome([], cl, ALL, QUAL)["platforms"]
-    assert p["tiktok"]["label"] == "posted (confirmed by the Metricool sender)"
+    link = "https://www.tiktok.com/@example_clips/video/9"
+    p = outcome([], cl, ALL, QUAL, confirmed={"tiktok": link})["platforms"]
+    assert p["tiktok"]["label"] == "posted (confirmed by the Metricool sender)" and p["tiktok"]["url"] == link
+    handed = outcome([], cl, ALL, QUAL)["platforms"]["tiktok"]  # settled, but no receipt shows it public
+    assert handed == {"state": "handed", "url": None, "also": [],
+                      "label": "handed to the Metricool sender, no receipt shows it public"}
     assert p["instagram"]["state"] == "claimed"  # a pending claim beats a released one, and is not a post
     assert p["youtube"]["state"] == "none"  # intended, nothing recorded
     released = outcome([], [cl[2]], ["instagram"], QUAL)["platforms"]["instagram"]
@@ -94,3 +99,19 @@ def test_reading_the_real_schema_one_posted_one_failed_and_a_platform_with_nothi
     ]  # the failed attempt shows
     assert p["tiktok"]["state"] == "released"  # given back: never read as posted
     assert p["instagram"]["state"] == "none"
+
+
+def test_reading_the_senders_receipts_for_settled_claims(sb, tmp_path):
+    r = Rig(sb, tmp_path)
+    with_outside_sender(r)
+    cid = r.clip()
+    outside_claim(r, cid, "instagram", 0)  # its receipt: PUBLISHED with a link to the post
+    outside_claim(r, cid, "tiktok", 0, published=False)
+    receipt(r, cid, "tiktok", plannerStatus="PUBLISHED", publicUrl="https://www.tiktok.com/@example_clips")
+    hb = json.loads((r.w.ctx.paths.state / "social-sender.json").read_text(encoding="utf-8"))
+    c, ch = r.clips.clip(cid), {"publish_platforms": ALL}
+    p = collect(r.clips.q, c, ch, hb)["platforms"]
+    assert p["instagram"]["state"] == "sender_posted"
+    assert p["instagram"]["url"] == POST_LINK["instagram"].format(cid)
+    assert p["tiktok"]["state"] == "handed"  # a profile link is not a post
+    assert collect(r.clips.q, c, ch)["platforms"]["instagram"]["state"] == "handed"  # no folder known

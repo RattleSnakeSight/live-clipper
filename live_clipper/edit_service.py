@@ -1071,9 +1071,10 @@ class EditService:
     def _posting(self, c: dict) -> dict:
         """Where this clip stands on each platform it is meant for, from recorded evidence only."""
         from .posting_status import collect
+        from .publish.social import Social
 
         store = self._e().store
-        return collect(store.q, c, store.channel(c["channel_id"]))
+        return collect(store.q, c, store.channel(c["channel_id"]), Social(self.ctx).read()[1])
 
 
 def _404(what: str):

@@ -763,7 +763,7 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
               if d["clip_id"] == c["id"] and not db["destinations"][d["destination_id"]]["test"]]
         intended = (db["channels"].get(c["channel_id"]) or {}).get("publish_platforms") or []
         return outcome(ds, c.get("_claims") or [], intended, (c.get("trigger") or {}).get("selection"),
-                       c.get("captions"))
+                       c.get("captions"), c.get("_confirmed"))  # _confirmed: {network: link} of the sender's receipts
 
     @app.get("/api/clips/{cid}/trail")
     def clip_trail(cid: int):  # the same rule as the app: live_clipper.clip_trail

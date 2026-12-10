@@ -101,7 +101,9 @@ A clip whose files were removed stays on record with the state **Files removed**
 where it was posted and does not post it twice. It leaves the library and the dashboard for good. A link to
 its page still opens and shows where it was posted; it can no longer be played, changed or posted. A clip that a separate sender program (such
 as the Metricool sender) may still post is kept until its retention period ends, and the preview names it with
-the reason. Nothing is posted or re-posted by cleaning up, and the record of what was sent stays.
+the reason. So is a clip the sender took when no receipt of the sender shows the post public: its outcome is
+unknown, so it is kept for the retention period from the time the sender took it, and only then follows the
+rule for clips that were never posted. Nothing is posted or re-posted by cleaning up, and the record of what was sent stays.
 
 Clean up now deletes only what its confirmation listed. Anything that changed after that list was made, or
 that started being posted or became shared meanwhile, is left in place. Anything that became removable

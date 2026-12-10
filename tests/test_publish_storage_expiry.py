@@ -4,6 +4,7 @@ when that rule is switched on, a clip that was never posted is deleted a day aft
 still needs it. The rows that show what was sent always stay.
 
 Real clip store, real publisher with the local sandbox as provider, real files; everything is synthetic."""
+import json
 import os
 import shutil
 import time
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import pytest
 from publish_util import no_keyring, sb  # noqa: F401
-from test_publish_storage_reject import Rig, outside_claim, qualify, with_outside_sender
+from test_publish_storage_reject import POST_LINK, Rig, outside_claim, qualify, receipt, with_outside_sender
 
 from live_clipper import maintenance
 from live_clipper.maintenance import FOREIGN, UNPOSTED_KEEP_H, UNREAD, own_name
@@ -84,6 +85,89 @@ def test_a_clip_only_an_outside_sender_posted_is_a_posted_clip_not_a_never_poste
     assert r.m.cycle()["done"] == 0 and r.folder(cid).exists()
     at(r, 3600 + KEEP_DAYS * DAY + 60)
     assert r.m.cycle()["done"] == 1 and not r.folder(cid).exists()
+
+
+QUOTA = "This creator has made too many posts via OpenAPI in the last 24 hours"
+
+
+def no_folder(r, cid):
+    (r.w.ctx.paths.state / "social-sender.json").write_text(json.dumps({"name": "metricool"}), encoding="utf-8")
+
+
+UNKNOWN = {   # how the sender's receipts can leave a settled claim's outcome unknown (both networks)
+    "draft": lambda r, cid: [receipt(r, cid, n, plannerStatus="DRAFT", publicUrl=None) for n in POST_LINK],
+    "failed": lambda r, cid: [receipt(r, cid, n, plannerStatus="ERROR", publicUrl=None) for n in POST_LINK],
+    "quota": lambda r, cid: [receipt(r, cid, n, plannerStatus="ERROR", publicUrl=None, plannerDetail=QUOTA,
+                                     cooldownUntil="2027-01-16T08:05:00+00:00") for n in POST_LINK],
+    "uncertain": lambda r, cid: [receipt(r, cid, n, state="uncertain") for n in POST_LINK],
+    "homepage link": lambda r, cid: [receipt(r, cid, n, publicUrl=f"https://www.{n}.com/") for n in POST_LINK],
+    "missing receipt": lambda r, cid: None,
+    "unreadable receipt": lambda r, cid: [(r.receipts / f"clip-{cid}.{n}.json").write_text("{", encoding="utf-8")
+                                          for n in POST_LINK],
+    "no receipts folder": no_folder,
+}
+
+
+def handed_over(r, how: str) -> tuple[int, float]:
+    """A clip nothing in this app sent, settled by the outside sender on both networks an hour from now, with its
+    receipts as `how` leaves them. The disk is over its cap, so the disk-cap rule looks for posted clips too."""
+    with_outside_sender(r)
+    r.w.ctx.settings.set("storage.cap_gb", 1e-6)
+    r.w.pub.set_mode("manual")
+    cid = r.clip()
+    qualify(r, cid)
+    r.w.pub.cancel(r.deliver(cid))
+    claimed = time.time() + 3600
+    for net in POST_LINK:
+        outside_claim(r, cid, net, pending=0, at=claimed, published=False)
+    UNKNOWN[how](r, cid)
+    return cid, claimed
+
+
+@pytest.mark.parametrize("how", UNKNOWN)
+def test_a_handover_no_receipt_shows_public_is_kept_its_keep_time_then_counts_as_never_posted(sb, tmp_path, how):
+    r = rig(sb, tmp_path, "expire_unposted", "clean_when_full")
+    cid, claimed = handed_over(r, how)
+    assert r.m.posted_at(str(cid)) is None                     # not a posted clip ...
+    at(r, UNPOSTED_KEEP_H * 3600 + 3600 + 60)                  # ... nor one under the never-posted day
+    assert r.m.external_holds(cid) and r.m.cleanup(dry_run=True, manual=True)["actions"] == []
+    assert r.m.cycle()["done"] == 0 and r.confirm()["done"] == 0 and r.folder(cid).exists()
+    at(r, claimed - time.time() + KEEP_DAYS * DAY - 60)        # the disk cap does not take it inside the keep time
+    assert r.m.cycle()["done"] == 0 and r.folder(cid).exists()
+    at(r, claimed - time.time() + KEEP_DAYS * DAY + 60)        # then the never-posted rule applies
+    out = r.m.cycle()
+    assert out["done"] == 1 and not r.folder(cid).exists() and out["summary"]["unposted"]["items"] == 1
+
+
+def test_a_handover_with_no_receipt_is_not_deleted_without_the_never_posted_rule(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    cid, claimed = handed_over(r, "missing receipt")
+    at(r, claimed - time.time() + 30 * DAY)
+    assert r.m.cycle()["done"] == 0 and r.folder(cid).exists()  # not posted, and expire_unposted is off
+
+
+def test_one_network_confirmed_and_the_other_unknown_keeps_the_clip_for_the_unknown_one(sb, tmp_path):
+    r = rig(sb, tmp_path, "expire_unposted", "clean_when_full")
+    cid, _ = handed_over(r, "missing receipt")
+    receipt(r, cid, "instagram")                               # Instagram public an hour from now
+    r.db.execute("UPDATE local_english_claims SET post_time=? WHERE clip_id=? AND network='tiktok'",
+                 (time.time() + 2 * DAY, cid))                 # TikTok handed over two days from now, no receipt
+    receipt(r, cid, "tiktok", plannerStatus="DRAFT", publicUrl=None)
+    assert abs(r.m.posted_at(str(cid)) - (time.time() + 3600)) < 5
+    at(r, 3600 + KEEP_DAYS * DAY + 60)                         # Instagram's week is over, TikTok's is not
+    assert r.m.cycle()["done"] == 0 and r.confirm()["done"] == 0 and r.folder(cid).exists()
+    at(r, 2 * DAY + KEEP_DAYS * DAY + 60)
+    assert r.m.cycle()["done"] == 1 and not r.folder(cid).exists()
+
+
+def test_a_confirmed_handover_is_a_posted_clip(sb, tmp_path):
+    r = rig(sb, tmp_path, "clean_when_full")
+    cid, claimed = handed_over(r, "missing receipt")
+    for net in POST_LINK:
+        receipt(r, cid, net)
+    assert abs(r.m.posted_at(str(cid)) - claimed) < 1
+    at(r, UNPOSTED_KEEP_H * 3600 + 3600 + 60)                  # posted and the disk is full: the cap rule takes it
+    assert r.m.cycle()["done"] and not r.folder(cid).exists()
 
 
 def fail(r, cid, reconcile=0):

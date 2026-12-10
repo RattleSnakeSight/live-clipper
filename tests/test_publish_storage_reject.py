@@ -4,6 +4,7 @@ that prove what was sent (deliveries, claims, clip rows) stay.
 
 Real clip store, real publisher with the local sandbox as provider, real files on the real disk; every clip,
 channel and byte is synthetic."""
+import json
 import os
 import shutil
 import time
@@ -242,16 +243,36 @@ def with_outside_sender(r):
         r.db.execute(stmt)
     from live_clipper.publish.cadence import Cadence
     r.w.pub.cadence = Cadence(r.db)                            # the app as released: it writes its claim row
+    r.receipts = r.root.parent / "sender-receipts"             # the sender's receipts, named by its heartbeat
+    r.receipts.mkdir(exist_ok=True)
+    heartbeat = r.w.ctx.paths.state / "social-sender.json"
+    heartbeat.parent.mkdir(parents=True, exist_ok=True)
+    heartbeat.write_text(json.dumps({"name": "metricool", "receipts": str(r.receipts)}), encoding="utf-8")
 
 
 def qualify(r, cid):
     r.clips.merge_json("clips", cid, "trigger", {"selection": {"en": {"decision": "qualified", "reasons": []}}})
 
 
-def outside_claim(r, cid, network, pending, owner=None, at=None):
+POST_LINK = {"instagram": "https://www.instagram.com/reel/{}/",
+             "tiktok": "https://www.tiktok.com/@example_clips/video/{}"}
+
+
+def receipt(r, cid, network, **kw):
+    """The sender's receipt for one clip and network, in its shape; by default PUBLISHED with a link to the post."""
+    body = {"state": "accepted", "clipId": str(cid), "network": network, "plannerStatus": "PUBLISHED",
+            "publicUrl": POST_LINK[network].format(cid), **kw}
+    (r.receipts / f"clip-{cid}.{network}.json").write_text(json.dumps(body), encoding="utf-8")
+
+
+def outside_claim(r, cid, network, pending, owner=None, at=None, published=True):
+    """A claim row of the sender; a settled one (pending=0) comes with its receipt showing the post public unless
+    published=False."""
     r.db.execute("INSERT INTO local_english_claims VALUES(?,?,?,?,?,?,?,1,?)",
                  (owner or f"metricool:{cid}:{network}", network, f"channel:{r.channel}", f"m{cid}", cid, "ab" * 32,
                   time.time() if at is None else at, pending))
+    if not pending and published:
+        receipt(r, cid, network)
 
 
 def test_a_clip_the_outside_sender_may_still_post_is_not_cleaned_because_youtube_succeeded(sb, tmp_path):

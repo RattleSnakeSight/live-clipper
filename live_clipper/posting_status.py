@@ -5,13 +5,15 @@ is shown as "nothing recorded", not as "not sent".
 Evidence per platform:
 - the app's own deliveries (several versions or attempts are all kept: the best result is shown, and an
   attempt that failed or whose result is not known is still mentioned);
-- the Metricool sender's claim rows: owner "metricool:...", occupies=1 and pending=0 is confirmed by the
-  sender (it settles a row only after reading the post back as published with a public link); pending=1 is
-  claimed but not confirmed; a released row (occupies=0) proves nothing and is never shown as posted.
+- the Metricool sender's claim rows: owner "metricool:...", occupies=1 and pending=0 is posted only where the
+  sender's receipt for that clip and network shows the post public (publish.social.confirmed: PUBLISHED with a
+  link to the post); without one it was handed over and its outcome is not known here; pending=1 is claimed
+  but not confirmed; a released row (occupies=0) proves nothing and is never shown as posted.
 States: posted (public, with its link when recorded), private (uploaded, not public), draft (saved, not
 public), accepted (handed over, not public yet), uploading, waiting, you (waits for Post), blocked, failed,
-cancelled, unknown (an upload whose result is not known), claimed (Metricool claim, not confirmed), released
-(claim given back), none (nothing recorded)."""
+cancelled, unknown (an upload whose result is not known), handed (settled by the Metricool sender, no receipt
+shows it public), claimed (Metricool claim, not confirmed), released (claim given back), none (nothing
+recorded)."""
 
 from __future__ import annotations
 
@@ -29,6 +31,7 @@ LABELS = {
     "failed": "failed",
     "cancelled": "cancelled",
     "unknown": "result not known",
+    "handed": "handed to the Metricool sender, no receipt shows it public",
     "claimed": "claimed by the Metricool sender, not confirmed",
     "released": "Metricool claim given back, not posted by it",
     "none": "nothing recorded",
@@ -59,6 +62,7 @@ BEST = [
     "accepted",
     "uploading",
     "unknown",
+    "handed",
     "claimed",
     "waiting",
     "you",
@@ -82,20 +86,24 @@ def outcome(
     intended: list[str],
     selection: dict | None,
     captions: dict | None = None,
+    confirmed: dict | None = None,
 ) -> dict:
     """deliveries: {provider, status, url}; claims: {owner, network, occupies, pending}; intended: the
-    platforms the clip's channel posts to. Returns {platforms: {name: {state, label, url, also}}, summary}."""
+    platforms the clip's channel posts to; confirmed: {network: post link} of the sender's receipts that show
+    the post public. Returns {platforms: {name: {state, label, url, also}}, summary}."""
     seen: dict[str, list[tuple[str, str | None]]] = {}
     for d in deliveries:
         p = d.get("provider")
         if p in NAMES:
             st = DELIVERY.get(str(d.get("status")), "unknown")
             seen.setdefault(p, []).append((st, _safe(d.get("url")) if st == "posted" else None))
+    confirmed = confirmed or {}
     for c in claims:
         p = c.get("network")
         if p in NAMES and str(c.get("owner") or "").startswith("metricool:"):
-            st = "released" if not c.get("occupies") else "claimed" if c.get("pending") else "sender_posted"
-            seen.setdefault(p, []).append((st, None))
+            st = ("released" if not c.get("occupies") else "claimed" if c.get("pending")
+                  else "sender_posted" if p in confirmed else "handed")
+            seen.setdefault(p, []).append((st, _safe(confirmed.get(p)) if st == "sender_posted" else None))
     out: dict[str, dict] = {}
     for p in NAMES:
         if p not in seen and p not in (intended or []):
@@ -135,8 +143,9 @@ def _no_record(selection: dict, captions: dict) -> str:
     return "No posting decision is recorded"
 
 
-def collect(q, clip: dict, channel: dict | None) -> dict:
-    """outcome() for one clip from the database (q(sql, *params) -> rows); a missing table is no record."""
+def collect(q, clip: dict, channel: dict | None, hb: dict | None = None) -> dict:
+    """outcome() for one clip from the database (q(sql, *params) -> rows); a missing table is no record.
+    hb: the Metricool sender's heartbeat; its receipts folder is read only when the sender settled a claim."""
     try:
         ds = [
             dict(r)
@@ -161,4 +170,9 @@ def collect(q, clip: dict, channel: dict | None) -> dict:
         cl = []
     intended = list((channel or {}).get("publish_platforms") or [])
     trig = clip.get("trigger") or {}
-    return outcome(ds, cl, intended, trig.get("selection"), clip.get("captions"))
+    conf = {}
+    if any(c["occupies"] and not c["pending"] and str(c["owner"]).startswith("metricool:") for c in cl):
+        from .publish.social import confirmed
+
+        conf = {n: r["url"] for n, r in confirmed(hb, clip["id"]).items()}
+    return outcome(ds, cl, intended, trig.get("selection"), clip.get("captions"), conf)

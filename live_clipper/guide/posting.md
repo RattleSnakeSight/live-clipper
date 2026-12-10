@@ -333,8 +333,9 @@ at the top of Destinations keeps four things apart:
   off, also when the sender is offline or not verified, its report is old or cannot be read, or the report is gone.
   The panel then says the sender is not reporting. A network never has two senders. Only choosing "Directly,
   or not at all" hands them back.
-- *Confirmed posts*: only posts the sender read back from Metricool's planner as published with a public
-  link on Instagram or TikTok. Scheduled, uncertain, direct and test posts never count there.
+- *Confirmed posts*: only posts the sender read back from Metricool's planner as published with a link to
+  the post itself on Instagram or TikTok (a link to the site or a profile does not count). Scheduled,
+  uncertain, direct and test posts never count there.
 
 Why it is not included (Metricool's own pages, read 2026-11-23): Live Clipper is free to use, and Metricool
 offers no free way for a program to do this. Its API, the route it documents for programs, is part of the

@@ -18,6 +18,10 @@ def test_the_library_and_clip_page_show_the_posting_outcome(tmp_path, monkeypatc
         clips[2]["_claims"] = [
             {"owner": "metricool:2:tiktok", "network": "tiktok", "occupies": 1, "pending": 0}
         ]
+        clips[2]["_confirmed"] = {"tiktok": "https://www.tiktok.com/@example_clips/video/2"}
+        clips[1]["_claims"] = [  # settled too, but no receipt shows it public
+            {"owner": "metricool:1:tiktok", "network": "tiktok", "occupies": 1, "pending": 0}
+        ]
         return clips, deliveries
 
     monkeypatch.setattr(mock_api, "_seed_clips", with_claims)
@@ -34,6 +38,9 @@ def test_the_library_and_clip_page_show_the_posting_outcome(tmp_path, monkeypatc
         )
         expect(lib.locator('[data-key="clip-1"]').locator("xpath=ancestor::tr")).to_contain_text(
             "YouTube waiting for you to press Post"
+        )
+        expect(lib.locator('[data-key="clip-1"]').locator("xpath=ancestor::tr")).to_contain_text(
+            "TikTok handed to the Metricool sender, no receipt shows it public"
         )
         page.goto(srv.url + "/#/clips/3")
         expect(page.locator("#posting-outcome")).to_have_text(

@@ -76,6 +76,12 @@ def public_link(network: str, url) -> str | None:
     return f"https://{p.netloc.lower()}{p.path}" if ok else None
 
 
+def confirmed(hb: dict | None, cid: int) -> dict[str, dict]:
+    """{network: receipt} for this clip's receipts that prove a public post: accepted, PUBLISHED and a link to the
+    post itself. A draft, ERROR, uncertain, unreadable or missing receipt, or no receipts folder, proves nothing."""
+    return {r["network"]: r for r in clip_receipts(hb, cid) if r.get("state") == "accepted" and r.get("url")}
+
+
 def clip_receipts(hb: dict | None, cid: int) -> list[dict]:
     """The sender's receipt per network for one clip, read-only, from the folder its heartbeat names (`receipts`, an
     absolute path); the sender keeps one file per clip and network, `clip-<id>.<network>.json`. Only what the trail
