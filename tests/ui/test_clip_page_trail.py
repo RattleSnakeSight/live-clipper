@@ -40,3 +40,35 @@ def test_the_clip_page_shows_what_happened_and_the_next_step(tmp_path, monkeypat
         assert not page.js_errors
     finally:
         srv.stop()
+
+
+def test_the_trail_shows_the_senders_receipts_with_the_public_link(tmp_path, monkeypatch, make_page):
+    import conftest
+    import mock_api
+
+    seed = mock_api._seed_clips
+    url = "https://www.instagram.com/reel/example/"
+
+    def with_receipts():
+        clips, deliveries = seed()
+        clips[2]["_receipts"] = [
+            {"network": "instagram", "state": "accepted", "planner": "PUBLISHED", "url": url},
+            {"network": "tiktok", "state": "accepted", "planner": "ERROR", "detail": "daily limit reached",
+             "cooldown_until": mock_api.NOW + 3600},
+        ]
+        return clips, deliveries
+
+    monkeypatch.setattr(mock_api, "_seed_clips", with_receipts)
+    srv = conftest._make_server(tmp_path, seed=True, state=conftest.DONE)
+    try:
+        page = make_page()
+        page.goto(srv.url + "/#/clips/2")
+        ig = page.locator('#clip-trail [data-stage="receipt:instagram"]')
+        expect(ig).to_contain_text("Companion sender on Instagram public")
+        expect(ig.get_by_role("link", name="Open the public post")).to_have_attribute("href", url)
+        expect(page.locator('#clip-trail [data-stage="receipt:tiktok"]')).to_contain_text(
+            "cooling down · refused by the network, cooling down until"
+        )
+        assert not page.js_errors
+    finally:
+        srv.stop()

@@ -6,7 +6,9 @@ says and what it has confirmed:
 - preference: settings key `social.route`, "metricool" (default) or "direct". "direct" is the skip.
 - connected: the sender wrote a fresh, verified heartbeat to `<state folder>/social-sender.json`
   ({"name": "metricool", "verified": true, "networks": ["instagram", "tiktok"], "at": <epoch seconds>}). A stale,
-  unverified, unreadable or missing file means the sender is not running now; it hands nothing back.
+  unverified, unreadable or missing file means the sender is not running now; it hands nothing back. An optional
+  `receipts` (absolute folder path) names where the sender keeps its per-clip receipts; the clip trail only reads them
+  (clip_receipts).
 - confirmed publications: the counts in the heartbeat's `published`, which the sender computes only from receipts whose
   planner entry was read back as PUBLISHED with a public URL on the right host. A claim row in the shared claims
   table, a scheduled post, a native or test receipt is never counted. Unconfirmed: the sender's claims still pending.
@@ -25,6 +27,9 @@ import logging
 import sqlite3
 import threading
 import time
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import urlsplit
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +49,57 @@ NEEDS = [
     "permission.",
     "None of this is needed to use the app: skip it and connect Instagram and TikTok directly, or post to YouTube only.",
 ]
+HOSTS = {"instagram": ("instagram.com", "www.instagram.com"), "tiktok": ("tiktok.com", "www.tiktok.com")}
+
+
+def _epoch(v) -> float | None:
+    try:
+        return datetime.fromisoformat(v).timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def public_link(network: str, url) -> str | None:
+    """An https link on the network's own domain, without query or fragment; anything else is None."""
+    try:
+        p = urlsplit(url) if isinstance(url, str) else None
+        host = p.hostname if p else None
+    except ValueError:
+        return None
+    return f"https://{host}{p.path}" if p and p.scheme == "https" and host in HOSTS.get(network, ()) else None
+
+
+def clip_receipts(hb: dict | None, cid: int) -> list[dict]:
+    """The sender's receipt per network for one clip, read-only, from the folder its heartbeat names (`receipts`, an
+    absolute path); the sender keeps one file per clip and network, `clip-<id>.<network>.json`. Only what the trail
+    shows is returned: {network, state ("accepted", else "uncertain"), planner (the planner status), detail (the
+    provider's reason with an ERROR), url (public_link), planned_at, published_at, cooldown_until (epoch seconds)}.
+    A file that cannot be read or names another clip or network is {network, unreadable: True}. Nothing is written;
+    no folder or no file gives nothing."""
+    from ..logging_setup import redact
+
+    folder = (hb or {}).get("receipts")
+    if not isinstance(folder, str) or not Path(folder).is_absolute():
+        return []
+    out = []
+    for net in NETWORKS:
+        try:
+            r = json.loads((Path(folder) / f"clip-{int(cid)}.{net}.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            r = None
+        if not isinstance(r, dict) or r.get("network") != net or str(r.get("clipId")) != str(cid):
+            out.append({"network": net, "unreadable": True})
+            continue
+        planner = r.get("plannerStatus") if isinstance(r.get("plannerStatus"), str) else None
+        out.append({"network": net, "state": "accepted" if r.get("state") == "accepted" else "uncertain",
+                    "planner": planner,
+                    "detail": redact(str(r.get("plannerDetail") or ""))[:300] if planner == "ERROR" else "",
+                    "url": public_link(net, r.get("publicUrl")) if planner == "PUBLISHED" else None,
+                    "planned_at": _epoch(r.get("plannedFor")), "published_at": _epoch(r.get("publicVerifiedAt")),
+                    "cooldown_until": _epoch(r.get("cooldownUntil"))})
+    return out
 
 
 class Social:

@@ -2,15 +2,18 @@
 the selection decision per language, the editorial verdict, the holds that apply now (framing_review,
 subtitle_review), the automatic recoveries that ran (files.layout_repair, files.payoff_tail, the presence
 check in the final's render record), each delivery, and the companion sender's claim rows when that table
-exists.
+exists and its receipts when its heartbeat names their folder.
 
 trail() returns {"stages": [{key, title, status, reason, ...}], "platforms": {name: {state, label}},
 "next": str, "audience": None}. Platforms are counted per platform (YouTube, TikTok, Instagram): the app's
 deliveries and the companion sender's claims together; the test destination and anything else are shown but
 never counted. Only a published delivery with a public link or public time is public evidence ("done").
-A claim is evidence, not proof, and never carries a link (the sender's receipts are not in the app's data):
-pending=1 is in progress, pending=0 with occupies=1 was handed to the sender (not confirmed here), pending=0
-with occupies=0 was released (no confirmed post). "next" is derived from those fields only. Audience numbers
+A claim is evidence, not proof, and never carries a link: pending=1 is in progress, pending=0 with
+occupies=1 was handed to the sender (not confirmed here), pending=0 with occupies=0 was released (no
+confirmed post). The sender's own receipts (publish.social.clip_receipts, read-only) replace its claim row
+on their network: published with a public link, refused (ERROR, with the provider's reason), cooling down
+until a time, scheduled, a draft, or uncertain; an unreadable receipt is listed and never counted.
+"next" is derived from those fields only. Audience numbers
 (views, likes) are not stored by the app: "audience" stays None until a later step records them."""
 
 from __future__ import annotations
@@ -28,10 +31,13 @@ DONE = ("posted",)  # only public evidence in the app counts as finished on a pl
 RANK = [
     "posted",
     "unlinked",
+    "scheduled",
     "handed",
     "private",
     "draft",
     "moving",
+    "uncertain",
+    "cooling",
     "person",
     "error",
     "failed",
@@ -43,6 +49,9 @@ LABELS = {
     "posted": "public",
     "unlinked": "published by the provider, no public link recorded here",
     "handed": "handed to the companion sender, not confirmed here",
+    "scheduled": "scheduled by the companion sender, not public yet",
+    "uncertain": "uncertain: the companion sender does not know whether it was sent",
+    "cooling": "refused by the network, cooling down",
     "private": "uploaded as private, not public",
     "draft": "saved as a draft, not public",
     "moving": "in progress",
@@ -90,7 +99,9 @@ def _capture(t: dict) -> dict:
     return {"key": "capture", "title": "Capture", "status": status, "reason": ", ".join(bits)}
 
 
-def trail(clip: dict, deliveries: list[dict], claims: list[dict], now: float) -> dict:
+def trail(
+    clip: dict, deliveries: list[dict], claims: list[dict], now: float, receipts: list[dict] = ()
+) -> dict:
     t, f = clip.get("trigger") or {}, clip.get("files") or {}
     finals = sorted(f.get("final") or {})
     sel = t.get("selection") or {}
@@ -207,10 +218,39 @@ def trail(clip: dict, deliveries: list[dict], claims: list[dict], now: float) ->
             waits.append(f"{name}: {detail or st}; next try at {_hm(nxt)}")
         elif st in MOVING:
             moving.append(f"{name}: {detail or st}")
+    told = set()
+    for r in receipts:
+        net = r["network"]
+        name = NAMES.get(net, net)
+        key, title = f"receipt:{net}", f"Companion sender on {name}"
+        if r.get("unreadable"):
+            why = "its receipt for this clip could not be read; skipped"
+            stages.append({"key": key, "title": title, "status": "unreadable", "reason": why})
+            continue
+        told.add(net)
+        pl, until = r.get("planner"), r.get("cooldown_until") or 0
+        if r["state"] != "accepted":
+            st = "uncertain"
+        elif pl == "PUBLISHED":
+            st = "posted" if r.get("url") else "unlinked"
+        elif pl == "ERROR":
+            st = "cooling" if until > now else "error"
+        else:
+            st = "draft" if pl == "DRAFT" else "scheduled"
+        label = LABELS[st] + (f" until {_hm(until)}" if st == "cooling" else "")
+        label += f" ({r['detail']})" if r.get("detail") else ""
+        when = r.get("published_at") if st in ("posted", "unlinked") else r.get("planned_at")
+        at = f" at {_hm(when)}" if when else ""
+        stages.append({"key": key, "title": title, "status": st, "reason": label + at, "url": r.get("url")})
+        seen.setdefault(net, []).append((st, label))
+        if st == "cooling":
+            waits.append(f"{name}: {label}")
+        elif st in ("scheduled", "uncertain"):
+            moving.append(f"{name}: {label}")
     for c in claims:
         owner, net = str(c.get("owner") or ""), str(c.get("network") or "?")
-        if owner.startswith("native:"):
-            continue  # the app's own delivery rows say the same
+        if owner.startswith("native:") or net in told:
+            continue  # the app's own delivery rows, or the sender's receipt, say the same
         raw = str(c.get("state") or c.get("status") or "")  # only where the sender's table records one
         st = (
             "error"

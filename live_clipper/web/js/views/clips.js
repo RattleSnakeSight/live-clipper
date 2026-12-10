@@ -476,12 +476,15 @@ async function renderClip(main, id) {
 }
 
 // GET /api/clips/{id}/trail: each stage with its status and last reason, then the next step. Read-only.
-const STEP = { moving: 'in progress', none: 'nothing recorded', handed: 'handed to the companion sender' };
+// A companion sender's receipt can carry its public link (https on the network's own domain, checked by the server).
+const STEP = { moving: 'in progress', none: 'nothing recorded', handed: 'handed to the companion sender',
+  posted: 'public', cooling: 'cooling down' };
 function trailView(t) {
   return [h('p', { id: 'trail-next' }, h('strong', {}, 'Next step: '), t.next),
     h('ol', { class: 'small' }, t.stages.map((s) => h('li', { 'data-stage': s.key }, h('strong', {}, s.title), ' ',
       s.delivery ? pill(DELIVERY_STATES, s.status) : h('span', { class: 'muted' }, STEP[s.status] || s.status),
-      s.reason ? ` · ${s.reason}` : '')))];
+      s.reason ? ` · ${s.reason}` : '',
+      !s.delivery && s.url ? [' · ', h('a', { href: s.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open the public post')] : '')))];
 }
 
 // Automatic framing: a PRIVATE preview (camera on top, game filling the rest). Never posted: posting, Automatic

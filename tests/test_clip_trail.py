@@ -4,6 +4,7 @@ Synthetic clips and rows."""
 
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
@@ -253,3 +254,102 @@ def test_endpoint_reads_the_clip_and_the_claims_table_only_when_it_exists(api):
     got = c.get(f"/api/clips/{cid}/trail").json()
     assert got["platforms"]["tiktok"]["state"] == "moving" and "digest" not in str(got)
     assert c.get("/api/clips/999/trail").status_code == 404
+
+
+# the companion sender's receipts (publish.social.clip_receipts): synthetic files in the sender's shape
+def rcpt(network, **kw):
+    return {"state": "accepted", "clipId": "7", "network": network, "plannedFor": "2027-01-15T08:00:00+00:00",
+            "draft": False, "caption": "synthetic", "metricool": {"id": 1, "uuid": "u"}, **kw}
+
+
+QUOTA = "This creator has made too many posts via OpenAPI in the last 24 hours"
+
+
+def write_receipts(folder, **by_network):
+    folder.mkdir(parents=True, exist_ok=True)
+    for net, body in by_network.items():
+        text = body if isinstance(body, str) else json.dumps(body)
+        (folder / f"clip-7.{net}.json").write_text(text, encoding="utf-8")
+
+
+def test_the_reader_keeps_display_fields_filters_links_and_never_writes(tmp_path):
+    from live_clipper.publish.social import clip_receipts
+
+    folder = tmp_path / "receipts"
+    write_receipts(
+        folder,
+        tiktok=rcpt("tiktok", plannerStatus="ERROR", plannerDetail=QUOTA, quotaRetry="waiting",
+                    quotaBlockedAt="2027-01-15T08:05:00+00:00", cooldownUntil="2027-01-16T08:05:00+00:00"),
+        instagram=rcpt("instagram", plannerStatus="PUBLISHED", publicVerifiedAt="2027-01-15T08:10:00+00:00",
+                       publicUrl="https://www.instagram.com/reel/abc/?u=x#y"),
+    )
+    (folder / "clip-7.youtube.json").write_text("{", encoding="utf-8")  # not a sender network: never read
+    before = {p.name: p.stat().st_mtime_ns for p in folder.iterdir()}
+    hb = {"name": "metricool", "receipts": str(folder)}
+    got = {r["network"]: r for r in clip_receipts(hb, 7)}
+    assert {p.name: p.stat().st_mtime_ns for p in folder.iterdir()} == before  # read-only
+    assert got["instagram"]["url"] == "https://www.instagram.com/reel/abc/"  # no query or fragment
+    assert got["tiktok"]["detail"] == QUOTA and got["tiktok"]["cooldown_until"] > got["tiktok"]["planned_at"]
+    assert "synthetic" not in str(got) and "uuid" not in str(got)  # only what the trail shows
+    for bad in ("http://www.instagram.com/reel/abc/", "https://instagram.com.example.com/reel/abc/",
+                "https://www.example.com/reel/abc/", "javascript:alert(1)", 5):
+        write_receipts(folder, instagram=rcpt("instagram", plannerStatus="PUBLISHED", publicUrl=bad))
+        assert clip_receipts(hb, 7)[0]["url"] is None
+    write_receipts(folder, instagram="not json", tiktok=rcpt("tiktok", clipId="8"))
+    assert clip_receipts(hb, 7) == [{"network": "instagram", "unreadable": True},
+                                    {"network": "tiktok", "unreadable": True}]
+    assert clip_receipts({"receipts": str(tmp_path / "missing")}, 7) == []
+    assert clip_receipts({"receipts": "receipts"}, 7) == clip_receipts(None, 7) == []  # relative, or none
+
+
+def test_receipts_show_per_network_what_the_sender_did_and_replace_its_claim_rows():
+    until = NOW + 3600
+    pub_ig = {"network": "instagram", "state": "accepted", "planner": "PUBLISHED", "detail": "",
+              "url": "https://www.instagram.com/reel/abc/", "planned_at": NOW - 600, "published_at": NOW - 60,
+              "cooldown_until": None}
+    cool = {"network": "tiktok", "state": "accepted", "planner": "ERROR", "detail": QUOTA, "url": None,
+            "planned_at": NOW - 600, "published_at": None, "cooldown_until": until}
+    out = trail(clip(), [], [claim("tiktok", 0, 0), claim("instagram", 0, 1)], NOW, [pub_ig, cool])
+    assert not any(s["key"].startswith("claim:") for s in out["stages"])  # the receipt says more
+    ig, tt = stage(out, "receipt:instagram"), stage(out, "receipt:tiktok")
+    assert ig["status"] == "posted" and ig["url"] == pub_ig["url"]
+    assert ig["reason"] == f"public at {_hm(NOW - 60)}"
+    assert tt["status"] == "cooling" and tt["url"] is None
+    assert tt["reason"].startswith(f"refused by the network, cooling down until {_hm(until)} ({QUOTA})")
+    states = {p: v["state"] for p, v in out["platforms"].items()}
+    assert states == {"instagram": "posted", "tiktok": "cooling"}
+    assert out["next"].startswith("public on Instagram; TikTok refused by the network, cooling down until")
+    assert "next: waiting: TikTok: refused by the network" in out["next"]
+    ended = trail(clip(), [], [], NOW, [{**cool, "cooldown_until": NOW - 1}])
+    assert ended["platforms"]["tiktok"] == {"state": "error",
+                                            "label": f"error reported by the companion sender ({QUOTA})"}
+    unsure = trail(clip(), [], [], NOW, [{**cool, "state": "uncertain", "planner": None, "detail": ""}])
+    assert unsure["platforms"]["tiktok"]["state"] == "uncertain"
+    assert unsure["next"].startswith("in progress: TikTok: uncertain")
+    planned = trail(clip(), [], [], NOW, [{**cool, "planner": None, "detail": "", "planned_at": NOW + 60}])
+    assert stage(planned, "receipt:tiktok")["reason"] == (
+        f"scheduled by the companion sender, not public yet at {_hm(NOW + 60)}"
+    )
+    nolink = trail(clip(), [], [], NOW, [{**pub_ig, "url": None}])
+    assert nolink["platforms"]["instagram"]["state"] == "unlinked" and not nolink["next"].startswith("done")
+    broken = trail(clip(), [], [claim("tiktok", 0, 1)], NOW, [{"network": "tiktok", "unreadable": True}])
+    assert stage(broken, "receipt:tiktok")["status"] == "unreadable"
+    assert broken["platforms"]["tiktok"]["state"] == "handed"  # skipped: the claim row still speaks
+
+
+def test_endpoint_reads_the_receipts_folder_the_sender_names(api, tmp_path):
+    c, eng = api
+    cid = make_clip(eng)
+    folder = tmp_path / "sender" / "receipts"
+    folder.mkdir(parents=True)
+    body = rcpt("instagram", clipId=str(cid), plannerStatus="PUBLISHED",
+                publicUrl="https://www.instagram.com/reel/abc/", publicVerifiedAt="2027-01-15T08:10:00+00:00")
+    (folder / f"clip-{cid}.instagram.json").write_text(json.dumps(body), encoding="utf-8")
+    heartbeat = get_paths().state / "social-sender.json"
+    heartbeat.parent.mkdir(parents=True, exist_ok=True)
+    heartbeat.write_text(json.dumps({"name": "metricool", "receipts": str(folder)}), encoding="utf-8")
+    got = c.get(f"/api/clips/{cid}/trail").json()
+    assert got["platforms"]["instagram"]["state"] == "posted"
+    assert stage(got, "receipt:instagram")["url"] == "https://www.instagram.com/reel/abc/"
+    heartbeat.unlink()
+    assert c.get(f"/api/clips/{cid}/trail").json()["platforms"] == {}

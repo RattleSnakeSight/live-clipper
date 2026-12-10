@@ -774,7 +774,7 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
                "label": db["destinations"][d["destination_id"]]["label"], "provider_url": d.get("url")}
               for d in db["deliveries"].values()
               if d["clip_id"] == cid and not db["destinations"][d["destination_id"]]["test"]]
-        return trail(c, ds, c.get("_claims") or [], NOW)
+        return trail(c, ds, c.get("_claims") or [], NOW, c.get("_receipts") or [])
 
     from live_clipper import subtitle_review as SR
 

@@ -793,6 +793,7 @@ class EditService:
             nothing."""
             from .clip_trail import trail
             from .logging_setup import redact
+            from .publish.social import Social, clip_receipts
 
             c, store = self._clip(cid), self._e().store
             try:
@@ -811,7 +812,8 @@ class EditService:
             except Exception:  # noqa: BLE001
                 cl = []
             keep = ("owner", "network", "pending", "occupies", "post_time", "state", "status", "reason")
-            return trail(c, ds, [{k: r[k] for k in keep if k in r} for r in cl], time.time())
+            rc = clip_receipts(Social(self.ctx).read()[1], cid)  # read-only, from the folder the sender names
+            return trail(c, ds, [{k: r[k] for k in keep if k in r} for r in cl], time.time(), rc)
 
         @r.get("/api/clips/{cid}/media/{kind}")
         async def clip_media(
