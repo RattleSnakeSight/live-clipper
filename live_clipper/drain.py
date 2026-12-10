@@ -36,14 +36,24 @@ def track(name: str, count: Callable[[], int]) -> None:
     _busy[name] = count
 
 
-def busy() -> dict[str, int]:
-    return {name: int(count()) for name, count in _busy.items()}
+REQUIRED = ("cuts", "renders", "uploads")
+
+
+def busy() -> dict[str, int | None]:
+    """None: that work is not counted here (its engine has not started), so the app is never drained."""
+    out: dict[str, int | None] = {name: None for name in REQUIRED}
+    for name, count in _busy.items():
+        try:
+            out[name] = int(count())
+        except Exception:  # noqa: BLE001 - an unreadable counter is unknown, never zero
+            out[name] = None
+    return out
 
 
 def view() -> dict:
     counts, on = busy(), active()
     return {"draining": on, "closes_in_s": round(max(0.0, _until - time.time()), 1) if on else 0,
-            "busy": counts, "drained": on and not any(counts.values())}
+            "busy": counts, "drained": on and all(v == 0 for v in counts.values())}
 
 
 async def opened(poll: float = 2.0) -> None:

@@ -13,9 +13,18 @@ from live_clipper.engine import Engine
 
 @pytest.fixture(autouse=True)
 def reopened():
+    saved = dict(drain._busy)                     # counters of engines other tests built
     drain.stop()
+    drain._busy.clear()
     yield
     drain.stop()
+    drain._busy.clear()
+    drain._busy.update(saved)
+
+
+def idle(*names):
+    for name in names:
+        drain.track(name, lambda: 0)
 
 
 def test_new_clips_wait_but_a_running_clip_may_still_grow(tmp_path):
@@ -43,15 +52,13 @@ def test_the_drain_closes_by_itself_at_its_deadline(monkeypatch):
 
 def test_drained_only_once_running_work_is_done():
     running = {"n": 1}
+    idle("renders", "uploads")
     drain.track("cuts", lambda: running["n"])
-    try:
-        drain.start(60)
-        v = drain.view()
-        assert v["draining"] and not v["drained"] and v["busy"]["cuts"] == 1
-        running["n"] = 0
-        assert drain.view()["drained"]
-    finally:
-        drain._busy.pop("cuts", None)
+    drain.start(60)
+    v = drain.view()
+    assert v["draining"] and not v["drained"] and v["busy"]["cuts"] == 1
+    running["n"] = 0
+    assert drain.view()["drained"]
 
 
 def test_a_queued_repair_starts_after_the_drain():
@@ -90,3 +97,44 @@ def test_the_drain_endpoints_need_the_token_and_reopen():
         assert r["draining"] and 0 < r["closes_in_s"] <= 120
         assert c.get("/api/maintenance/drain").json()["draining"]
         assert c.delete("/api/maintenance/drain").json()["draining"] is False
+
+
+def test_a_counter_that_is_missing_or_unreadable_is_never_ready():
+    drain.start(60)
+    assert drain.view()["busy"] == {"cuts": None, "renders": None, "uploads": None}
+    assert not drain.view()["drained"]           # nothing counted is not the same as nothing running
+    idle("cuts", "renders")
+    drain.track("uploads", lambda: 1 // 0)
+    assert drain.view()["busy"]["uploads"] is None and not drain.view()["drained"]
+    idle("uploads")
+    assert drain.view()["drained"]
+
+
+def test_a_trigger_right_after_the_drain_reads_ready_starts_no_cut(tmp_path, monkeypatch):
+    """#3837: the old installer's last look found nothing running, a cut began a second later, the restart
+    lost it. With the drain, the ready reading and every later trigger sit behind one closed gate."""
+    from live_clipper.capture import Capture
+    from live_clipper.events import Trigger
+
+    monkeypatch.setattr(Capture, "start", lambda self: None)
+    s, store, sec = env(tmp_path, topic_observe_seconds=0)
+    cid = store.add_channel("custom", "feed", "srt://example.invalid:9000", {"chat_adapter": "none"})
+    eng = Engine(s, store, sec)
+    idle("renders", "uploads")
+
+    async def go():
+        eng.arm(cid)
+        m = eng.monitors[cid]
+        m.gate_open = True
+        drain.start(60)
+        assert drain.view()["drained"]             # the installer's reading: it may stop the app now
+        now = time.time()
+        trig = Trigger(channel_id=cid, reason="chat spike", kind="chat_spike", burst_start=now,
+                       action_time=now - 1, delay=3.0, detected_at=now)
+        assert eng.on_trigger(m, trig) is None
+        assert not eng.clip_tasks and drain.view()["drained"]
+        await eng.stop()
+
+    asyncio.run(go())
+    assert not store.q("SELECT id FROM clips")
+    assert store.q1("SELECT message FROM log WHERE message LIKE 'backpressure%update%'")
