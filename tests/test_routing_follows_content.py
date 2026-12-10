@@ -138,6 +138,7 @@ def test_a_return_to_the_first_content_is_its_own_held_clip_and_the_first_is_hel
     assert (a["format_id"], b["format_id"], c["format_id"]) == ("fortnite", "just-chatting", "fortnite")
     assert "runs into a switch" in a["held"]                    # unsent footage across the switch waits
     assert "live content changed" in b["held"] and "live content changed" in c["held"]
+    assert f"clip {second} was just-chatting, now fortnite" in c["held"]    # the switch it actually crossed
 
 
 def test_a_clip_already_queued_for_posting_is_not_re_judged_by_a_later_switch(tmp_path):

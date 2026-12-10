@@ -900,7 +900,8 @@ class Engine:
             c = moments.merge_target(same, trig.kind, trig.action_time, start, end)
             boundary = None
             if c is None and route is not None:
-                boundary = moments.merge_target(rows, trig.kind, trig.action_time, start, end)
+                other = [r for r in reversed(rows) if fid(r) != route.get("format_id")]   # newest first
+                boundary = moments.merge_target(other, trig.kind, trig.action_time, start, end)
                 br = ((boundary or {}).get("trigger") or {}).get("routing")
                 if br is not None and not br.get("held") and not self._sent_or_queued(boundary["id"]):
                     # its footage runs into the switch and nothing was sent or queued yet: a person decides
