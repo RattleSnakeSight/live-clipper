@@ -289,6 +289,8 @@ def test_trigger_merge_does_not_lose_a_concurrent_trigger_write(tmp_path, monkey
 
     monkeypatch.setattr(Capture, "start", lambda self: None)
     s, store, sec = env(tmp_path, topic_observe_seconds=0)
+    from live_clipper import routing
+    routing.write(store.db, False, [], 0)      # the merge race, not routing: this clip has no route stamp
     cid = store.add_channel("custom", "feed", "srt://example.invalid:9000", {"chat_adapter": "none"})
     now = time.time()
     clip_id = store.create_clip(cid, "k", "chat_spike", {"reason": "first"}, action_time=now,

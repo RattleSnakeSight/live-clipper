@@ -42,7 +42,7 @@ export async function render(main, params) {
   return poll(load, 5000);
 }
 
-// Choosing each new clip's format from the stream's game (GET/PUT /api/formats/routing). Off by default.
+// Choosing each new clip's format from the stream's game (GET/PUT /api/formats/routing). On until turned off.
 async function routingPanel() {
   const section = h('section', { class: 'panel', id: 'routing', 'aria-labelledby': 'routing-title' },
     h('h2', { id: 'routing-title' }, "Choose the format from the stream's game"));
@@ -54,9 +54,9 @@ async function routingPanel() {
     return section;
   }
   const sw = switchField({ id: 'routing-on', checked: r.on, label: 'Use the game in the live category',
-    help: "For each new clip of a channel without its own format, use the format of the game in the stream's "
-      + 'official live category. If the game is not ticked below, or cannot be checked, the clip waits for you '
-      + 'instead of being posted.' });
+    help: "For each new clip, use the format of the game in the stream's official live category, also after the "
+      + 'streamer switches mid-stream. If the game is not ticked below, or cannot be checked, the clip waits for '
+      + 'you instead of being posted.' });
   const games = choiceGroup({ type: 'checkbox', legend: 'Games', value: r.ids,
     help: 'Only ticked games are used. Each has its own titles, hashtags and checks.',
     options: r.games.map((g) => ({ value: g.id, label: g.name })) });
@@ -72,7 +72,7 @@ async function routingPanel() {
     }
   }));
   section.append(sw.el, games.el,
-    h('p', { class: 'help' }, "A format chosen on a channel's Edit page always comes first. Clips already made keep their format. "
+    h('p', { class: 'help' }, "A format locked on a channel's Edit page comes first. Clips already made keep their format. "
       + 'Channels set to record only when the title matches still record only for their own format.'),
     h('div', { class: 'actions' }, save), out);
   return section;

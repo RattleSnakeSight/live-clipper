@@ -29,6 +29,6 @@ def test_a_protected_never_posted_clip_stays_past_the_day(sb, tmp_path):  # noqa
 def test_a_damaged_list_keeps_every_clip(sb, tmp_path):  # noqa: F811
     r = rig(sb, tmp_path, "expire_unposted")
     a, b = posted(r), r.clip()
-    r.w.ctx.settings.set("publish.no_repost_clips", "3376")
+    r.w.ctx.settings.set("publish.no_repost_clips", "1001")
     at(r, KEEP_DAYS * DAY + 60)
     assert r.m.cycle()["done"] == 0 and r.folder(a).exists() and r.folder(b).exists()

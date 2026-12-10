@@ -111,7 +111,7 @@ def test_a_counter_that_is_missing_or_unreadable_is_never_ready():
 
 
 def test_a_trigger_right_after_the_drain_reads_ready_starts_no_cut(tmp_path, monkeypatch):
-    """#3837: the old installer's last look found nothing running, a cut began a second later, the restart
+    """The old installer's last look found nothing running, a cut began a second later, the restart
     lost it. With the drain, the ready reading and every later trigger sit behind one closed gate."""
     from live_clipper.capture import Capture
     from live_clipper.events import Trigger

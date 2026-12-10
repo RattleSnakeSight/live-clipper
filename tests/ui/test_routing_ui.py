@@ -7,16 +7,17 @@ from playwright.sync_api import expect
 pytestmark = pytest.mark.ui
 
 
-def test_the_game_routing_switch_starts_off_and_saves_the_ticked_games(seeded_server, make_page):
+def test_the_game_routing_switch_starts_on_and_saves_the_ticked_games(seeded_server, make_page):
     page = make_page()
     page.goto(seeded_server.url + "/#/channels")
     panel = page.locator("#routing")
     expect(panel.get_by_role("heading", name="Choose the format from the stream's game")).to_be_visible()
     switch = panel.get_by_role("switch", name="Use the game in the live category")
-    expect(switch).not_to_be_checked()
-    expect(panel).to_contain_text("A format chosen on a channel's Edit page always comes first.")
-    switch.check()
-    panel.get_by_label("Fortnite").check()
+    expect(switch).to_be_checked()                       # a fresh install follows the live content
+    expect(panel.get_by_label("GTA VI")).to_be_checked()
+    expect(panel).to_contain_text("A format locked on a channel's Edit page comes first.")
+    for name in ("GTA VI", "Marvel Rivals", "Rainbow Six Siege", "League of Legends", "Just Chatting"):
+        panel.get_by_label(name).uncheck()
     panel.get_by_role("button", name="Save").click()
     expect(panel.get_by_role("status")).to_have_text("Saved. New clips use 1 ticked game.")
     page.reload()

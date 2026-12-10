@@ -118,14 +118,16 @@ def test_schema_endpoints_describe_every_field(client):
     assert fmt["$defs"]["Scoring"]["properties"]["min_score"]["description"]
 
 
-def test_routing_by_the_streams_game_is_off_by_default_and_only_takes_supported_games(client):
+def test_routing_by_the_streams_game_is_on_until_turned_off_and_only_takes_supported_games(client):
     got = client.get("/api/formats/routing").json()
-    assert got["on"] is False and got["ids"] == []
     games = ["gta-vi", "fortnite", "marvel-rivals", "rainbow-six-siege", "league-of-legends", "just-chatting"]
+    assert got["on"] is True and sorted(got["ids"]) == sorted(games)  # never saved: every built-in game
     assert [g["id"] for g in got["games"]] == games  # never the hidden one
     bad = client.put("/api/formats/routing", json={"on": True, "ids": ["unrouted"]})
     assert bad.status_code >= 400
-    assert client.get("/api/formats/routing").json()["on"] is False  # nothing saved
+    assert client.get("/api/formats/routing").json() == got  # nothing saved
+    off = client.put("/api/formats/routing", json={"on": False, "ids": []})
+    assert off.status_code == 200 and client.get("/api/formats/routing").json()["on"] is False  # kept
     empty = client.put("/api/formats/routing", json={"on": True, "ids": []})
     assert empty.status_code >= 400 and "tick at least one game" in empty.text
     ids = ["fortnite", "fortnite", "marvel-rivals"]

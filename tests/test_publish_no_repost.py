@@ -62,7 +62,7 @@ def test_a_delivery_queued_before_protection_never_reaches_the_provider(world, s
     assert world.row(did)["status"] == "cancelled" and videos(sb) == []
 
 
-@pytest.mark.parametrize("damaged", ["3376", None, {"3376": True}, [True], [[3376]]])
+@pytest.mark.parametrize("damaged", ["1001", None, {"1001": True}, [True], [[1001]]])
 def test_a_damaged_list_holds_every_new_send(world, sb, damaged):  # noqa: F811
     from publish_util import videos
 

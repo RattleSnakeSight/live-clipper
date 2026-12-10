@@ -218,6 +218,10 @@ def configure(ctx, mode: str = "auto") -> None:
     s.set("monitor.topic_observe_seconds", 0)
     s.set("publish.test_mode", True)
     s.set("publish.mode", mode)
+    # the synthetic stream has no official live category, so category routing (on by default) would hold every
+    # clip; these runs test capture to posting with the active format, routing has its own tests
+    from live_clipper import routing
+    routing.write(ctx.db, False, [], time.time())
 
 
 def add_channel(ctx, client, stream: Stream, name: str, spike_at: float, *, format_id: str | None = None,
