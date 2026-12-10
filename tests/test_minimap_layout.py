@@ -60,9 +60,17 @@ def test_a_layout_without_a_minimap_renders_exactly_as_before(tmp_path):
         "iw*0.1681:ih*0.0,scale=1080:1286:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1286[bot];"
         "[top][bot]vstack=2,setsar=1[base];[base]null[v]")
     assert render.layout_filter(_league(), 1920).startswith("[0:v]split=3[fc][gp][mm];")
-    for L in ({"mode": "fit"}, {"mode": "split", "facecam": [0, 0, 0.2, 0.3]}, {"mode": "crop", "cx": 0.3}):
+    for L in ({"mode": "fit"}, {"mode": "crop", "cx": 0.3}, {"mode": "auto", "resolved": {
+            "mode": "split", "facecam": [0, 0.5, 0.3, 0.5], "facecam_frac": 0.32}}):
         same = render.layout_filter({**L, "minimap": MINI}, 1920) == render.layout_filter(L, 1920)
-        assert same  # fill only
+        assert same  # a fill or a pinned split only
+    # a pinned split without a minimap, byte for byte as before
+    assert render.layout_filter({"mode": "split", "facecam": [0, 0, 0.2, 0.3]}, 1920) == (
+        "[0:v]split=3[fc][gp][bk];[fc]crop=iw*0.2966:ih*0.3:iw*0.0:ih*0.0,scale=1080:614:"
+        "force_original_aspect_ratio=decrease:flags=lanczos,pad=1080:614:(ow-iw)/2:(oh-ih)/2[top];[bk]scale=135:163:"
+        "force_original_aspect_ratio=increase,crop=135:163,boxblur=6:2,eq=brightness=-0.15:saturation=1.1,"
+        "scale=1080:1306[bg];[gp]scale=1080:1306:force_original_aspect_ratio=decrease:flags=lanczos[fg];"
+        "[bg][fg]overlay=x=(W-w)/2:y=(H-h)/2:shortest=1[bot];[top][bot]vstack=2,setsar=1[base];[base]null[v]")
     src = tmp_path / "en.ass"
     cue = [{"start": 0.0, "end": 1.0, "text": "x"}]
     src.write_text(subs.to_ass(cue, None, (1080, 1920)), encoding="utf-8")
@@ -123,3 +131,50 @@ def test_the_minimap_is_shown_beside_the_camera_and_the_game_stays_whole(tmp_pat
     for gx, gy in ((540, 1277), (x + w // 2, 640), (x + w // 2, 1500)):
         game = px(gx, gy)
         assert game[2] > 200 and game[0] < 60, (gx, gy, game)  # the game panel: nothing over it
+
+
+CAM = [0.65, 0.77, 0.23, 0.23]  # a streamer's camera inset beside the minimap, as a preset pins it
+PINNED = {"mode": "split", "facecam": CAM, "minimap": MINI}
+
+
+def test_a_pinned_camera_with_a_minimap_fills_its_part_beside_it_and_the_game_fills_the_rest():
+    W, H = render.size_for(1920)
+    g = render.layout_filter(PINNED, 1920, title_file="hook.txt")
+    x, y, w, h = render.minimap_box(PINNED, W, H)
+    assert g.startswith("[0:v]split=3[fc][gp][mm];[fc]crop=iw*0.23:ih*0.23:iw*0.65:ih*0.77,")  # its area only
+    assert f"[cam][mini]overlay=x={x}:y={y}[top]" in g and "delogo" not in g
+    game = render.pinned_fill(PINNED, W, H)["game"]
+    assert game[0] + game[2] <= CAM[0] and game[2] > 0.4  # the game panel keeps clear of the stream's camera
+    assert f"fontsize={int(H * render.PINNED_HOOK_SIZE)}" in g and f"y={render.title_y(PINNED, 1920)}" in g
+    snap = render.snapshot({**PINNED, "presence": {"version": 2, "box": CAM, "refs": []}})
+    assert snap["mode"] == "split" and snap["minimap"] == MINI and "render_window" not in snap
+    assert snap["presence"]["ok"] is False  # the presence check still decides, as for any pinned split
+    middle = render.layout_filter({**PINNED, "facecam": [0.4, 0.3, 0.2, 0.3]}, 1920)
+    assert "delogo" in middle  # a camera the crop cannot avoid is hidden in the game picture
+
+
+@needs_ffmpeg
+def test_a_pinned_camera_is_shown_beside_the_minimap_and_not_in_the_game(tmp_path):
+    src, out = tmp_path / "src.mp4", tmp_path / "out.mp4"
+    enc = ["-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "yuv444p"]
+    # 1920x1080: blue game, the red camera inset at CAM, a yellow minimap in the bottom-right corner
+    _ff("-f", "lavfi", "-i", "color=c=0x0000ff:s=1920x1080:r=10:d=1", "-vf",
+        "drawbox=x=1248:y=832:w=440:h=248:color=0xff0000:t=fill,"
+        "drawbox=x=1688:y=826:w=232:h=254:color=0xffff00:t=fill", *enc, str(src))
+    _ff("-i", str(src), "-filter_complex", render.layout_filter(PINNED, 1920), "-map", "[v]", *enc, str(out))
+    x, y, w, h = render.minimap_box(PINNED, 1080, 1920)
+
+    def px(at_x, at_y):
+        crop = f"crop=2:2:{at_x // 2 * 2}:{at_y // 2 * 2}"
+        return tuple(_ff("-i", str(out), "-frames:v", "1", "-vf", crop, "-f", "rawvideo", "-pix_fmt", "rgb24",
+                         "-")[:3])
+
+    mini = px(x + w // 2, y + h // 2)
+    assert mini[0] > 200 and mini[1] > 200 and mini[2] < 60, mini  # the minimap's yellow
+    for cx, cy in ((20, 20), (x // 2, 307), (x - 30, 600)):
+        cam = px(cx, cy)
+        assert cam[0] > 200 and cam[1] < 60 and cam[2] < 60, (cx, cy, cam)  # the camera fills its part
+    for gx in range(10, 1080, 120):
+        for gy in (640, 1200, 1900):
+            game = px(gx, gy)
+            assert game[2] > 200 and game[0] < 60, (gx, gy, game)  # the game panel: no camera, no minimap

@@ -184,3 +184,45 @@ def test_a_preset_takes_its_reference_from_a_clip_and_its_clips_are_checked(api)
     asyncio.run(postprocess.apply_edit(view, brb, **edit))
     chosen = eng.store.clip(brb)
     assert "presence" not in chosen["layout"] and FR.reason(chosen) is None
+
+
+MINI = [0.878, 0.765, 0.122, 0.235]
+
+
+def with_minimap(f):
+    """The frame with a cyan minimap in the bottom-right corner (MINI)."""
+    f = f.copy()
+    f[int(MINI[1] * H):, int(MINI[0] * W):] = (0, 255, 255)
+    return f
+
+
+@needs_ffmpeg
+def test_a_pinned_camera_with_a_minimap_is_checked_then_shown_beside_the_minimap(api):  # noqa: F811
+    """A League-style preset: the pinned camera with its presence reference and the game's minimap. The normal
+    final checks the camera, then shows it beside the minimap copy; the clip is not held for its layout."""
+    c, eng, _ = api
+    made = c.post("/api/presets", json={"id": "map", "name": "Camera and minimap",
+                                        "layout": {**SPLIT, "minimap": MINI}})
+    assert made.status_code == 201
+
+    def new_clip(key):
+        cid = eng.create_clip(1, 0.0, 8.0, 4.0, preset_id="map", dedupe_key=f"presence:map{key}")
+        eng.clip_dir(cid).mkdir(parents=True, exist_ok=True)
+        write_video(eng.clip_dir(cid) / "source.ts", lambda i: with_minimap(bobbing(i + key)))
+        eng.store.update("clips", cid, status="ready",
+                         files={"source": "source.ts", "trim_in": 0.0, "duration": 7.0})
+        return cid
+
+    r = c.post("/api/presets/map/presence", json={"clip_id": new_clip(0)})
+    assert r.status_code == 200, r.text
+    cid = new_clip(3)
+    asyncio.run(postprocess.render_final(eng.for_clip(cid), cid, "en", notify=False))
+    done = eng.store.clip(cid)
+    rec = done["files"]["final_layout"]["en"]["1"]
+    assert (rec["mode"], rec["minimap"], rec["presence"]["ok"]) == ("split", MINI, True)
+    assert FR.reason(done) is None
+    x, y, w, h = render.minimap_box(done["layout"], 1080, 1920)
+    px = subprocess.run(["ffmpeg", "-v", "error", "-ss", "1", "-i", str(eng.clip_dir(cid) / "final_en.mp4"),
+                         "-frames:v", "1", "-vf", f"crop=2:2:{x + w // 2}:{y + h // 2}", "-f", "rawvideo",
+                         "-pix_fmt", "rgb24", "-"], capture_output=True, check=True, timeout=120).stdout[:3]
+    assert px[0] < 80 and px[1] > 180 and px[2] > 180, tuple(px)  # the minimap copy beside the camera

@@ -23,9 +23,10 @@ layout dict:
   facecam_frac: float  share of output height for the facecam (stack, default 0.36)
   presence: dict     split with facecam (opt-in): a reference of the camera picture the clip's frames must match
                      (live_clipper.presence); the result per window is kept in presence_check
-  minimap: [x,y,w,h] fill (opt-in, a preset's layout): the game's minimap as a normalised source rect, shown in the
-                     camera panel beside a narrower camera crop (minimap_box), so it never covers the game; captions
-                     then sit at the seam
+  minimap: [x,y,w,h] fill or pinned split (opt-in, a preset's layout): the game's minimap as a normalised source
+                     rect, shown in the camera panel beside a narrower camera crop (minimap_box), so it never covers
+                     the game; captions then sit at the seam. A pinned split with it renders as a fill (pinned_fill):
+                     the camera area filling its part beside the minimap, the game cropped to fill the rest
   minimap_at: "left" | "right"  the side of the camera panel it takes (default right)
 """
 from __future__ import annotations
@@ -59,6 +60,19 @@ def minimap_box(raw: dict, W: int, H: int) -> tuple[int, int, int, int]:
     w, h = int(mw * k) // 2 * 2, int(mh * k) // 2 * 2
     x = math.ceil(W * SAFE_SIDE) if raw.get("minimap_at") == "left" else int(W * (1 - SAFE_SIDE)) - w
     return x, fh - gap - h, w, h
+
+
+def pinned_fill(raw: dict, W: int, H: int) -> dict:
+    """A pinned split with a minimap as a fill layout: the camera area fills its part of the panel beside the minimap
+    copy (its middle, never anything outside it), the game is cropped to fill the rest and kept clear of the camera,
+    or the camera is hidden in it (framing._game, as automatic framing does)."""
+    from .framing import _game
+
+    src = raw.get("source") or []
+    sw, sh = src if len(src) == 2 and src[0] and src[1] else SOURCE_16_9
+    game = _game(list(raw["facecam"]), sw, sh, W, H)
+    return {**raw, "mode": "fill", "source": [sw, sh], "camera": raw["facecam"], "game": game["crop"],
+            "hide": game["hide"]}
 
 
 def pinned_split(L) -> bool:
@@ -205,7 +219,9 @@ def snapshot(L) -> dict:
         snap.update(talk_layout.summary(e))
     if e.get("framing_skipped"):
         snap["framing_skipped"] = e["framing_skipped"]
-    if mode == "split" and pinned_split(L):
+    if mode == "split" and pinned_split(L) and e.get("minimap"):     # the camera area fills its part (pinned_fill)
+        snap["minimap"] = e["minimap"]
+    elif mode == "split" and pinned_split(L):
         snap["render_window"] = render_window(e["facecam"], snap["facecam_frac"], e.get("source"))
     if mode == "split" and (L or {}).get("mode") == "split" and L.get("presence"):   # live_clipper.presence
         chk = L.get("presence_check") or {"reason": "the check did not run"}
@@ -318,7 +334,10 @@ def layout_filter(layout: dict | None, out_h: int, *, ass: str | None = None,
     if mode == "fill" and not (private or framing_decided(layout)):   # never a raw fill layout in a final
         raw, L, layout = {}, {**DEFAULT_LAYOUT}, {"mode": "fit"}
         mode = "fit"
-    if mode == "fill" and raw.get("camera") and raw.get("game"):
+    pin_mini = mode == "split" and pinned_split(layout) and bool(raw.get("minimap"))
+    if pin_mini:                                    # camera + minimap on top, the game filling the rest
+        raw = pinned_fill(raw, W, H)
+    if (mode == "fill" or pin_mini) and raw.get("camera") and raw.get("game"):
         fh = _even(H * float(raw.get("facecam_frac", SPLIT_FRAC)))
         gh = H - fh
         cx, cy, cw, ch = (float(v) for v in raw["camera"])
@@ -349,7 +368,7 @@ def layout_filter(layout: dict | None, out_h: int, *, ass: str | None = None,
              f"[top][bot]vstack=2,setsar=1[base]")
     elif mode == "fill":                            # no decision: never invent a crop
         L["mode"] = mode = "fit"
-    if mode == "fill":
+    if mode == "fill" or pin_mini:
         pass                                        # built above
     elif mode == "split" and raw.get("facecam"):
         fh = _even(H * float(raw.get("facecam_frac", SPLIT_FRAC)))

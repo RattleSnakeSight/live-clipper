@@ -117,7 +117,8 @@ class Layout(_M):
         None, min_length=4, max_length=4, description=(
             "Where the game's minimap sits in the stream frame: left, top, width, height, each from 0 to 1. "
             "With automatic framing (camera on top, game filling the rest) a copy of it is shown beside the "
-            "camera, never over the game, and the captions move up to the seam. Empty shows no minimap."))
+            "camera, never over the game, and the captions move up to the seam. A split with a camera area "
+            "shows the whole area beside the copy and fills the rest with the game. Empty shows no minimap."))
     minimap_at: Literal["left", "right"] | None = Field(
         None, description="The side of the camera panel where the minimap copy is shown. Empty is right.")
 

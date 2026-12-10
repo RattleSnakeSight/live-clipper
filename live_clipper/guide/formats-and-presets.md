@@ -81,7 +81,9 @@ The League of Legends format uses its own preset. It shows the camera on top and
 with a copy of the minimap beside the camera, so it never covers the fight. The captions sit at the seam, under
 the camera. If your minimap is somewhere else or another size, change the preset's minimap area (left, top,
 width and height, each from 0 to 1); you can also move the copy to the left of the camera. A clip without a
-clear camera keeps the whole frame, minimap included.
+clear camera keeps the whole frame, minimap included. For a channel whose camera the app does not find, pin its
+camera area in a copy of this preset (Split with a camera area, see [Editing](editing.md)) and keep the minimap
+area: the clips then show the whole camera area beside the minimap and the game below.
 
 The preset's Captions settings control the rendered text. A format or rule can contain a legacy
 `caption_style` value. Live Clipper preserves it when you save other edits.
