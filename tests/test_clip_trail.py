@@ -345,6 +345,25 @@ def test_a_published_receipt_without_a_post_link_is_never_public():
     assert not out["next"].startswith("done") and "public on" not in out["next"]
 
 
+def test_a_receipt_is_scheduled_only_with_evidence_of_a_schedule():
+    base = {"network": "tiktok", "state": "accepted", "detail": "", "url": None, "published_at": None,
+            "cooldown_until": None}
+
+    def shown(planner, planned_at):
+        out = trail(clip(), [], [], NOW, [{**base, "planner": planner, "planned_at": planned_at}])
+        return out["platforms"]["tiktok"]["state"], out["next"]
+
+    assert shown("PENDING", None)[0] == shown("SCHEDULED", None)[0] == shown(None, NOW + 60)[0] == "scheduled"
+    state, nxt = shown(None, None)  # accepted, nothing else said
+    assert state == "unknown" and not nxt.startswith(("done", "in progress"))
+    assert nxt == "no public post: TikTok " + (
+        "outcome unknown: the companion sender's receipt does not say it was scheduled or posted")
+    assert shown("PUBLISHING_SOMEHOW", None)[0] == "unknown"  # an unrecognized status is no evidence
+    assert shown("PUBLISHING_SOMEHOW", NOW + 60)[0] == "unknown"  # not even with a planned time
+    assert shown("ERROR", NOW - 60)[0] == "error" and shown("ERROR", NOW + 60)[0] == "error"  # ERROR wins
+    assert shown("DRAFT", NOW - 60)[0] == "draft" and shown("DRAFT", NOW + 60)[0] == "draft"  # DRAFT wins
+
+
 def test_receipts_show_per_network_what_the_sender_did_and_replace_its_claim_rows():
     until = NOW + 3600
     pub_ig = {"network": "instagram", "state": "accepted", "planner": "PUBLISHED", "detail": "",

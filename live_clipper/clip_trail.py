@@ -12,8 +12,10 @@ A claim is evidence, not proof, and never carries a link: pending=1 is in progre
 occupies=1 was handed to the sender (not confirmed here), pending=0 with occupies=0 was released (no
 confirmed post). The sender's own receipts (publish.social.clip_receipts, read-only) replace its claim row
 on their network: published with a link to the post (without one: "published, link not verified", never
-public), refused (ERROR, with the provider's reason), cooling down until a time, scheduled, a draft, or
-uncertain; an unreadable receipt is listed and never counted.
+public), refused (ERROR, with the provider's reason), cooling down until a time, a draft, scheduled (only a
+PENDING or SCHEDULED planner status, or a planned time with no status; ERROR and DRAFT win over a planned
+time), uncertain, or unknown (any other status, or neither); an unreadable receipt is listed and never
+counted.
 "next" is derived from those fields only. Audience numbers
 (views, likes) are not stored by the app: "audience" stays None until a later step records them."""
 
@@ -28,6 +30,7 @@ from .posting_status import NAMES
 PERSON = ("held", "needs_confirmation", "paused")  # a delivery that waits for a person
 MOVING = ("queued", "uploading", "processing", "uncertain", "waiting_language")
 DONE = ("posted",)  # only public evidence in the app counts as finished on a platform
+SCHEDULED = ("PENDING", "SCHEDULED")  # planner statuses that say a receipt's post is scheduled
 # a platform's state, best first; a delivery status maps onto one of them
 RANK = [
     "posted",
@@ -39,6 +42,7 @@ RANK = [
     "draft",
     "moving",
     "uncertain",
+    "unknown",
     "cooling",
     "person",
     "error",
@@ -54,6 +58,7 @@ LABELS = {
     "handed": "handed to the companion sender, not confirmed here",
     "scheduled": "scheduled by the companion sender, not public yet",
     "uncertain": "uncertain: the companion sender does not know whether it was sent",
+    "unknown": "outcome unknown: the companion sender's receipt does not say it was scheduled or posted",
     "cooling": "refused by the network, cooling down",
     "private": "uploaded as private, not public",
     "draft": "saved as a draft, not public",
@@ -238,8 +243,12 @@ def trail(
             st = "posted" if r.get("url") else "unverified"  # no link to the post itself: not public evidence
         elif pl == "ERROR":
             st = "cooling" if until > now else "error"
+        elif pl == "DRAFT":
+            st = "draft"
+        elif pl in SCHEDULED or (not pl and r.get("planned_at")):
+            st = "scheduled"
         else:
-            st = "draft" if pl == "DRAFT" else "scheduled"
+            st = "unknown"  # an unrecognized status, or no status and no planned time: no evidence either way
         label = LABELS[st] + (f" until {_hm(until)}" if st == "cooling" else "")
         label += f" ({r['detail']})" if r.get("detail") else ""
         when = r.get("published_at") if st in ("posted", "unverified") else r.get("planned_at")
