@@ -60,3 +60,27 @@ def test_a_delivery_queued_before_protection_never_reaches_the_provider(world, s
     again.factories["test"] = world.pub.factories["test"]
     world.run(again.drain())
     assert world.row(did)["status"] == "cancelled" and videos(sb) == []
+
+
+@pytest.mark.parametrize("damaged", ["3376", None, {"3376": True}, [True], [[3376]]])
+def test_a_damaged_list_holds_every_new_send(world, sb, damaged):  # noqa: F811
+    from publish_util import videos
+
+    world.dest()
+    clip = make_clip(world.ctx)
+    did = world.pub.enqueue_clip(clip)[0]                            # queued while the list was fine
+    world.ctx.settings.set("publish.no_repost_clips", damaged)
+    world.drain(timeout=2.0)
+    assert world.row(did)["status"] == "queued" and videos(sb) == []  # held, not cancelled, nothing sent
+    assert world.pub.enqueue_clip(make_clip(world.ctx)) == []        # and nothing new is queued
+    world.ctx.settings.set("publish.no_repost_clips", [])             # fixed: it goes out
+    world.store.update("deliveries", did, next_attempt_at=0)
+    world.drain()
+    assert world.row(did)["status"] == "published"
+
+
+def test_an_unset_or_empty_list_protects_nothing(world):  # noqa: F811
+    world.dest()
+    assert len(world.pub.enqueue_clip(make_clip(world.ctx))) == 1    # unset (fresh install)
+    world.ctx.settings.set("publish.no_repost_clips", [])
+    assert len(world.pub.enqueue_clip(make_clip(world.ctx))) == 1

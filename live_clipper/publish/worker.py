@@ -57,6 +57,8 @@ MANUAL_HOLD = "waiting for the user to press Post for this delivery"
 REPAIRED = "the automatic layout repair confirmed the camera split; queued with the repaired video"
 REJECTED = "the operator rejected this clip"
 NO_REPOST = "this clip is protected from reposting (publish.no_repost_clips)"
+NO_REPOST_DAMAGED = ("the no-repost list (publish.no_repost_clips) is not a list of clip ids; nothing new is "
+                     "sent until it is fixed")
 HISTORY_MAX = 40
 SENSITIVE_REFS = {"session", "upload_url"}
 TEST_LABEL = "Test destination — nothing is posted"
@@ -284,9 +286,14 @@ class Publisher:
                     self._set(d["id"], "held", MANUAL_HOLD, mode="manual", next_attempt_at=0)
         self.wake()
 
-    def _no_repost(self, clip_id) -> bool:
-        """The owner's list of clips that must never be sent again, by any path (a new destination, Post, Retry)."""
-        return str(clip_id) in {str(c) for c in self.settings.get("publish.no_repost_clips", []) or []}
+    def _no_repost(self, clip_id) -> str:
+        """Why this clip may not be sent again ("" = it may): the owner's list of clips that must never be sent
+        again, by any path (a new destination, Post, Retry, a queued upload). Unset or [] protects nothing; a
+        stored value that is not a list of ids holds every new send until it is fixed."""
+        ids = self.settings.get("publish.no_repost_clips", [])
+        if not isinstance(ids, list) or any(isinstance(c, bool) or not isinstance(c, (int, str)) for c in ids):
+            return NO_REPOST_DAMAGED
+        return NO_REPOST if str(clip_id) in {str(c) for c in ids} else ""
 
     def _clip_rejected(self, clip_id) -> bool:
         # Publishing can run on its own, without the optional monitor tables.
@@ -493,8 +500,8 @@ class Publisher:
         with self.store._lock, self.store.tx():
             if self._clip_rejected(clip["clip_id"]):
                 raise PublishConflict(REJECTED)
-            if self._no_repost(clip["clip_id"]):
-                raise PublishConflict(NO_REPOST)
+            if why := self._no_repost(clip["clip_id"]):
+                raise PublishConflict(why)
             same = self.store.q1("SELECT * FROM publish_deliveries WHERE clip_id=? AND destination_id=? AND "
                                  "language=? AND version=?", clip["clip_id"], dest["id"], language, version)
             if same:
@@ -546,8 +553,8 @@ class Publisher:
                 raise ValueError("only held deliveries can be posted")
             if self._clip_rejected(d["clip_id"]):
                 raise ValueError(REJECTED)
-            if self._no_repost(d["clip_id"]):
-                raise ValueError(NO_REPOST)
+            if why := self._no_repost(d["clip_id"]):
+                raise ValueError(why)
             if self._subtitles_unchecked(d["clip_id"]):  # nothing changes: no approval is stored
                 raise ValueError(SUBTITLES_FIRST)
             if self._framing_unconfirmed(d["clip_id"], d.get("language")):
@@ -571,8 +578,8 @@ class Publisher:
                              "can be retried")
         if d["status"] == "held":
             return self.post(did)
-        if d["status"] != "needs_confirmation" and self._no_repost(d["clip_id"]):
-            raise ValueError(NO_REPOST)                 # a read-only provider re-check stays possible
+        if d["status"] != "needs_confirmation" and (why := self._no_repost(d["clip_id"])):
+            raise ValueError(why)                       # a read-only provider re-check stays possible
         if d["status"] != "needs_confirmation" and self._subtitles_unchecked(d["clip_id"]):
             raise ValueError(SUBTITLES_FIRST)           # a read-only provider re-check stays possible
         if d["status"] != "needs_confirmation" and self._framing_unconfirmed(d["clip_id"], d.get("language")):
@@ -862,8 +869,10 @@ class Publisher:
                 self._abandon_stale_session(did, job)
                 self._set(did, "queued", "reconcile: provider has no earlier post; safe to upload", reconcile=0)
                 job = self._job(self.store.q1("SELECT * FROM publish_deliveries WHERE id=?", did), clip, dest)
-            if self._no_repost(d["clip_id"]):   # protected after it was queued: nothing new goes to the provider
-                return self._set(did, "cancelled", NO_REPOST, next_attempt_at=0, reconcile=0)
+            if why := self._no_repost(d["clip_id"]):   # protected after it was queued: nothing new is sent
+                if why == NO_REPOST_DAMAGED:                # held, not cancelled: it goes once the list is fixed
+                    return self._set(did, "queued", why, next_attempt_at=self.clock() + 300)
+                return self._set(did, "cancelled", why, next_attempt_at=0, reconcile=0)
             phase = "upload"
             if job.ref.get("session") and job.ref.get("session_fp") != job.media_fp:
                 return self._set(did, "uncertain", "stored upload session is for different media; reconciling first",
