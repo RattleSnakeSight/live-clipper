@@ -640,16 +640,18 @@ def test_a_refused_route_choice_shows_the_saved_choice_again_also_when_a_newer_l
         server, make_page):
     srv = server(seed=True)
     page = open_page(make_page, srv, "destinations")
-    panel, held = page.locator("#social-route"), []
+    panel, held, refused = page.locator("#social-route"), [], []
     saved = panel.get_by_label("Through Metricool (preferred)")
+    expect(saved).to_be_checked()                # the first look has finished before the race is set up
 
     def answer(route):
         if route.request.method == "PUT":                            # the choice cannot be saved
+            refused.append(True)
             route.fulfill(status=500, json={"detail": "The choice could not be saved."})
-        elif held:
-            route.continue_()
-        else:                                                        # the look after the refusal is slow
+        elif refused and not held:                                   # only the look after the refusal is slow
             held.append((route, route.fetch()))
+        else:
+            route.continue_()
 
     page.route("**/api/social/route", answer)
     # click, not check(): the refusal redraws the saved choice, and check() insists the click stays checked
