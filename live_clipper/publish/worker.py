@@ -56,6 +56,7 @@ FRAMING_FIRST = ("Pick this clip's layout first: its camera split could not be c
 MANUAL_HOLD = "waiting for the user to press Post for this delivery"
 REPAIRED = "the automatic layout repair confirmed the camera split; queued with the repaired video"
 REJECTED = "the operator rejected this clip"
+NO_REPOST = "this clip is protected from reposting (publish.no_repost_clips)"
 HISTORY_MAX = 40
 SENSITIVE_REFS = {"session", "upload_url"}
 TEST_LABEL = "Test destination — nothing is posted"
@@ -283,6 +284,10 @@ class Publisher:
                     self._set(d["id"], "held", MANUAL_HOLD, mode="manual", next_attempt_at=0)
         self.wake()
 
+    def _no_repost(self, clip_id) -> bool:
+        """The owner's list of clips that must never be sent again, by any path (a new destination, Post, Retry)."""
+        return str(clip_id) in {str(c) for c in self.settings.get("publish.no_repost_clips", []) or []}
+
     def _clip_rejected(self, clip_id) -> bool:
         # Publishing can run on its own, without the optional monitor tables.
         if not self.store.q1("SELECT 1 FROM sqlite_master WHERE type='table' AND name='monitor_clips'"):
@@ -488,6 +493,8 @@ class Publisher:
         with self.store._lock, self.store.tx():
             if self._clip_rejected(clip["clip_id"]):
                 raise PublishConflict(REJECTED)
+            if self._no_repost(clip["clip_id"]):
+                raise PublishConflict(NO_REPOST)
             same = self.store.q1("SELECT * FROM publish_deliveries WHERE clip_id=? AND destination_id=? AND "
                                  "language=? AND version=?", clip["clip_id"], dest["id"], language, version)
             if same:
@@ -539,6 +546,8 @@ class Publisher:
                 raise ValueError("only held deliveries can be posted")
             if self._clip_rejected(d["clip_id"]):
                 raise ValueError(REJECTED)
+            if self._no_repost(d["clip_id"]):
+                raise ValueError(NO_REPOST)
             if self._subtitles_unchecked(d["clip_id"]):  # nothing changes: no approval is stored
                 raise ValueError(SUBTITLES_FIRST)
             if self._framing_unconfirmed(d["clip_id"], d.get("language")):
@@ -562,6 +571,8 @@ class Publisher:
                              "can be retried")
         if d["status"] == "held":
             return self.post(did)
+        if d["status"] != "needs_confirmation" and self._no_repost(d["clip_id"]):
+            raise ValueError(NO_REPOST)                 # a read-only provider re-check stays possible
         if d["status"] != "needs_confirmation" and self._subtitles_unchecked(d["clip_id"]):
             raise ValueError(SUBTITLES_FIRST)           # a read-only provider re-check stays possible
         if d["status"] != "needs_confirmation" and self._framing_unconfirmed(d["clip_id"], d.get("language")):
