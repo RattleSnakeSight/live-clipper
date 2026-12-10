@@ -114,6 +114,7 @@ def test_effective_values_feed_the_engine_window_preset_and_detector(tmp_path):
     formats.create_rule(db, {"id": "r", "name": "r", "conditions": {"platforms": ["custom"]},
                              "actions": {"preset_id": "compact", "window_post": 9}})
     ch = store.add_channel("custom", "rtmp://x/b", "rtmp://x/b", format_id="short")
+    store.merge_json("channels", ch, "settings", {"format_locked": True})  # this channel's own format decides
     started = []
 
     async def go():

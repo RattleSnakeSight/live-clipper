@@ -42,7 +42,7 @@ def test_unknown_or_stale_evidence_is_held_never_judged_by_the_unlocked_format(t
         assert r["format_id"] == routing.HELD and r["held"] and r["unlocked_format"] == "gta-vi"
 
 
-def _captures(tmp_path, steps, chosen=("fortnite", "just-chatting")):
+def _captures(tmp_path, steps, chosen=("fortnite", "just-chatting"), between=None):
     """Arm a channel, then one chat spike per (seconds ago, category) with that category freshly reported."""
     s, store, _sel, _ = setup(tmp_path)
     routing.write(store.db, True, list(chosen), 0)
@@ -68,6 +68,8 @@ def _captures(tmp_path, steps, chosen=("fortnite", "just-chatting")):
             trig = Trigger(channel_id=ch, reason="r", kind="chat_spike", burst_start=at, action_time=at,
                            delay=4.0, detected_at=at + 4)
             ids.append(eng.on_trigger(m, trig))
+            if between:
+                between(store, ids)
         await asyncio.sleep(0)
         await eng.stop()
 
@@ -80,7 +82,7 @@ def test_a_switch_mid_stream_gives_the_new_moment_its_own_route_and_holds_the_bo
     first, second = ids
     assert first is not None and second is not None and first != second   # not merged across the switch
     a, b = store.clip(first)["trigger"]["routing"], store.clip(second)["trigger"]["routing"]
-    assert a["format_id"] == "fortnite" and not a.get("held")
+    assert a["format_id"] == "fortnite" and "runs into a switch" in a["held"]   # unsent: waits too
     assert b["format_id"] == "just-chatting" and "live content changed" in b["held"]
     why = routing.hold_reason(store.clip(second), {"fortnite", "just-chatting"})
     assert why.startswith("held for review")
@@ -126,3 +128,29 @@ def test_league_routes_to_its_own_format_and_preset_but_waits_and_other_content_
     assert eng.selection.gate(lol["id"], "en")["decision"] in ("held", "rejected")   # never posted on its own
     for c in (movie, unknown):
         assert c["trigger"]["routing"]["format_id"] == routing.HELD and c["trigger"]["routing"]["held"]
+
+
+def test_a_return_to_the_first_content_is_its_own_held_clip_and_the_first_is_held_too(tmp_path):
+    store, ids, _eng = _captures(tmp_path, [(30, "Fortnite"), (26, "Just Chatting"), (22, "Fortnite")])
+    first, second, third = ids
+    assert len({first, second, third}) == 3                     # A, B, A: never folded into the first A
+    a, b, c = (store.clip(i)["trigger"]["routing"] for i in ids)
+    assert (a["format_id"], b["format_id"], c["format_id"]) == ("fortnite", "just-chatting", "fortnite")
+    assert "runs into a switch" in a["held"]                    # unsent footage across the switch waits
+    assert "live content changed" in b["held"] and "live content changed" in c["held"]
+
+
+def test_a_clip_already_queued_for_posting_is_not_re_judged_by_a_later_switch(tmp_path):
+    dest_sql = ("INSERT INTO publish_destinations (provider, label, account, settings, status, status_detail,"
+                " enabled, created_at) VALUES ('test', 't', '', '{}', 'connected', '', 1, 0)")
+    row_sql = ("INSERT INTO publish_deliveries (clip_id, destination_id, language, idempotency_key, status,"
+               " mode, history, created_at, updated_at)"
+               " VALUES (?, ?, 'en', 'k', 'queued', 'auto', '[]', 0, 0)")
+
+    def queue_first(store, ids):
+        if len(ids) == 1:                       # the first clip was handed to posting already
+            store.db.execute(row_sql, (ids[0], store.db.execute(dest_sql).lastrowid))
+
+    store, ids, _eng = _captures(tmp_path, [(30, "Fortnite"), (26, "Just Chatting")], between=queue_first)
+    a, b = (store.clip(i)["trigger"]["routing"] for i in ids)
+    assert not a.get("held") and "live content changed" in b["held"]

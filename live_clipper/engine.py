@@ -14,6 +14,7 @@ import asyncio
 import collections
 import logging
 import shutil
+import sqlite3
 import time
 from collections import deque
 from collections.abc import Callable
@@ -844,6 +845,13 @@ class Engine:
             r["unlocked_format"] = pin   # saved on the channel but not locked: the live category decided
         return r
 
+    def _sent_or_queued(self, clip_id: int) -> bool:
+        """A delivery row exists for this clip (publishing may run without its tables: then none does)."""
+        try:
+            return bool(self.store.q1("SELECT 1 FROM publish_deliveries WHERE clip_id=?", clip_id))
+        except sqlite3.OperationalError:
+            return False
+
     def on_trigger(self, m: Monitor, trig: Trigger) -> int | None:
         if not m.gate_open:
             return None
@@ -877,17 +885,27 @@ class Engine:
         ids = self.simulcast_channels(m)
         with self.store.tx():                         # preserve concurrent reviews while merging another trigger
             rows = self.store.q(f"SELECT id, channel_id, action_time, window_end, trigger FROM clips WHERE "
-                                f"channel_id IN ({','.join('?' * len(ids))}) AND action_time>?", *ids,
+                                f"channel_id IN ({','.join('?' * len(ids))}) AND action_time>? ORDER BY id", *ids,
                                 trig.action_time - 120)
             def fid(r):
                 return ((r["trigger"] or {}).get("routing") or {}).get("format_id")
 
-            # a moment of the same content first; only a nearby clip of other content marks a switch
-            same = rows if route is None else [r for r in rows if fid(r) == route.get("format_id")]
+            # merge only within the content shown since the latest switch (A, B, A never folds into the first A);
+            # a nearby clip across a switch marks a boundary instead
+            if route is not None:
+                switched = [i for i, r in enumerate(rows) if fid(r) != route.get("format_id")]
+                same = rows[switched[-1] + 1:] if switched else rows
+            else:
+                same = rows
             c = moments.merge_target(same, trig.kind, trig.action_time, start, end)
             boundary = None
             if c is None and route is not None:
                 boundary = moments.merge_target(rows, trig.kind, trig.action_time, start, end)
+                br = ((boundary or {}).get("trigger") or {}).get("routing")
+                if br is not None and not br.get("held") and not self._sent_or_queued(boundary["id"]):
+                    # its footage runs into the switch and nothing was sent or queued yet: a person decides
+                    br["held"] = f"its footage runs into a switch of the live content (to {route.get('format_id')})"
+                    self.store.update("clips", boundary["id"], trigger=boundary["trigger"])
             if c is not None:
                 merged = c["trigger"].setdefault("merged", [])
                 merged.append({"reason": trig.reason, "action_time": trig.action_time, "channel_id": m.id})
