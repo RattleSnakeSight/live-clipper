@@ -1,0 +1,99 @@
+"""Every channel follows what the streamer shows now: a format saved on a channel decides only when the
+channel locks it, a switch mid-stream gives the new moment its own route, and a moment that spans the
+switch is held for a person. Synthetic data."""
+import asyncio
+import time
+import types
+
+from test_pipeline import setup
+from test_routing import LIVE
+
+from live_clipper import formats, routing
+from live_clipper.engine import Engine
+from live_clipper.events import Trigger
+
+
+def _route(tmp_path, *, pin=None, locked=None, topic=LIVE):
+    _s, store, sel, _ = setup(tmp_path)
+    routing.write(store.db, True, ["fortnite", "just-chatting"], 0)
+    ch = store.add_channel("custom", "rtmp://x/a", "rtmp://x/a", display_name="streamer_alpha")
+    store.update("channels", ch, format_id=pin)
+    if locked is not None:
+        store.merge_json("channels", ch, "settings", {"format_locked": locked})
+    eng = types.SimpleNamespace(selection=sel, store=store,
+                                settings=types.SimpleNamespace(topic_category_evidence=True))
+    m = types.SimpleNamespace(id=ch, ch={"format_id": pin}, fmt=formats.active(), gated=False)
+    return Engine.route(eng, m, topic)
+
+
+def test_a_saved_format_that_is_not_locked_follows_the_live_category(tmp_path):
+    r = _route(tmp_path, pin="gta-vi")
+    assert r == {"by": "category", "format_id": "fortnite", "category": "Fortnite",
+                 "unlocked_format": "gta-vi"}
+
+
+def test_a_locked_format_is_the_channels_exception(tmp_path):
+    assert _route(tmp_path, pin="gta-vi", locked=True) == {"by": "channel", "format_id": "gta-vi"}
+
+
+def test_unknown_or_stale_evidence_is_held_never_judged_by_the_unlocked_format(tmp_path):
+    for topic in ({**LIVE, "observed_at": None}, {**LIVE, "source": "probe"}, {**LIVE, "category": ""}):
+        r = _route(tmp_path / str(len(str(topic))), pin="gta-vi", topic=topic)
+        assert r["format_id"] == routing.HELD and r["held"] and r["unlocked_format"] == "gta-vi"
+
+
+def _captures(tmp_path, steps):
+    """Arm a channel, then one chat spike per (seconds ago, category) with that category freshly reported."""
+    s, store, _sel, _ = setup(tmp_path)
+    routing.write(store.db, True, ["fortnite", "just-chatting"], 0)
+    eng = Engine(s, store, None)
+    ch = store.add_channel("custom", "rtmp://x/b", "rtmp://x/b", display_name="streamer_alpha")
+    store.update("channels", ch, format_id="gta-vi")          # a legacy saved format, not locked
+    ids = []
+
+    async def go():
+        eng.arm(ch)
+        m = eng.monitors[ch]
+
+        async def no_cut(*a):
+            return None
+
+        eng._process = no_cut
+        now = time.time()
+        for ago, category in steps:
+            status = {"state": "live", "title": "late night", "category": category, "source": "official"}
+            m.note_status(status, 60, 60)
+            at = now - ago
+            trig = Trigger(channel_id=ch, reason="r", kind="chat_spike", burst_start=at, action_time=at,
+                           delay=4.0, detected_at=at + 4)
+            ids.append(eng.on_trigger(m, trig))
+        await asyncio.sleep(0)
+        await eng.stop()
+
+    asyncio.run(go())
+    return store, ids
+
+
+def test_a_switch_mid_stream_gives_the_new_moment_its_own_route_and_holds_the_boundary(tmp_path):
+    store, ids = _captures(tmp_path, [(30, "Fortnite"), (25, "Just Chatting")])
+    first, second = ids
+    assert first is not None and second is not None and first != second   # not merged across the switch
+    a, b = store.clip(first)["trigger"]["routing"], store.clip(second)["trigger"]["routing"]
+    assert a["format_id"] == "fortnite" and not a.get("held")
+    assert b["format_id"] == "just-chatting" and "live content changed" in b["held"]
+    why = routing.hold_reason(store.clip(second), {"fortnite", "just-chatting"})
+    assert why.startswith("held for review")
+
+
+def test_repeated_bursts_in_the_same_category_still_merge(tmp_path):
+    store, ids = _captures(tmp_path, [(30, "Just Chatting"), (25, "Just Chatting")])
+    assert ids[0] is not None and ids[1] is None                              # merged into the first clip
+    t = store.clip(ids[0])["trigger"]
+    assert t["routing"]["format_id"] == "just-chatting" and len(t["merged"]) == 1
+
+
+def test_far_apart_moments_in_different_categories_are_each_routed_without_a_boundary_hold(tmp_path):
+    store, ids = _captures(tmp_path, [(600, "Fortnite"), (30, "Just Chatting")])
+    a, b = (store.clip(i)["trigger"]["routing"] for i in ids)
+    assert (a["format_id"], b["format_id"]) == ("fortnite", "just-chatting")
+    assert not a.get("held") and not b.get("held")

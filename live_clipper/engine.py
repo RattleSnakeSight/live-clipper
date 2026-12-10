@@ -837,8 +837,12 @@ class Engine:
         docs = {r[0]: json.loads(r[1] or "{}") for r in db.execute("SELECT id, data_json FROM select_formats")}
         ch = self.store.channel(m.id) or m.ch or {}
         trusted = bool(getattr(self.settings, "topic_category_evidence", True))
-        return routing.decide(True, chosen, ch.get("format_id"), ev, m.fmt.topic_states.unverified, docs,
-                              now=time.time(), category_trusted=trusted)
+        pin, locked = ch.get("format_id"), (ch.get("settings") or {}).get("format_locked") is True
+        r = routing.decide(True, chosen, pin if locked else None, ev, m.fmt.topic_states.unverified, docs,
+                           now=time.time(), category_trusted=trusted)
+        if r is not None and pin and not locked:
+            r["unlocked_format"] = pin   # saved on the channel but not locked: the live category decided
+        return r
 
     def on_trigger(self, m: Monitor, trig: Trigger) -> int | None:
         if not m.gate_open:
@@ -876,6 +880,9 @@ class Engine:
                                 f"channel_id IN ({','.join('?' * len(ids))}) AND action_time>?", *ids,
                                 trig.action_time - 120)
             c = moments.merge_target(rows, trig.kind, trig.action_time, start, end)
+            boundary = None
+            if c is not None and route is not None and                     ((c["trigger"] or {}).get("routing") or {}).get("format_id") != route.get("format_id"):
+                boundary, c = c, None    # the content changed: its own clip, held for review below
             if c is not None:
                 merged = c["trigger"].setdefault("merged", [])
                 merged.append({"reason": trig.reason, "action_time": trig.action_time, "channel_id": m.id})
@@ -886,6 +893,10 @@ class Engine:
                            clip_id=c["id"])
             m.detector.stats["merged"] += 1
             return None
+        if boundary is not None:   # footage on both sides of a category switch: a person decides
+            was = ((boundary["trigger"] or {}).get("routing") or {}).get("format_id")
+            stamp["routing"] = {**route, "held": f"the live content changed during this moment (clip "
+                                f"{boundary['id']} was {was}, now {route.get('format_id')})"}
         key = moments.dedupe_key(m.id, trig.kind, trig.action_time)
         own = (m.ch.get("settings") or {}).get("layout")  # the channel's own, not CHANNEL_DEFAULTS: none -> the preset's
         clip_id = self.edit.create_clip(

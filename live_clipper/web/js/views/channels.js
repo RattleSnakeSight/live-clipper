@@ -80,6 +80,20 @@ async function routingPanel() {
 
 // Whether chat reaches the app, apart from recording: a channel can record while no chat arrives, and then no
 // moment is found. Shown while the chat reader runs; its own words for waiting, silence or a problem.
+// What decides this channel's format: the live category, or a format saved (and locked) on the channel.
+export function formatLine(c) {
+  const name = c.format_name || c.format_id;
+  if (c.format_id && c.routing_on && !c.format_locked) {
+    return h('div', { class: 'small', dataset: { formatLine: 'follows' } },
+      `Clips follow the live category. The saved format ${name} is used only if you lock it.`);
+  }
+  if (c.format_mismatch) {
+    return h('div', { class: 'small', dataset: { formatMismatch: '' } },
+      `Format ${name} does not match the live category ${c.format_mismatch}. Clips are still judged as ${name}.`);
+  }
+  return null;
+}
+
 export function chatLine(chat) {
   if (!chat || !chat.state || ['stopped', 'idle', 'off'].includes(chat.state)) return null;
   const ago = chat.last_message_at ? Math.max(0, Math.round((Date.now() / 1000 - chat.last_message_at) / 60)) : null;
@@ -111,9 +125,7 @@ function row(c, refresh) {
       h('div', { class: 'small muted' }, `${platformName(c.platform)} · `,
         runsTopicMode(c) ? 'only when the title matches' : 'always watch',
         c.format_id ? ` · format ${c.format_name || c.format_id}` : ''),
-      c.format_mismatch ? h('div', { class: 'small', dataset: { formatMismatch: '' } },
-        `Format ${c.format_name || c.format_id} does not match the live category ${c.format_mismatch}. `
-        + `Clips are still judged as ${c.format_name || c.format_id}.`) : null,
+      formatLine(c),
       c.gate_change_pending ? h('div', { class: 'small' }, pendingWatch(c)) : null,
       chatLine(c.chat)),
     pill(CHANNEL_STATES, c.state),
@@ -169,6 +181,9 @@ async function renderForm(main, id) {
     fmt.append(h('option', { value: c.format_id }, `${c.format_id} (saved on this channel)`));
   }
   fmt.value = c.format_id || '';
+  const lock = switchField({ label: 'Always use this format', checked: c.format_locked === true,
+    help: 'Off: with category routing on, clips follow what the streamer is playing now, also after a switch mid-stream. '
+      + 'On: every clip from this channel is judged with the format above, whatever the live category.' });
   const destGroup = choiceGroup({ type: 'checkbox', legend: 'Where its clips may be posted', value: c.publish_platforms || [],
     help: 'Clips from this channel only go to the destinations ticked here. None ticked means every destination you turn on.',
     options: destinationOptions(dests, c.publish_platforms) });
@@ -180,7 +195,7 @@ async function renderForm(main, id) {
   const form = h('form', { id: 'channel-form', class: 'panel narrow', novalidate: true },
     url.el, display.el, mode.el, pollSecs.el, pending,
     h('div', { class: 'field' }, h('label', { for: 'ch-format' }, 'Format'),
-      h('p', { class: 'help', id: 'ch-format-help' }, formatHelp), fmt),
+      h('p', { class: 'help', id: 'ch-format-help' }, formatHelp), fmt), lock.el,
     destGroup.el, h('div', { style: 'margin-top: 16px' }, enabled.el), formErr,
     h('div', { class: 'row', style: 'margin-top: 20px' }, save,
       h('a', { class: 'btn ghost', href: '#/channels', help: 'Leave without saving.' }, 'Cancel')));
@@ -192,7 +207,8 @@ async function renderForm(main, id) {
       urlErr('Paste a Twitch, Kick or YouTube channel link, for example https://www.twitch.tv/streamer_alpha.');
       return;
     }
-    const body = { watch_mode: mode.value(), format_id: fmt.value || null, publish_platforms: destGroup.values(),
+    const body = { watch_mode: mode.value(), format_id: fmt.value || null, format_locked: lock.input.checked,
+      publish_platforms: destGroup.values(),
       enabled: enabled.input.checked, display_name: display.input.value.trim() };
     if (mode.value() === 'topic_gated') body.poll_seconds = Math.round(Number(pollSecs.input.value) || 120);
     if (!id) body.url = url.input.value.trim();

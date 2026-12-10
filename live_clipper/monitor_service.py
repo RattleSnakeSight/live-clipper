@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from . import routing
 from .config import Settings
 from .engine import Engine, LiveRefused, public_state
 from .formats import category_matches
@@ -90,6 +91,7 @@ class ChannelPatch(BaseModel):
     watch_mode: str | None = None
     poll_seconds: int | None = None
     format_id: str | None = None
+    format_locked: bool | None = None   # judge every clip with format_id, whatever the live category
     publish_platforms: list[str] | None = None
     enabled: bool | None = None
     display_name: str | None = None
@@ -276,6 +278,8 @@ class MonitorService:
             "format_id": ch["format_id"],
             "format_name": pin.name if pin else None,
             "format_mismatch": live_cat if live_cat and not category_matches(live_cat, pin) else "",
+            "format_locked": (ch.get("settings") or {}).get("format_locked") is True,
+            "routing_on": routing.read(self.store.db)[0],
             "publish_platforms": ch["publish_platforms"],
             "enabled": bool(ch["armed"]),
             **pub,
@@ -370,6 +374,8 @@ class MonitorService:
             # An explicit null restores the active format. An omitted format keeps the assignment.
             if "format_id" in body.model_fields_set:
                 fields["format_id"] = body.format_id
+            if body.format_locked is not None:
+                self.store.merge_json("channels", cid, "settings", {"format_locked": body.format_locked})
             for k in ("publish_platforms", "display_name"):
                 if getattr(body, k) is not None:
                     fields[k] = getattr(body, k)

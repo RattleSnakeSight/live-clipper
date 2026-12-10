@@ -633,7 +633,7 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
     def put_channel(cid: int, body: dict = Body(...)):
         c = view(channel(cid))  # a running channel keeps the setting it started with
         gate(body, c)
-        for k in ("format_id", "publish_platforms"):
+        for k in ("format_id", "format_locked", "publish_platforms"):
             if k in body:
                 c[k] = body[k]
         if body.get("display_name") is not None:

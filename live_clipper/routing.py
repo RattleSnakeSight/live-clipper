@@ -5,9 +5,10 @@ no format of its own, each new capture is routed by the official live category: 
 formats must match it.
 Anything unclear is held for a person with its reason, never judged by the default format: no category, a
 category that could not be checked, no format chosen, a match only with a format that is not chosen, several
-matches, or a stream title naming another chosen game. A channel's own format always wins. The decision is
-stamped on the clip at capture (trigger.routing) and never worked out again later; routing off changes
-nothing.
+matches, or a stream title naming another chosen game. A format saved on a channel wins only when the
+channel locks it (settings.format_locked: a per-channel exception); otherwise every channel follows its live
+category, also when the streamer switches mid-stream. The decision is stamped on the clip at capture
+(trigger.routing) and never worked out again later; routing off changes nothing.
 """
 from __future__ import annotations
 

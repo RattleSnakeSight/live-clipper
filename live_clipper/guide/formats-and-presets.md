@@ -6,9 +6,14 @@ layout, captions and length.
 Live Clipper ships the GTA VI format (the default) and the Default vertical clip preset, plus optional game
 formats: Fortnite, Marvel Rivals, Rainbow Six Siege and League of Legends. League of Legends is review only: its
 clips always wait for you, because a stream's category can still say League after the streamer switched games.
-An optional format does nothing until you pick it for a channel; each
-has its own game name, matching, title wording, hashtags and words for speech recognition. A clip keeps the
-format it was captured with, even if the channel's format changes later. You can edit them,
+An optional format does nothing until you pick it for a channel or tick it for category routing; each
+has its own game name, matching, title wording, hashtags and words for speech recognition.
+
+With category routing on (Formats and rules), every channel follows what the streamer is playing now, also
+after a switch mid-stream: each clip gets the format of the live category at the moment it was captured. A
+moment that spans a switch is kept for you to review. A format you saved on a channel is used only when you
+turn on Always use this format for that channel. A clip keeps the format it was captured with, even if the
+channel's format changes later. You can edit them,
 copy them, import one from a file or export yours to share. Rules can then change a format or preset for a
 particular streamer, platform, game or title. A setting you change on a single clip always wins. Which channels use a format, and the watch modes, are on
 [Monitoring](monitoring.md); changing one clip is on [Editing](editing.md).

@@ -65,3 +65,35 @@ def test_a_channel_says_when_its_own_format_does_not_match_the_live_category(see
                               "Clips are still judged as GTA VI.")
     expect(line).to_have_count(1)
     assert not page.js_errors
+
+
+def test_an_unlocked_saved_format_says_clips_follow_the_live_category(seeded_server, make_page):
+    page = make_page()
+
+    def add_pin(route):
+        rows = json.loads(route.fetch().text())
+        rows[0].update(format_id="gta-vi", format_name="GTA VI", format_mismatch="Just Chatting",
+                       routing_on=True, format_locked=False)
+        rows[1].update(format_id="gta-vi", format_name="GTA VI", format_mismatch="Just Chatting",
+                       routing_on=True, format_locked=True)
+        route.fulfill(json=rows)
+
+    page.route("**/api/channels", add_pin)
+    page.goto(seeded_server.url + "/#/channels")
+    expect(page.locator("[data-format-line=follows]")).to_have_text(
+        "Clips follow the live category. The saved format GTA VI is used only if you lock it.")
+    expect(page.locator("[data-format-line]")).to_have_count(1)
+    expect(page.locator("[data-format-mismatch]")).to_have_count(1)  # locked: still judged as GTA VI
+    assert not page.js_errors
+
+
+def test_the_lock_switch_is_saved_with_the_channel(seeded_server, make_page):
+    page = make_page()
+    page.goto(seeded_server.url + "/#/channels/1")
+    lock = page.get_by_label("Always use this format")
+    expect(lock).not_to_be_checked()
+    lock.check()
+    with page.expect_request(lambda r: r.method == "PUT" and "/api/channels/" in r.url) as req:
+        page.get_by_role("button", name="Save changes").click()
+    assert req.value.post_data_json["format_locked"] is True
+    assert not page.js_errors
