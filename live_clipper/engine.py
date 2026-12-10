@@ -20,6 +20,7 @@ from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 
+from . import drain
 from .capture import Capture
 from .config import Settings
 from .events import ChatEvent, ChatHealth, Trigger
@@ -460,6 +461,8 @@ class Maintenance:
         """Why a new clip may not start ("" = it may). grow: a clip in progress asks for a few more seconds (a
         payoff tail) that hold up to this many more bytes: the same free-space, pause and storage-cap checks with
         those bytes counted, without the active-clip limit."""
+        if grow is None and drain.active():
+            return "the app is finishing its work for an update; new clips start again right after"
         lo, crit = self.thresholds()
         extra = grow or 0
         free = self.free_bytes()
@@ -544,6 +547,7 @@ class Engine:
         self.twitch_hub = (TwitchEventSubHub(lambda: secrets.chat_creds("twitch"), token_source=self.tokens)
                            if secrets is not None else None)
         self.clip_tasks: dict[int, asyncio.Task] = {}
+        drain.track("cuts", lambda: len(self.clip_tasks))
         self.recovery: collections.deque[int] = collections.deque()
         self.recovering: set[int] = set()
         self.maintenance = Maintenance(self)

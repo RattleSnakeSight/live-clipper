@@ -24,6 +24,7 @@ from pathlib import Path
 
 import httpx
 
+from .. import drain
 from . import quota
 from .base import FINAL_STATES, DestinationAdapter, PublishJob, PublishResult, idempotency_key
 
@@ -108,6 +109,7 @@ class Publisher:
                  emit: Callable[[dict], None] | None = None, cadence=None,
                  social_owned: Callable[[], set] | None = None):
         self.store, self.settings, self.secrets, self.clock = store, settings, secrets, clock
+        drain.track("uploads", lambda: len(self._inflight))
         self.cadence = cadence                # publish.cadence.Cadence: streamer spacing and one post per moment
         self.social_owned = social_owned or (lambda: set())    # networks a connected outside sender posts
         self.sandbox_dir = sandbox_dir
@@ -1115,6 +1117,8 @@ class Publisher:
         if not self._recovered:
             self.recover()
         tasks = []
+        if drain.active():                    # an update is waiting: in-flight uploads finish
+            return tasks
         for r in self._due():
             self._inflight.add(r["id"])
             tasks.append(asyncio.create_task(self._run_one(r["id"], r["destination_id"])))

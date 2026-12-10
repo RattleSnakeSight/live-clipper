@@ -13,10 +13,11 @@ from typing import Any, Literal
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.requests import HTTPConnection
 from starlette.websockets import WebSocketClose
 
+from . import drain
 from .logging_setup import register_secret
 from .paths import Paths
 from .secrets import write_private
@@ -120,6 +121,10 @@ class CheckIn(BaseModel):
     kind: Literal["open", "after_start", "retry"] = "open"
 
 
+class DrainIn(BaseModel):
+    seconds: float = Field(600, ge=10, le=drain.MAX_S)
+
+
 def create_app(ctx: AppContext) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -202,6 +207,22 @@ def create_app(ctx: AppContext) -> FastAPI:
                 services[svc.name] = {"error": str(e)}
         return {"version": ctx.version, "uptime": uptime(), "pid": os.getpid(), "services": services,
                 "update": update_view()}
+
+    @app.get("/api/maintenance/drain")
+    def drain_view():
+        return drain.view()
+
+    @app.post("/api/maintenance/drain")
+    def drain_start(body: DrainIn):
+        """Before an update: no new clip, repair or upload starts until the drain closes (DELETE, its
+        deadline, or a restart). Read GET until drained is true, then stop the app."""
+        drain.start(body.seconds)
+        return drain.view()
+
+    @app.delete("/api/maintenance/drain")
+    def drain_stop():
+        drain.stop()
+        return drain.view()
 
     @app.get("/api/app-state/{key}")
     def get_app_state(key: str):

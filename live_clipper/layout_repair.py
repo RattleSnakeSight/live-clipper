@@ -23,6 +23,8 @@ import asyncio
 import logging
 import time
 
+from . import drain
+
 log = logging.getLogger(__name__)
 KEY = "layout_repair"
 LIVE = ("uploading", "processing", "uncertain", "needs_confirmation")   # a provider may still read the file
@@ -141,6 +143,7 @@ async def _run(engine, cid: int, lang: str) -> None:
 
     store = engine.store
     try:
+        await drain.opened()                         # an update is waiting: start after it
         async with engine.repair_slot, engine.render_lock(cid):   # one repair at a time, after any render
             clip = store.clip(cid)
             rec = _rec(clip or {}, lang)

@@ -29,6 +29,7 @@ from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import ValidationError
 
+from . import drain
 from . import presets as P
 from .pipeline import Selection
 from .presets import EditSettings, PresetStore
@@ -145,6 +146,8 @@ class EditEngine:
         self.repair_tasks: dict[tuple[int, str], asyncio.Task] = {}   # live_clipper.layout_repair
         self.repair_slot = asyncio.Semaphore(1)                         # one repair renders at a time
         self.repair_sweep: asyncio.Task | None = None                   # layout_repair.wake
+        drain.track("renders", lambda: len(set(self.clip_tasks) | set(self.framing_tasks))
+                    + self.repair_slot.locked())
         self.repair_enrolled: dict | None = None                        # channel -> enrolling preset
         self.repair_wanted: tuple[set, set] = (set(), set())            # channels, presets to sweep
 
