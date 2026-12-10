@@ -373,8 +373,18 @@ class Maintenance:
         c = Store(self.ctx.db).clip(int(clip_id)) or {}
         return (((c.get("trigger") or {}).get("review") or {}).get("gameplay") or {}).get("state") == "rejected"
 
+    def _protected(self, clip_id) -> bool:
+        """On the owner's no-repost list (publish.no_repost_clips): its media is kept as evidence and never removed
+        by any cleanup. A damaged list (not a list of ids) keeps every clip until it is fixed."""
+        ids = self.ctx.settings.get("publish.no_repost_clips", [])
+        if not isinstance(ids, list) or any(isinstance(c, bool) or not isinstance(c, (int, str)) for c in ids):
+            return True
+        return str(clip_id) in {str(c) for c in ids}
+
     def _in_flight(self, clip_id) -> bool:
         """An upload of this clip may still need its file (or the publisher or an outside sender says so)."""
+        if self._protected(clip_id):
+            return True
         if any(self._open(r) for r in self._deliveries(clip_id)):
             return True
         return self.publisher_holds(clip_id) or bool(self._external_hold(clip_id))
@@ -387,6 +397,8 @@ class Maintenance:
 
     def _removable(self, clip_id) -> bool:
         """May this clip's files be deleted now? Posted and settled, or rejected by the user with nothing waiting."""
+        if self._protected(clip_id):
+            return False
         if self._posted(clip_id):
             return not (self.publisher_holds(clip_id) or self._external_hold(clip_id))
         return self._rejected(clip_id) and not self._in_flight(clip_id) and not any(
@@ -850,7 +862,8 @@ class Maintenance:
             at each removal."""
             cid = u["clip_id"]
             if cid not in holds:
-                holds[cid] = ("an upload of this clip may still need its files" if self.publisher_holds(cid)
+                holds[cid] = ("it is on the owner's no-repost list; its files are kept" if self._protected(cid)
+                              else "an upload of this clip may still need its files" if self.publisher_holds(cid)
                               else self._external_hold(cid))
                 if holds[cid]:
                     held.append({"clip_id": cid, "why": holds[cid]})
@@ -997,6 +1010,8 @@ class Maintenance:
         """Why a clip action may not run now ("" = it may). Checked again right before each removal."""
         if a.clip_id is None:
             return ""
+        if self._protected(a.clip_id):
+            return "it is on the owner's no-repost list; its files are kept"
         asked = a.action == "delete_clip" and a.reason.startswith("you asked to clean up")
         if a.action == "delete_clip" and a.reason.startswith(UNPOSTED_REASON):
             if not self._unposted_done(a.clip_id):
