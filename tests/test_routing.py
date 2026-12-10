@@ -292,6 +292,24 @@ def test_siege_routes_only_with_the_real_built_in_format_chosen_and_otherwise_wa
     assert decide(siege, channel="gta-vi", docs=docs) == {"by": "channel", "format_id": "gta-vi"}  # pinned
 
 
+def test_league_routes_only_when_ticked_and_other_games_route_as_before():
+    from live_clipper import formats
+
+    docs = {f: formats.builtin_doc(f) for f in routing.GAMES}
+    lol = {**LIVE, "category": "League of Legends"}
+    got = decide(lol, chosen=list(routing.GAMES), docs=docs)
+    assert got == {"by": "category", "format_id": "league-of-legends", "category": "League of Legends"}
+    held = decide(lol, chosen=[g for g in routing.GAMES if g != "league-of-legends"], docs=docs)  # not ticked
+    assert held["format_id"] == routing.HELD and "League of Legends, which is not chosen" in held["held"]
+    assert decide(lol, channel="gta-vi", docs=docs) == {"by": "channel", "format_id": "gta-vi"}  # pinned
+    rift = decide({**lol, "category": "League of Legends: Wild Rift"}, chosen=list(routing.GAMES), docs=docs)
+    assert rift["format_id"] == routing.HELD and "no chosen format matches" in rift["held"]
+    for cat, fid in (("Fortnite", "fortnite"), ("Just Chatting", "just-chatting")):  # unchanged by League
+        assert decide({**LIVE, "category": cat}, chosen=list(routing.GAMES), docs=docs)["format_id"] == fid
+    titled = decide({**LIVE, "title": "league of legends later"}, chosen=list(routing.GAMES), docs=docs)
+    assert "point to different games" in titled["held"]  # a title naming League holds a Fortnite capture
+
+
 def test_a_routed_just_chatting_capture_starts_with_its_presets_talk_layout(tmp_path):
     import asyncio
     import time

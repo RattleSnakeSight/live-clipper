@@ -29,7 +29,7 @@ def test_only_the_official_just_chatting_category_matches_and_the_title_never_do
     post = JC.posting.caption_template + " ".join(JC.posting.hashtags)
     assert "#JustChatting" in post and "GTA" not in post and "Gameplay" not in post
     assert JC.editorial.content == "talk" and JC.scoring.min_score == 2.6
-    for gid in ("gta-vi", "fortnite", "marvel-rivals", "rainbow-six-siege"):
+    for gid in ("gta-vi", "fortnite", "marvel-rivals", "rainbow-six-siege", "league-of-legends"):
         assert formats.validate_format(formats.builtin_doc(gid)).editorial.content == "game"
 
 

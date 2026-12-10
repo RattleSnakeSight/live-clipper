@@ -14,7 +14,8 @@ from __future__ import annotations
 import re
 
 KEY = "formats.routing"  # {"on": bool, "ids": [...]} in one row: a save never leaves a half-changed choice
-GAMES = ("gta-vi", "fortnite", "marvel-rivals", "rainbow-six-siege", "just-chatting")  # routable formats
+GAMES = ("gta-vi", "fortnite", "marvel-rivals", "rainbow-six-siege", "league-of-legends",
+         "just-chatting")  # routable formats
 HELD = "unrouted"  # the neutral built-in format of a held capture: no game words, titles or hashtags
 
 

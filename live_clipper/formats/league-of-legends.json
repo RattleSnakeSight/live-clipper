@@ -1,0 +1,404 @@
+{
+  "id": "league-of-legends",
+  "name": "League of Legends",
+  "version": 1,
+  "description": "Optional selection format: League of Legends gameplay, opinions and chat reactions. Review only: every clip waits for a person, because the live category alone cannot tell League from another game the stream switched to.",
+  "labels": {
+    "game": "League of Legends",
+    "game_short": "League",
+    "game_title": "League of Legends"
+  },
+  "match": {
+    "platforms": [],
+    "title_regex": "(?i)\\bleague\\s+of\\s+legends\\b(?!\\W*wild\\s*rift)",
+    "category_regex": "(?i)^\\W*league\\s+of\\s+legends\\W*$",
+    "category_evidence": true,
+    "gate_on_title": true
+  },
+  "topic_states": {
+    "title": "live_league",
+    "category": "live_league_category",
+    "archive": "archive_league_category",
+    "off_topic": "live_off_topic",
+    "unverified": "unverified"
+  },
+  "evidence_keys": {
+    "vod_metadata": "league_metadata",
+    "mentions": "league_mentions"
+  },
+  "detector": {
+    "sensitivity": "medium",
+    "presets": {
+      "low": [
+        3.0,
+        8,
+        10.0
+      ],
+      "medium": [
+        2.2,
+        5,
+        6.0
+      ],
+      "high": [
+        1.6,
+        3,
+        4.0
+      ]
+    },
+    "per_user_cap": 2,
+    "window": 10.0,
+    "reaction_delay": 4.0,
+    "baseline_seconds": 300.0,
+    "baseline_floor": 3.0,
+    "merge_gap": 8.0,
+    "distinct_gap": 15.0,
+    "warmup": 20.0,
+    "max_burst": 90.0,
+    "ratio": null,
+    "min_unique": null,
+    "min_abs": null
+  },
+  "window": {
+    "pre": 18.0,
+    "post": 12.0
+  },
+  "keywords": {
+    "strong": "\\bleague\\s+of\\s+legends\\b(?!\\s*wild\\s*rift)|\\bleague\\s+(?:game|games|client|patch|account|player|players)\\b",
+    "game_terms": "\\b(penta\\s*kill|pentakill|penta|quadra\\s*kill|quadra|triple\\s+kill|double\\s+kill|solo\\s*kill\\w*|first\\s+blood|shut\\s*down|baron|nashor|dragons?|drakes?|elder|rift\\s*herald|herald|void\\s*grubs|grubs|atakhan|tower\\s*dive\\w*|dive\\w*|outplay\\w*|gank\\w*|flash\\w*|ult|ults|ulted|ultimate|team\\s*fight\\w*|inhib\\w*|nexus|turrets?|towers?|jungl\\w*|smite\\w*|minions?|wards?|warding|lane|laning|mid\\s*lane|top\\s*lane|bot\\s*lane|adc|supp|support|champs?|champions?|items?|ranked|lp|elo|summoner\\w*|ignite|teleport|robo\\w*|torre|torres|campe\\w*|dragones?)\\b",
+    "greet_speech": "\\b(what'?s up|wassup|hello|hi chat|hey chat|good (?:morning|evening|afternoon|night)|welcome|i'?m back|we'?re back|sorry (?:i'?m|for being) late|starting soon|let me (?:set|get)|food|eat|eating|slept|sleep|hours today|bathroom|can you hear|mic|hola|buenas|bienvenid\\w*|que tal|ya estoy|comida|dormi\\w*)\\b",
+    "greet_chat": "^(hi+|hey+|hello+|yo+|sup|hola+|buenas|wb|gm|o7|first|late|back|morning|holi+|welcome)\\b|\\b(late as always|king is back|is back|starts stream|starting soon|good morning|buenos dias|hola chat|hi chat|hello chat|welcome back)\\b",
+    "react_chat": "\\b(lol+|lmao+|lmfao|kekw|omegalul|lul|no way|wtf|pog\\w*|w+|clip\\s*it|jaja\\w*|xd+|insane|holy|no+o+|dead|bro+|que locura|no manches|omg|clutch|gg|penta|outplayed|diff)\\b"
+  },
+  "editorial": {
+    "content": "game",
+    "opening_s": 600.0,
+    "min_setup_s": 5.0,
+    "min_payoff_s": 3.0,
+    "gameplay_ratio": 0.5,
+    "camera_view_face_h": 0.3,
+    "opinion_words": 14,
+    "opinion_span_s": 12.0,
+    "statement_max_greeting": 0.3,
+    "surge_min_messages": 4,
+    "surge_greeting_share": 0.4,
+    "surge_max_reaction_share": 0.25,
+    "reaction_share": 0.25,
+    "speech_greeting_share": 0.2,
+    "face_dominant_ratio": 0.5,
+    "static_ratio": 0.6,
+    "min_pairs": 2,
+    "visual": {
+      "cols": 8,
+      "rows": 6,
+      "flat_std": 4.0,
+      "ncc": 0.6,
+      "active_frac": 0.35,
+      "static_frac": 0.1,
+      "min_usable": 0.5
+    }
+  },
+  "scoring": {
+    "fresh_half_life_h": 12.0,
+    "neutral_reaction": 1.0,
+    "min_score": 3.0
+  },
+  "language": {
+    "prefs": [
+      "auto",
+      "en",
+      "es"
+    ],
+    "names": {
+      "en": "English",
+      "es": "Spanish"
+    },
+    "min_window_prob": 0.5,
+    "speech_prompt": {
+      "en": "League of Legends, pentakill, Baron Nashor, dragon, Rift Herald, gank, flash, ult, teamfight, tower dive, inhibitor, Nexus, jungler, solo kill, outplayed.",
+      "es": "League of Legends, pentakill, Barón Nashor, dragón, Heraldo, gankeo, flash, ulti, teamfight, torre, inhibidor, Nexo, jungla, solo kill."
+    }
+  },
+  "titles": {
+    "max_len": 70,
+    "separator": " — ",
+    "phrase_max": 48,
+    "languages": [
+      "en",
+      "es"
+    ],
+    "actions": [
+      {
+        "key": "penta",
+        "priority": 9,
+        "regex": "\\bpenta\\s*(?:kill)?\\b|\\bquadra\\s*(?:kill)?\\b|\\bpentakill\\b|\\bquadrakill\\b"
+      },
+      {
+        "key": "steal",
+        "priority": 8,
+        "regex": "\\b(?:baron|nashor|dragon|drake|elder|herald|smite)\\s+steal\\w*\\b|\\bst(?:ole|eal)\\s+(?:the\\s+)?(?:baron|nashor|dragon|drake|elder|herald)\\b|\\brob[oó]\\s+(?:el\\s+)?(?:bar[oó]n|drag[oó]n)\\b"
+      },
+      {
+        "key": "outplay",
+        "priority": 8,
+        "regex": "\\boutplay(?:ed|s|ing)?\\b|\\b1v[2-5]\\b|\\bone v (?:two|three|four|five)\\b|\\bsolo\\s*kill(?:ed|s)?\\b"
+      },
+      {
+        "key": "teamfight",
+        "priority": 7,
+        "regex": "\\bteam\\s*fights?\\b|\\bteam\\s*wipe\\b|\\baced\\b|\\btriple\\s+kill\\b"
+      },
+      {
+        "key": "objective",
+        "priority": 6,
+        "regex": "\\bbaron\\b|\\bnashor\\b|\\bdragons?\\b|\\bdrakes?\\b|\\belder\\b|\\bherald\\b|\\binhib(?:itor)?s?\\b|\\bnexus\\b|\\bbar[oó]n\\b|\\bdrag[oó]n\\b|\\bnexo\\b"
+      },
+      {
+        "key": "dive",
+        "priority": 6,
+        "regex": "\\b(?:tower|turret)\\s*div(?:e|ed|es|ing)\\b|\\bdiv(?:e|ed|ing)\\s+(?:under|the)\\s+(?:tower|turret)\\b"
+      },
+      {
+        "key": "gank",
+        "priority": 6,
+        "regex": "\\bgank(?:ed|s|ing)?\\b|\\bgankeo\\b"
+      },
+      {
+        "key": "glitch",
+        "priority": 6,
+        "regex": "\\bglitch(?:ed|y)?\\b|\\bbug(?:ged)?\\b"
+      }
+    ],
+    "context_actions": [],
+    "context_rules": [],
+    "stars_regex": "(?!x)x",
+    "stars_fallback_regex": "(?!x)x",
+    "numbers": {
+      "one": 1,
+      "two": 2,
+      "three": 3,
+      "four": 4,
+      "five": 5,
+      "uno": 1,
+      "dos": 2,
+      "tres": 3,
+      "cuatro": 4,
+      "cinco": 5
+    },
+    "vehicles": {},
+    "places": [],
+    "place_exclusions": [],
+    "templates": {
+      "en": {
+        "penta": [
+          "Pentakill secured",
+          "The penta nobody saw coming",
+          "Five for five",
+          "Pentakill secured"
+        ],
+        "steal": [
+          "Objective stolen at the last second",
+          "Smite steal under pressure",
+          "The steal that flipped the game",
+          "Objective stolen at the last second"
+        ],
+        "outplay": [
+          "Outplayed in one move",
+          "Solo kill outplay",
+          "Flash, ult, outplayed",
+          "Outplayed in one move"
+        ],
+        "teamfight": [
+          "Teamfight that decided the game",
+          "Winning the teamfight",
+          "The whole team wiped",
+          "Teamfight that decided the game"
+        ],
+        "objective": [
+          "Fight for the objective",
+          "Baron on the line",
+          "Securing the objective",
+          "Fight for the objective"
+        ],
+        "dive": [
+          "Tower dive gone wild",
+          "Diving under tower",
+          "All in under their tower",
+          "Tower dive gone wild"
+        ],
+        "gank": [
+          "The gank nobody expected",
+          "Perfect gank",
+          "Ganked out of nowhere",
+          "The gank nobody expected"
+        ],
+        "glitch": [
+          "Wild glitch in the match",
+          "The game glitches out",
+          "Something broke",
+          "Wild glitch in the match"
+        ]
+      },
+      "es": {
+        "penta": [
+          "Pentakill asegurada",
+          "La penta que nadie esperaba",
+          "Cinco de cinco",
+          "Pentakill asegurada"
+        ],
+        "steal": [
+          "Objetivo robado en el último segundo",
+          "Robo con smite bajo presión",
+          "El robo que cambió la partida",
+          "Objetivo robado en el último segundo"
+        ],
+        "outplay": [
+          "Outplay en un movimiento",
+          "Solo kill de manual",
+          "Flash, ulti y outplay",
+          "Outplay en un movimiento"
+        ],
+        "teamfight": [
+          "La teamfight que decidió la partida",
+          "Ganando la teamfight",
+          "Todo el equipo cayó",
+          "La teamfight que decidió la partida"
+        ],
+        "objective": [
+          "Pelea por el objetivo",
+          "El barón en juego",
+          "Asegurando el objetivo",
+          "Pelea por el objetivo"
+        ],
+        "dive": [
+          "Dive bajo torre de locos",
+          "Entrando bajo torre",
+          "Todo o nada bajo su torre",
+          "Dive bajo torre de locos"
+        ],
+        "gank": [
+          "El gankeo que nadie esperaba",
+          "Gankeo perfecto",
+          "Gankeado de la nada",
+          "El gankeo que nadie esperaba"
+        ],
+        "glitch": [
+          "Un bug loco en la partida",
+          "El juego se rompe",
+          "Algo se rompió",
+          "Un bug loco en la partida"
+        ]
+      }
+    },
+    "context_text": {
+      "en": {},
+      "es": {}
+    },
+    "reactions": [
+      {
+        "key": "laugh",
+        "patterns": [
+          "(?i)\\bLUL\\w*|\\bOMEGALUL|\\bKEKW?\\b|\\blmf?ao\\b|\\blol\\b|\\bhaha+|\\bjaja+|😂|🤣|\\bXD+\\b"
+        ],
+        "text": {
+          "en": "chat loses it",
+          "es": "el chat se muere"
+        }
+      },
+      {
+        "key": "shock",
+        "patterns": [
+          "(?i)\\bno way\\b|\\bwtf\\b|\\bomg\\b|\\bmonka\\w+|😱|😳|\\bwhat\\b\\?*|\\bno puede ser\\b|\\bqu[eé] co[nñ]o\\b|\\bdios\\b"
+        ],
+        "text": {
+          "en": "chat can't believe it",
+          "es": "el chat no se lo cree"
+        }
+      },
+      {
+        "key": "hype",
+        "patterns": [
+          "(?i)\\bpog\\w*|\\bhype\\b|\\bletsgo+\\b|\\bclip (?:it|that)\\b|🔥|🙌|\\bvamos+\\b|\\bbrutal\\b|\\bclipea\\w*",
+          "\\bW\\b"
+        ],
+        "text": {
+          "en": "chat goes wild",
+          "es": "el chat enloquece"
+        }
+      },
+      {
+        "key": "rip",
+        "patterns": [
+          "(?i)\\brip\\b|\\bF\\b|\\bded\\b|o7"
+        ],
+        "text": {
+          "en": "chat pays respects",
+          "es": "el chat se despide"
+        }
+      }
+    ],
+    "reaction_min": 2,
+    "reaction_divisor": 8,
+    "stop_words": [
+      "a",
+      "an",
+      "and",
+      "at",
+      "but",
+      "chat",
+      "for",
+      "i",
+      "i'm",
+      "im",
+      "in",
+      "is",
+      "it",
+      "just",
+      "like",
+      "me",
+      "my",
+      "of",
+      "oh",
+      "ok",
+      "okay",
+      "on",
+      "or",
+      "so",
+      "that",
+      "the",
+      "they",
+      "this",
+      "to",
+      "was",
+      "we",
+      "with",
+      "yeah",
+      "you"
+    ],
+    "fallback": {
+      "en": {
+        "clip": "Clip from the stream",
+        "moment_suffix": " moment",
+        "at": "at "
+      },
+      "es": {
+        "clip": "Clip del directo",
+        "moment_suffix": "",
+        "at": "en "
+      }
+    }
+  },
+  "posting": {
+    "caption_template": "{title}. Gameplay by {creator} on {platform}. #LeagueOfLegends #GamingClips",
+    "hashtags": [
+      "#LeagueOfLegends",
+      "#GamingClips"
+    ]
+  },
+  "output": {
+    "decision": "hold",
+    "preset_id": null,
+    "title_template": null,
+    "caption_style": null,
+    "destinations": null
+  }
+}

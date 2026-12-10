@@ -15,7 +15,7 @@ from live_clipper.captions import asr
 from live_clipper.db import Database
 from live_clipper.pipeline import Selection
 
-NEW = ("fortnite", "marvel-rivals", "rainbow-six-siege", "just-chatting")
+NEW = ("fortnite", "marvel-rivals", "rainbow-six-siege", "just-chatting", "league-of-legends")
 
 
 def _db(tmp_path):
@@ -28,7 +28,8 @@ def test_both_formats_are_offered_and_gta_vi_stays_the_default(tmp_path):
     d = _db(tmp_path)
     formats.seed(d)
     assert [f["id"] for f in formats.list_formats(d)] == ["fortnite", "gta-vi", "just-chatting",
-                                                       "marvel-rivals", "rainbow-six-siege"]
+                                                       "league-of-legends", "marvel-rivals",
+                                                       "rainbow-six-siege"]
     assert formats.active_id(d) == "gta-vi"
 
 
@@ -85,11 +86,66 @@ def test_siege_is_matched_by_its_name_only_never_by_other_rainbow_six_games_or_t
     assert "#RainbowSixSiege" in post and "Fortnite" not in post and "GTA" not in post
 
 
+def test_league_is_matched_by_its_official_category_only_never_wild_rift_tft_or_another_league():
+    lol = formats.validate_format(formats.builtin_doc("league-of-legends"))
+    for cat in ("League of Legends", "league of legends"):
+        assert formats.category_matches(cat, lol), cat
+    for cat in ("League of Legends: Wild Rift", "Teamfight Tactics", "Legends of Runeterra", "Rocket League",
+                "Fortnite", "Just Chatting", "Rainbow Six Siege", ""):
+        assert not formats.category_matches(cat, lol), cat
+    for fid in ("gta-vi", "fortnite", "marvel-rivals", "rainbow-six-siege", "just-chatting"):
+        other = formats.validate_format(formats.builtin_doc(fid))
+        assert not formats.category_matches("League of Legends", other), fid  # routing finds one match only
+    assert formats.title_matches("League of Legends ranked to master", lol)
+    for title in ("Rocket League grind", "premier league watch party", "lol chill stream",
+                  "League of Legends Wild Rift mobile"):
+        assert not formats.title_matches(title, lol), title
+    strong = formats.rx(lol.keywords.strong)
+    assert strong.search("back on league of legends tonight") and strong.search("one more league game")
+    for no in ("lol that was funny", "premier league tonight", "rocket league later", "we should team up"):
+        assert not strong.search(no), no
+
+
+def test_league_game_words_are_speech_evidence_and_titles_use_league_wording_only():
+    from live_clipper import editorial
+
+    lol = formats.validate_format(formats.builtin_doc("league-of-legends"))
+    def said(text):
+        return {"segments": [{"start": 0, "end": 6, "text": text}]}
+
+    sp = editorial.speech_evidence(said("they gank mid, I flash ult, we win the teamfight and take baron, "
+                                        "then dive the inhib tower"), lol)
+    assert sp["game_terms"] >= 7 and sp["league_mentions"] == []  # vocabulary hints; only the name identifies
+    named = editorial.speech_evidence(said("league of legends"), lol)
+    assert [m["term"] for m in named["league_mentions"]] == ["league of legends"]
+    for text, expect in (("we stole the baron with smite", "stolen"), ("outplayed him one v two", "outplay"),
+                         ("huge teamfight at dragon", "teamfight"), ("they keep ganking top", "gank"),
+                         ("we tower dive their support", "tower dive")):
+        title = titles.make_title(said(text), ["lol", "kekw"], "chat_spike", lang="en", fmt=lol)
+        assert expect in title.lower(), (text, title)
+    for lang in lol.titles.languages:
+        words = " ".join(" ".join(t) for t in lol.titles.templates[lang].values()).lower()
+        words += " " + lol.posting.caption_template.lower() + " " + " ".join(lol.posting.hashtags).lower()
+        words += " " + lol.language.speech_prompt[lang].lower()
+        for leak in ("gta", "los santos", "fortnite", "victory royale", "storm", "siege", "defuse", "marvel"):
+            assert leak not in words, (lang, leak)
+    assert lol.posting.hashtags == ["#LeagueOfLegends", "#GamingClips"]
+
+
+def test_league_is_review_only_a_person_decides_every_clip():
+    lol = formats.validate_format(formats.builtin_doc("league-of-legends"))
+    assert lol.output.decision == "hold"  # the category alone cannot tell League from the game switched to
+    qualified = {"state": "approved", "source": "category", "detail": "League of Legends gameplay"}
+    assert formats.apply_decision(qualified, lol)["state"] == "unknown"
+    assert lol.window.pre == 18.0 and lol.window.post == 12.0 and lol.scoring.min_score == 3.0
+
+
 def test_titles_post_text_and_speech_words_carry_no_gta_leftovers():
     for fid, said, expect in (
         ("fortnite", "we got the victory royale chat", "Victory Royale"),
         ("marvel-rivals", "full team wipe with that ult", "team wipe"),
         ("rainbow-six-siege", "chat i just aced the whole round", "ace"),
+        ("league-of-legends", "chat that was a pentakill", "penta"),
     ):
         fmt = formats.validate_format(formats.builtin_doc(fid))
         tr = {"segments": [{"start": 0, "end": 3, "text": said}]}

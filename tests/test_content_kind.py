@@ -91,9 +91,11 @@ def test_a_category_names_the_kind_only_when_it_is_known():
     assert K.category_kind("Just Chatting") == "chat" and K.category_kind("IRL") == "irl"
     assert K.category_kind("Marvel Rivals") == "game" and K.category_kind("Grand Theft Auto VI") == "game"
     assert K.category_kind("Podcasts & Talk Shows") == "chat"
-    for unknown in ("", "unknown", "Science & Technology", "League of Legends"):  # not configured: not a game
+    for unknown in ("", "unknown", "Science & Technology", "Valorant"):  # not configured: not a game
         assert K.category_kind(unknown) is None, unknown
-    assert K.category_kind("League of Legends", games=[r"(?i)league of legends"]) == "game"
+    assert K.category_kind("Valorant", games=[r"(?i)valorant"]) == "game"
+    assert K.category_kind("League of Legends") == "game"  # a built-in game format
+    assert K.category_kind("League of Legends: Wild Rift") is None
     res = run(frames(16, "busy"), faces_at(), category="Science & Technology")
     assert res["kind"] == "uncertain" and "not a configured game" in res["segments"][0]["reasons"][-1]
 
