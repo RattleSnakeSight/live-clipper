@@ -428,7 +428,13 @@ class EditService:
 
     def __init__(self):
         self.engine: EditEngine | None = None
+        self.ctx = None   # set by start(); a test or tool may attach an engine without one
         self.router = self._router()
+
+    def _heartbeat(self) -> dict | None:
+        """The companion sender's last report, or None before the service has its app context."""
+        from .publish.social import Social
+        return Social(self.ctx).read()[1] if self.ctx is not None else None
 
     async def start(self, ctx) -> None:
         ff = ctx.settings.get("ffmpeg_path")
@@ -795,7 +801,7 @@ class EditService:
             nothing."""
             from .clip_trail import trail
             from .logging_setup import redact
-            from .publish.social import Social, clip_receipts
+            from .publish.social import clip_receipts
 
             c, store = self._clip(cid), self._e().store
             try:
@@ -814,7 +820,7 @@ class EditService:
             except Exception:  # noqa: BLE001
                 cl = []
             keep = ("owner", "network", "pending", "occupies", "post_time", "state", "status", "reason")
-            rc = clip_receipts(Social(self.ctx).read()[1], cid)  # read-only, from the folder the sender names
+            rc = clip_receipts(self._heartbeat(), cid)  # read-only, from the folder the sender names
             return trail(c, ds, [{k: r[k] for k in keep if k in r} for r in cl], time.time(), rc)
 
         @r.get("/api/clips/{cid}/media/{kind}")
@@ -1073,10 +1079,9 @@ class EditService:
     def _posting(self, c: dict) -> dict:
         """Where this clip stands on each platform it is meant for, from recorded evidence only."""
         from .posting_status import collect
-        from .publish.social import Social
 
         store = self._e().store
-        return collect(store.q, c, store.channel(c["channel_id"]), Social(self.ctx).read()[1])
+        return collect(store.q, c, store.channel(c["channel_id"]), self._heartbeat())
 
 
 def _404(what: str):
