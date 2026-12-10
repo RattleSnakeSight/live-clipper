@@ -641,7 +641,7 @@ class EditService:
             from . import attention as AT
             from . import subtitle_review as SR
             from .logging_setup import redact
-            from .publish.social import Social
+            from .publish.social import Social, seen_at
 
             e, now = self._e(), time.time()
             sql = ("SELECT id, provider, label, status, enabled, status_detail FROM publish_destinations "
@@ -670,9 +670,11 @@ class EditService:
                         waiting = e.store.q("SELECT count(*) AS n FROM local_english_claims WHERE pending=1")
                     except Exception:  # noqa: BLE001
                         waiting = []
-                    route = {"status": status, "alive": social._alive(hb), "issue": (hb or {}).get("issue"),
+                    alive = social._alive(hb)  # a stale heartbeat's issue is old news: it is not reporting
+                    route = {"status": status, "alive": alive, "seen_at": seen_at(hb),
+                             "issue": (hb or {}).get("issue") if alive else None,
                              "owned": sorted(social._registered() | social._named(hb)),
-                             "posting": sorted(social._posting(hb)) if social._alive(hb) else [],
+                             "posting": sorted(social._posting(hb)) if alive else [],
                              "waiting": int(waiting[0]["n"]) if waiting else 0,
                              "paused": (hb or {}).get("paused")}  # written by the sender's own pause command
             except Exception:  # noqa: BLE001 - no sender tables (a test setup): nothing to say about it

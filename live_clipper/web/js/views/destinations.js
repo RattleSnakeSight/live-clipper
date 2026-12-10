@@ -3,7 +3,7 @@
 // Connecting or checking an account never posts anything. The test destination posts nothing at all.
 
 import { ApiError, get, list, post, put } from '../api.js';
-import { busy, choiceGroup, clear, confirmDialog, h, selectField, setError, switchField, textField, titleRow, toast } from '../ui.js';
+import { ago, busy, choiceGroup, clear, confirmDialog, h, selectField, setError, switchField, textField, titleRow, toast } from '../ui.js';
 import { agentPanel } from '../agent.js';
 import { announceChanges, copyRow, extLink, focusCard, guidedField, intentSwitch, moreDetails, nextAction, recoverList, redraw,
   refreshOnReturn, rememberRoute, rememberedRoute, savedNames, signInNote, stepList, swapIfChanged, swapPanel } from '../connect.js';
@@ -110,7 +110,8 @@ export async function render(main, params) {
     not_connected: 'Not connected. This is the preferred route, but no sender has reported in. You can skip it and use the direct cards below.',
     skipped: 'Skipped. Instagram and TikTok are posted directly (see their cards below), or not at all.' };
   let socialShown = null;                         // what the panel shows, so a look redraws it only on a change
-  const socialSig = (s) => JSON.stringify(s && [s.preference, s.state, s.networks, s.owned, s.confirmed, s.unconfirmed]);
+  const socialSig = (s) => JSON.stringify(s && [s.preference, s.state, s.networks, s.owned, s.confirmed, s.unconfirmed,
+    s.seen_at && ago(s.seen_at)]);           // the age as shown: a redraw at most once a minute
   function drawSocial(s) {
     socialShown = socialSig(s);
     // a redraw keeps the customer's place: the keyboard focus stays in the panel and an opened section stays open
@@ -136,7 +137,8 @@ export async function render(main, params) {
       h('p', {}, 'Metricool is a separate scheduling service. A small sender program on this computer hands it your clips, and Metricool posts them to Instagram and TikTok. Live Clipper never signs in to Metricool itself. YouTube is always posted directly from here. ',
         extLink({ url: 'https://metricool.com', label: 'Open metricool.com' })),
       h('p', { class: 'small', role: 'status' }, SOCIAL_STATE[s.state] || ''),
-      s.state === 'connected' ? h('p', { class: 'small' }, `Networks it posts now: ${s.networks.join(', ')}. Connected means the sender reported in within the last 10 minutes. Whether a clip is posted still depends on the posting mode, your rules and the clip.`) : null,
+      s.state === 'connected' ? h('p', { class: 'small' }, `Networks it posts now: ${s.networks.join(', ')}. Connected means the sender sent a verified report in the last 15 minutes. Whether a clip is posted still depends on the posting mode, your rules and the clip.`) : null,
+      s.seen_at ? h('p', { class: 'small', id: 'sr-seen' }, `Last report from the sender: ${ago(s.seen_at)}.${s.state === 'connected' ? '' : ' A sender with no verified report for 15 minutes is treated as not running.'}`) : null,
       (done || open) ? h('p', { class: 'small' }, `Posts the sender has recorded: ${[done, open].filter(Boolean).join('; ')}. Only its own receipts count here, never direct or test posts.`) : null,
       group.el,
       moreDetails('What a clean install needs', [{ title: 'Bring', items: s.needs }]));

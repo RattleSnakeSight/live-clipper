@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
 import pytest
 from conftest import DONE, MockServer
@@ -488,6 +489,22 @@ def test_a_verified_sender_is_shown_as_connected_with_only_its_own_receipts(serv
     expect(panel).to_contain_text("Connected: the local sender is running and verified")
     expect(panel).to_contain_text("instagram: 2 confirmed")
     expect(panel).to_contain_text("never direct or test posts")
+
+
+def test_the_panel_shows_when_the_sender_last_reported_and_a_silent_one_is_not_running(server, make_page):
+    srv = server(social_sender={"networks": ["instagram", "tiktok"], "at": time.time() - 5})
+    page = open_page(make_page, srv, "destinations")
+    panel = page.locator("#social-route")
+    expect(panel).to_contain_text("sent a verified report in the last 15 minutes")
+    expect(panel.locator("#sr-seen")).to_have_text("Last report from the sender: just now.")
+    silent = {"sender": {"networks": [], "owned": ["instagram", "tiktok"], "at": time.time() - 20 * 60}}
+    assert page.request.put(f"{srv.url}/api/_mock/social", data=silent).ok
+    page.evaluate("() => window.dispatchEvent(new Event('focus'))")
+    expect(panel.locator("#sr-seen")).to_have_text(
+        "Last report from the sender: 20 min ago. A sender with no verified report for 15 minutes is "
+        "treated as not running.")
+    expect(panel).not_to_contain_text("Connected: the local sender")
+    assert not page.js_errors
 
 
 @pytest.mark.parametrize("sender, counted, through, kept", [

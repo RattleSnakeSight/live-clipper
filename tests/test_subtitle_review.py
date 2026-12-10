@@ -326,3 +326,8 @@ def test_polling_the_notifications_bell_changes_nothing_stored(api):  # noqa: F8
     assert stored() == before  # ownership is not recorded by looking
     route = [i for i in got["items"] if i["key"] == "route"]
     assert route and route[0]["type"] == "Posting route unavailable"
+    old = time.time() - 20 * 60  # the sender stopped; its last file still names an old problem
+    hb.update(at=old, networks=["instagram", "tiktok"], issue="check_planner")
+    (eng.paths.state / "social-sender.json").write_text(json.dumps(hb), encoding="utf-8")
+    route = [i for i in c.get("/api/attention").json()["items"] if i["key"] == "route"]
+    assert route[0]["type"] == "Posting route not reporting" and abs(route[0]["at"] - old) < 1

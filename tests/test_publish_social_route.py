@@ -71,6 +71,25 @@ def test_a_verified_fresh_sender_makes_it_connected_and_a_stale_or_unverified_on
     assert route(c)["state"] == "held"                                  # a timestamp in the future never passes
 
 
+def test_a_heartbeat_older_than_15_minutes_is_a_sender_that_is_not_running_and_its_age_is_shown(app):
+    ctx, _, c = app
+    halted = time.time() - 6 * 60                                       # a halted sender beats every 5 minutes
+    heartbeat(ctx, at=halted)
+    r = route(c)
+    assert r["state"] == "connected" and abs(r["seen_at"] - halted) < 1   # one beat late does not flap
+    heartbeat(ctx, at=time.time() - 14 * 60)
+    assert route(c)["state"] == "connected"
+    stopped = time.time() - 16 * 60                                     # it stopped; its last file still says verified
+    heartbeat(ctx, at=stopped)
+    r = route(c)
+    assert r["state"] == "held" and r["networks"] == [] and abs(r["seen_at"] - stopped) < 1
+    for bad in ("soon", 10**1000, True, None):
+        heartbeat(ctx, at=bad)
+        assert route(c)["seen_at"] is None
+    (ctx.paths.state / "social-sender.json").unlink()
+    assert route(c)["seen_at"] is None
+
+
 def test_only_the_users_skip_hands_the_networks_back_never_the_heartbeat_going_away(app):
     ctx, _, c = app
     heartbeat(ctx)

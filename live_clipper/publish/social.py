@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import sqlite3
 import threading
@@ -37,7 +38,9 @@ log = logging.getLogger(__name__)
 NETWORKS = ("instagram", "tiktok")
 ROUTES = ("metricool", "direct")
 SENDER = "metricool"
-FRESH_S = 600.0
+# The sender writes its heartbeat once per pass: about every 20 s, every 300 s while it is halted. 3 x 300 s, so a
+# halted but running sender never flaps to "not running"; an older heartbeat means it stopped (or cannot write).
+FRESH_S = 900.0
 SKEW_S = 60.0
 HEARTBEAT = "social-sender.json"
 OWNED = "social.owned"                                 # app_state: networks a verified sender registered
@@ -80,6 +83,16 @@ def confirmed(hb: dict | None, cid: int) -> dict[str, dict]:
     """{network: receipt} for this clip's receipts that prove a public post: accepted, PUBLISHED and a link to the
     post itself. A draft, ERROR, uncertain, unreadable or missing receipt, or no receipts folder, proves nothing."""
     return {r["network"]: r for r in clip_receipts(hb, cid) if r.get("state") == "accepted" and r.get("url")}
+
+
+def seen_at(hb: dict | None) -> float | None:
+    """When the sender last wrote its heartbeat (epoch seconds), or None when the file says nothing usable."""
+    v = (hb or {}).get("at")
+    try:
+        t = float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    except OverflowError:
+        return None
+    return t if t is not None and math.isfinite(t) else None
 
 
 def clip_receipts(hb: dict | None, cid: int) -> list[dict]:
@@ -251,6 +264,6 @@ class Social:
         # it ever registered, which the app keeps off its direct route; one it does not post now stays owned and is
         # not reported as posted through it.
         return {"preference": pref, "state": state, "networks": now, "owned": owned,
-                "sender": snap[0],
+                "sender": snap[0], "seen_at": seen_at(hb),
                 "label": "Metricool (preferred for Instagram and TikTok)", "needs": NEEDS,
                 "confirmed": confirmed, "unconfirmed": unconfirmed}

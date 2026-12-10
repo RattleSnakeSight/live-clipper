@@ -35,8 +35,8 @@ def _trim(text: str | None, n: int = 160) -> str:
 
 def _route(route: dict | None) -> list[dict]:
     """The Metricool sender, only when posts depend on it (networks it owns, or posts waiting on it).
-    route: {status: ok | missing | unreadable | other, alive, issue, owned: [...], posting: [...], waiting},
-    read without changing anything; None when the user does not use this route."""
+    route: {status: ok | missing | unreadable | other, alive, issue, seen_at, owned: [...], posting: [...],
+    waiting}, read without changing anything; None when the user does not use this route."""
     if not route or not (route.get("owned") or route.get("waiting")):
         return []
     owned = set(route.get("owned") or NETWORK_NAMES)
@@ -93,8 +93,10 @@ def _route(route: dict | None) -> list[dict]:
                 **base,
                 "type": "Posting route not reporting",
                 "kind": "uncertain",
-                "what": f"Posts to {names} wait: the Metricool sender has not reported recently.",
+                "what": f"Posts to {names} wait: no verified report from the Metricool sender in the last 15 "
+                "minutes, so it is treated as not running.",
                 "why": "The app does not know whether it can post now, so it does not send anything there.",
+                "at": route.get("seen_at"),  # its last report
             }
         ]
     if owned - posting:

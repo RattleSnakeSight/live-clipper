@@ -90,8 +90,11 @@ def test_the_posting_route_is_listed_only_when_posts_depend_on_it_and_names_what
         [], [], DESTS[:1], {**ok, "status": "missing", "alive": False, "posting": []}, None, NOW
     )
     assert missing[0]["type"] == "Posting route not reporting" and "missing" in missing[0]["why"]
-    stale = AT.build([], [], DESTS[:1], {**ok, "alive": False, "posting": []}, None, NOW)
+    silent = {**ok, "alive": False, "posting": [], "seen_at": NOW - 1200}
+    stale = AT.build([], [], DESTS[:1], silent, None, NOW)
     assert stale[0]["type"] == "Posting route not reporting" and stale[0]["kind"] == "uncertain"
+    assert "in the last 15 minutes" in stale[0]["what"] and "not running" in stale[0]["what"]
+    assert stale[0]["at"] == NOW - 1200  # when it last reported
     part = AT.build([], [], DESTS[:1], {**ok, "posting": ["tiktok"]}, None, NOW)
     assert part[0]["type"] == "Posting route partly unavailable" and "Instagram" in part[0]["what"]
     assert "TikTok" not in part[0]["what"]  # only the affected network is named

@@ -1088,7 +1088,7 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
         state = ("skipped" if pref != "metricool" else "connected" if named else "held" if owned
                  else "waiting" if sender else "not_connected")
         return {"preference": pref, "state": state, "networks": named, "owned": owned,
-                "confirmed": store.get("social_confirmed", {}),
+                "seen_at": (sender or {}).get("at"), "confirmed": store.get("social_confirmed", {}),
                 "unconfirmed": {}, "label": "Metricool (preferred for Instagram and TikTok)",
                 "needs": ["A Metricool account with your brand and networks connected.", "The local sender program."]}
 

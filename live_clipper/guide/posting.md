@@ -322,8 +322,9 @@ at the top of Destinations keeps four things apart:
 
 - *Preference*: Metricool by default. "Directly, or not at all" skips it; nothing else depends on it.
 - *Connected*: only when the sender itself reports, every few minutes, that the provider showed your selected
-  brand with your connected accounts. An old, future-dated or unverified report does not show Connected;
-  networks already assigned to that sender stay assigned to it.
+  brand with your connected accounts. A report older than 15 minutes means the sender is treated as not
+  running; such a report, a future-dated or an unverified one does not show Connected, and networks already
+  assigned to that sender stay assigned to it. The panel shows when the sender last reported.
 - *The count beside "Post my clips"*: each platform counts once, whichever way it is connected right now:
   its own account on its card, or the sender naming it as posted in a fresh, verified report. A network the
   sender only keeps assigned, or posted to in the past, is not counted, and its card says so. When the
