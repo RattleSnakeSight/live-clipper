@@ -149,6 +149,22 @@ def test_a_saved_check_interval_is_pending_until_the_channel_is_restarted(client
     assert changed["poll_seconds"] == 300 and changed["gate_change_pending"] is False
 
 
+def test_a_channel_shows_when_its_own_format_disagrees_with_the_live_category(client):
+    ch = client.post("/api/channels", json={"url": "twitch.tv/streamer_alpha", "format_id": "gta-vi"}).json()
+    assert ch["format_name"] and ch["format_mismatch"] == ""      # no live answer yet: nothing to compare
+    m = client.svc.engine.monitors[ch["id"]]
+    path = f"/api/channels/{ch['id']}"
+    m.observed = {"state": "live", "title": "hanging out", "category": "Just Chatting"}
+    got = client.get(path).json()
+    assert got["format_mismatch"] == "Just Chatting" and got["format_id"] == "gta-vi"  # shown, pin unchanged
+    m.observed = {"state": "live", "category": "Grand Theft Auto VI"}
+    assert client.get(path).json()["format_mismatch"] == ""
+    m.observed = {"state": "offline", "category": "Just Chatting"}
+    assert client.get(path).json()["format_mismatch"] == ""
+    plain = client.post("/api/channels", json={"url": "kick.com/streamer_beta"}).json()
+    assert plain["format_name"] is None and plain["format_mismatch"] == ""
+
+
 def test_refused_channel_reports_reason(client):
     store = client.svc.store
     cid = store.add_channel("custom", "srt://h:1", "srt://h:1", {"ingest_mode": "vod_only"}, url="srt://h:1")

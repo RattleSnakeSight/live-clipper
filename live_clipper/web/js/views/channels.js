@@ -110,7 +110,10 @@ function row(c, refresh) {
     h('div', { class: 'grow' }, h('div', { class: 'title' }, name),
       h('div', { class: 'small muted' }, `${platformName(c.platform)} · `,
         runsTopicMode(c) ? 'only when the title matches' : 'always watch',
-        c.format_id ? ` · format ${c.format_id}` : ''),
+        c.format_id ? ` · format ${c.format_name || c.format_id}` : ''),
+      c.format_mismatch ? h('div', { class: 'small', dataset: { formatMismatch: '' } },
+        `Format ${c.format_name || c.format_id} does not match the live category ${c.format_mismatch}. `
+        + `Clips are still judged as ${c.format_name || c.format_id}.`) : null,
       c.gate_change_pending ? h('div', { class: 'small' }, pendingWatch(c)) : null,
       chatLine(c.chat)),
     pill(CHANNEL_STATES, c.state),

@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from .config import Settings
 from .engine import Engine, LiveRefused, public_state
+from .formats import category_matches
 from .sources import (
     OFFICIAL,
     PLATFORMS,
@@ -260,6 +261,10 @@ class MonitorService:
         if pub["state"] == "needs_action":
             official_problem = (st.get("official") or {}).get("action_needed")
             fix_link = f"#/sources/{ch['platform']}" if official_problem else f"#/channels/{ch['id']}"
+        # a channel's own format overrules the live category: say so when they disagree (routing unchanged)
+        pin = m.fmt if m and ch["format_id"] and m.fmt.id == ch["format_id"] else None
+        live_cat = next((str(d.get("category") or "") for d in (m.observed, m.watch, m.official)
+                         if d.get("state") == "live" or d.get("live")), "") if pin else ""
         out = {
             "id": ch["id"],
             "url": ch["url"],
@@ -269,6 +274,8 @@ class MonitorService:
             "watch_mode": "topic_gated" if gate.get("enabled") else "ungated",
             "poll_seconds": int(gate.get("poll_seconds") or 120),
             "format_id": ch["format_id"],
+            "format_name": pin.name if pin else None,
+            "format_mismatch": live_cat if live_cat and not category_matches(live_cat, pin) else "",
             "publish_platforms": ch["publish_platforms"],
             "enabled": bool(ch["armed"]),
             **pub,

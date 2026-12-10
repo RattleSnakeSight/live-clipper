@@ -48,3 +48,20 @@ def test_each_channel_says_whether_its_chat_arrives(seeded_server, make_page):
     expect(lines.nth(2)).to_contain_text(STEP)
     expect(page.locator("[data-chat]")).to_have_count(3)  # a channel without a chat reader shows no line
     assert not page.js_errors
+
+
+def test_a_channel_says_when_its_own_format_does_not_match_the_live_category(seeded_server, make_page):
+    page = make_page()
+
+    def add_pin(route):
+        rows = json.loads(route.fetch().text())
+        rows[0].update(format_id="gta-vi", format_name="GTA VI", format_mismatch="Just Chatting")
+        route.fulfill(json=rows)
+
+    page.route("**/api/channels", add_pin)
+    page.goto(seeded_server.url + "/#/channels")
+    line = page.locator("[data-format-mismatch]")
+    expect(line).to_have_text("Format GTA VI does not match the live category Just Chatting. "
+                              "Clips are still judged as GTA VI.")
+    expect(line).to_have_count(1)
+    assert not page.js_errors
