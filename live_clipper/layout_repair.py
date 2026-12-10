@@ -20,6 +20,7 @@ channel while the app runs (wake: a preset, a selection rule or format). Repairs
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 
@@ -138,13 +139,29 @@ def _uploading(engine, cid: int, lang: str) -> str | None:
     return None
 
 
+async def _admitted(engine, cid: int) -> contextlib.AsyncExitStack:
+    """The repair slot and this clip's render lock, held only while no update drain is on: a repair already
+    queued on the slot when the drain begins gives both back and waits for it to end."""
+    while True:
+        await drain.opened()
+        held = contextlib.AsyncExitStack()
+        try:
+            await held.enter_async_context(engine.repair_slot)
+            await held.enter_async_context(engine.render_lock(cid))
+        except BaseException:
+            await held.aclose()
+            raise
+        if not drain.active():
+            return held
+        await held.aclose()
+
+
 async def _run(engine, cid: int, lang: str) -> None:
     from . import postprocess
 
     store = engine.store
     try:
-        await drain.opened()                         # an update is waiting: start after it
-        async with engine.repair_slot, engine.render_lock(cid):   # one repair at a time, after any render
+        async with await _admitted(engine, cid):      # one repair at a time, after any render
             clip = store.clip(cid)
             rec = _rec(clip or {}, lang)
             started = rec.get("result") == "pending"     # begun before a restart (resume)

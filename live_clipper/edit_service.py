@@ -420,6 +420,9 @@ class EditEngine:
 MEDIA_TYPES = {".mp4": "video/mp4", ".jpg": "image/jpeg"}
 
 
+DRAINING = "the app is finishing its work for an update; try again in a few minutes"
+
+
 class EditService:
     name = "edit"
 
@@ -859,6 +862,8 @@ class EditService:
                 raise HTTPException(409, f"clip is {c['status']}; framing previews need a finished cut")
             if framing.running(cid) or e.busy(cid) or (c["files"] or {}).get("editing"):
                 raise HTTPException(409, "another render of this clip is running; try again when it finishes")
+            if drain.active():
+                raise HTTPException(409, DRAINING)
             framing.start(e.for_clip(c), cid, size)
             return {"ok": True, "status": "started", "size": size}
 
@@ -939,6 +944,8 @@ class EditService:
                 return {"ok": True, "status": "already_rendered"}
             if e.busy(cid) or (c["files"] or {}).get("editing"):
                 raise HTTPException(409, "another edit or render of this clip is running")
+            if drain.active():
+                raise HTTPException(409, DRAINING)
             if c["status"] not in ("ready", "preview_ready"):
                 raise HTTPException(409, f"clip is {c['status']}; edit it when it is ready")
             try:

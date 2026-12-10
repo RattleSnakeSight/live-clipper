@@ -138,3 +138,57 @@ def test_a_trigger_right_after_the_drain_reads_ready_starts_no_cut(tmp_path, mon
     asyncio.run(go())
     assert not store.q("SELECT id FROM clips")
     assert store.q1("SELECT message FROM log WHERE message LIKE 'backpressure%update%'")
+
+
+def test_a_repair_already_queued_on_the_slot_gives_it_back_while_draining():
+    """The second of two queued repairs gets the slot after the drain began: it hands it back at once (and the
+    clip's render lock) and waits; it renders only after the drain ends."""
+    import contextlib
+
+    from live_clipper import layout_repair
+
+    class Eng:
+        repair_slot = None
+        locks: dict = {}
+
+        def render_lock(self, cid):
+            return self.locks.setdefault(cid, asyncio.Lock())
+
+    eng = Eng()
+
+    async def go():
+        eng.repair_slot = asyncio.Semaphore(1)
+        drain.opened.__defaults__ = (0.01,)
+        first = await layout_repair._admitted(eng, 1)         # the first repair is rendering
+        second = asyncio.create_task(layout_repair._admitted(eng, 2))
+        await asyncio.sleep(0.02)
+        assert not second.done()                              # queued on the slot
+        drain.start(60)
+        await first.aclose()                                  # the first finishes during the drain
+        await asyncio.sleep(0.05)
+        assert not second.done() and not eng.repair_slot.locked() and not eng.locks[2].locked()
+        drain.stop()
+        held = await asyncio.wait_for(second, 1)
+        assert eng.repair_slot.locked() and eng.locks[2].locked()
+        await held.aclose()
+        assert isinstance(held, contextlib.AsyncExitStack)
+
+    saved = drain.opened.__defaults__
+    try:
+        asyncio.run(go())
+    finally:
+        drain.opened.__defaults__ = saved
+
+
+def test_a_manual_rerender_waits_for_the_drain():
+    from live_clipper.edit_service import EditService
+    from tests.edit_util import make_clip as make_edit_clip
+
+    ctx = make_ctx()
+    svc = EditService()
+    with client(ctx, svc) as c:
+        cid = make_edit_clip(svc.engine)
+        drain.start(60)
+        r = c.post(f"/api/clips/{cid}/render", json={"preset_id": "default"})
+        assert r.status_code == 409 and "update" in r.json()["detail"]
+        assert not svc.engine.busy(cid)
