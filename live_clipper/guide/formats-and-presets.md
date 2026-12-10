@@ -77,9 +77,10 @@ Actions (any that you fill in):
 The Default vertical clip preset makes 1080x1920 clips with captions burned in and a 2.8 second title at the
 start. Previews are 720x1280.
 
-The League of Legends format uses its own preset. It shows the camera on top and crops the game to the fight,
-with a copy of the minimap beside the camera, so it never covers the fight. The captions sit at the seam, under
-the camera. If your minimap is somewhere else or another size, change the preset's minimap area (left, top,
+The League of Legends format uses its own preset. It shows the camera on top and the middle of the game below
+it. The game crop does not follow the action: it stays centred and moves left or right only to keep clear of the
+stream's camera (when there is no room, the camera is hidden inside the crop). A copy of the minimap sits beside
+the camera, so it never covers the game. The captions sit at the seam, under the camera. If your minimap is somewhere else or another size, change the preset's minimap area (left, top,
 width and height, each from 0 to 1); you can also move the copy to the left of the camera. A clip without a
 clear camera keeps the whole frame, minimap included. For a channel whose camera the app does not find, pin its
 camera area in a copy of this preset (Split with a camera area, see [Editing](editing.md)) and keep the minimap

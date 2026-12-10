@@ -1,7 +1,7 @@
 {
   "id": "league-of-legends",
-  "name": "League of Legends (fight close, minimap kept)",
-  "description": "1080x1920 finals: camera on top, the game cropped to the fight with a small copy of the minimap, captions at the seam.",
+  "name": "League of Legends (camera on top, minimap kept)",
+  "description": "1080x1920 finals: camera on top, the middle of the game below it (moved aside to keep clear of the stream's camera), a small copy of the minimap, captions at the seam.",
   "window": {
     "pre_roll_s": 18.0,
     "post_roll_s": 12.0,
