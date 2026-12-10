@@ -72,18 +72,37 @@ if (-not $havePipx) {
     }
 }
 
+function Stop-Install([string]$Why) {
+    Write-Host "$Why Nothing was started."
+    exit 1
+}
+
+# $ErrorActionPreference does not stop on a failed program, so each install checks $LASTEXITCODE.
+# Python code avoids double quotes: Windows PowerShell 5.1 strips them from program arguments.
 if ($havePipx) {
     pipx install --force "git+$RepoUrl"
+    if ($LASTEXITCODE -ne 0) { Stop-Install 'Installing Live Clipper with pipx failed.' }
+    try { $installed = ((pipx list --json) -join "`n" | ConvertFrom-Json).venvs.'live-clipper'.metadata.main_package.package_version } catch { $installed = $null }
 } else {
     Write-Host 'Using pip instead of pipx.'
     & $pyExe @pyArgs -m pip install --user --upgrade "git+$RepoUrl"
-    $scripts = & $pyExe @pyArgs -c 'import sysconfig; print(sysconfig.get_path("scripts", "nt_user"))'
-    $env:Path = "$env:Path;$scripts"
+    if ($LASTEXITCODE -ne 0) { Stop-Install 'Installing Live Clipper with pip failed.' }
+    $scripts = & $pyExe @pyArgs -c "import sysconfig; print(sysconfig.get_path('scripts', 'nt_user'))"
+    $env:Path = "$scripts;$env:Path"
+    $installed = & $pyExe @pyArgs -c "from importlib.metadata import version; print(version('live-clipper'))"
 }
 
 if (-not (Get-Command live-clipper -ErrorAction SilentlyContinue)) {
     Write-Host "Installed, but 'live-clipper' is not on PATH yet. Open a new terminal, or run: $py -m live_clipper start"
     exit 0
+}
+
+# An older copy earlier on PATH must never be the one that starts.
+if (-not $installed) { Stop-Install 'Live Clipper was installed, but its version could not be read.' }
+$found = (Get-Command live-clipper).Source
+$running = "$(live-clipper version)"
+if ($running -ne $installed) {
+    Stop-Install "The live-clipper at $found is version '$running', but version '$installed' was just installed. Remove the older copy or open a new terminal, then run this script again."
 }
 
 live-clipper doctor

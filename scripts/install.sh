@@ -102,11 +102,15 @@ elif "$PY" -m pipx --version >/dev/null 2>&1; then PIPX="$PY -m pipx"
 else PIPX=""
 fi
 
+fail() { say "$1 Nothing was started."; exit 1; }
+
 if [ -n "$PIPX" ]; then
   # --force makes this an update when Live Clipper is already installed
-  $PIPX install --force --python "$PY" "git+$REPO_URL"
+  $PIPX install --force --python "$PY" "git+$REPO_URL" || fail "Installing Live Clipper with pipx failed."
+  INSTALLED="$($PIPX list --json | "$PY" -c 'import json, sys; print(json.load(sys.stdin)["venvs"]["live-clipper"]["metadata"]["main_package"]["package_version"])')" || INSTALLED=""
 else
-  "$PY" -m pip install --user --upgrade "git+$REPO_URL"
+  "$PY" -m pip install --user --upgrade "git+$REPO_URL" || fail "Installing Live Clipper with pip failed."
+  INSTALLED="$("$PY" -c 'from importlib.metadata import version; print(version("live-clipper"))')" || INSTALLED=""
 fi
 
 export PATH="$HOME/.local/bin:$PATH"
@@ -114,6 +118,11 @@ if ! command -v live-clipper >/dev/null 2>&1; then
   say "Installed, but 'live-clipper' is not on your PATH yet. Open a new terminal, or run: $PY -m live_clipper start"
   exit 0
 fi
+
+# An older copy earlier on PATH must never be the one that starts.
+[ -n "$INSTALLED" ] || fail "Live Clipper was installed, but its version could not be read."
+RUNNING="$(live-clipper version 2>/dev/null)" || RUNNING=""
+[ "$RUNNING" = "$INSTALLED" ] || fail "The live-clipper at $(command -v live-clipper) is version '$RUNNING', but version '$INSTALLED' was just installed. Remove the older copy or open a new terminal, then run this script again."
 
 live-clipper doctor || say "Some checks failed. Fix them, then run: live-clipper start"
 say "Live Clipper checks GitHub for a newer version at every start and runs only when it is up to date."
