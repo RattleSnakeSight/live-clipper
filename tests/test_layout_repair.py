@@ -5,15 +5,23 @@ reached a provider go out, with the repaired video. Failed, not enrolled or chos
 held. Synthetic clips; the render is a fake recording what the real one would; the provider is the local
 sandbox."""
 import asyncio
+import time
 
+from fastapi.testclient import TestClient
 from publish_util import make_clip as payload
 from publish_util import no_keyring, sb, videos  # noqa: F401
 from test_framing_review import rendered
 from test_publish_storage_reject import Rig, qualify
 
+from live_clipper import formats, layout_repair, postprocess, presence
 from live_clipper import framing_review as FR
-from live_clipper import layout_repair, postprocess, presence
+from live_clipper.edit_service import EditService
+from live_clipper.paths import get_paths
+from live_clipper.pipeline import channel_key
 from live_clipper.publish.worker import FRAMING, REPAIRED
+from live_clipper.select_service import SelectService
+from live_clipper.server import create_app, ensure_token
+from live_clipper.services import build_context
 from tests.edit_util import make_clip, make_engine
 
 BOX = [0.135, 0.68, 0.17, 0.32]
@@ -204,3 +212,147 @@ def test_a_clip_captured_before_its_channel_was_enrolled_is_repaired_with_the_cu
     other = eng.store.add_channel("custom", "streamer_beta", "rtmp://x/b")
     stranger = held_clip(eng, other, pid="default")
     assert layout_repair.pinned(eng, eng.store.clip(stranger)) is None  # another channel's format: untouched
+
+
+def until(cond, timeout=20):
+    end = time.time() + timeout
+    while not cond():
+        assert time.time() < end, "timed out"
+        time.sleep(0.05)
+
+
+def alpha_rule(eng, ch, pid="avatar"):
+    return {"id": "alpha-camera", "name": "Alpha camera", "actions": {"preset_id": pid},
+            "streamers": {"channels": [channel_key(eng.store.channel(ch))]}}
+
+
+def test_enrolling_a_channel_while_the_app_runs_repairs_its_held_clips_one_at_a_time(monkeypatch):
+    monkeypatch.setattr(layout_repair, "SWEEP_DELAY", 0.5)
+    sweeps, renders, running = [], [], {"now": 0, "most": 0}
+    sweep = layout_repair._sweep
+
+    async def counted(engine):
+        sweeps.append(1)
+        await sweep(engine)
+
+    async def render_video(engine, clip, out, **kw):
+        running["now"] += 1
+        running["most"] = max(running["most"], running["now"])
+        renders.append(clip["channel_id"])
+        await asyncio.sleep(0.05)
+        clip["layout"] = {**clip["layout"], "presence_check": SEEN}
+        out.write_bytes(b"repaired video")
+        running["now"] -= 1
+        return 0, ""
+
+    monkeypatch.setattr(layout_repair, "_sweep", counted)
+    monkeypatch.setattr(postprocess, "render_video", render_video)
+    edit, paths = EditService(), get_paths()
+    ctx = build_context(paths, port=8765, token=ensure_token(paths, regenerate=True))
+    ctx.services = [edit, SelectService()]
+    with TestClient(create_app(ctx), base_url="http://127.0.0.1:8765",
+                    headers={"Authorization": f"Bearer {ctx.token}"}) as c:
+        eng = edit.engine
+        eng.publisher = Handoffs()
+        alpha = eng.store.add_channel("custom", "streamer_alpha", "rtmp://x/a")
+        beta = eng.store.add_channel("custom", "streamer_beta", "rtmp://x/b")
+        held = [held_clip(eng, alpha, "default") for _ in range(3)]
+        tried = held_clip(eng, alpha, "default")               # its one attempt was made before
+        earlier = {"attempt": 1, "for": 1, "made": None, "result": "failed", "why": "synthetic"}
+        eng.store.merge_json("clips", tried, "files", {"layout_repair": {"en": earlier}})
+        other = held_clip(eng, beta, "default")
+
+        avatar = {"id": "avatar", "name": "Camera", "layout": PINNED}
+        assert c.post("/api/presets", json=avatar).status_code == 201
+        until(lambda: len(sweeps) == 1 and eng.repair_sweep.done())   # a new enrolling preset: its own clips
+        assert c.put("/api/presets/avatar", json={"name": "Camera, renamed"}).status_code == 200
+        beta_rule = {"id": "beta-five", "name": "Beta 5x", "actions": {"threshold": 5},
+                     "streamers": {"channels": ["streamer_beta"]}}
+        assert c.post("/api/rules", json=beta_rule).status_code == 201
+        time.sleep(1)                                           # neither enrolls anything: no sweep
+        assert len(sweeps) == 1 and not renders
+
+        assert c.post("/api/rules", json=alpha_rule(eng, alpha)).status_code == 201   # enrolls streamer_alpha
+        moved = {**PINNED, "facecam": [0.1, 0.6, 0.2, 0.3]}
+        assert c.put("/api/presets/avatar", json={"layout": moved}).status_code == 200  # while it waits
+        until(lambda: all(eng.store.clip(cid)["files"].get("layout_repair", {}).get("en", {}).get("result")
+                          == "passed" for cid in held))
+        assert len(sweeps) == 2                                 # the second change joined the waiting sweep
+        assert renders == [alpha] * 3 and running["most"] == 1  # one repair render at a time
+        assert record(eng, tried) == earlier                    # attempted before: not again
+        assert "layout_repair" not in eng.store.clip(other)["files"]   # another channel: untouched
+        assert sorted(eng.publisher.calls) == sorted((cid, "en") for cid in held)
+
+
+def test_only_the_enrolled_channels_clips_are_visited_and_unenrolling_stops_what_has_not_started(monkeypatch):
+    monkeypatch.setattr(layout_repair, "SWEEP_DELAY", 0)
+    eng, ch, renders = rig(monkeypatch)
+    other = eng.store.add_channel("custom", "streamer_beta", "rtmp://x/b")
+    eng.repair_enrolled = layout_repair.enrolled(eng)          # as at start: nothing enrolled
+    held = [held_clip(eng, ch, "default") for _ in range(3)]
+    stranger = held_clip(eng, other, "default")
+    visited, start, render = [], layout_repair.maybe_start, postprocess.render_video
+
+    def spy(engine, cid, lang):
+        visited.append(cid)
+        return start(engine, cid, lang)
+
+    async def unenroll_during_the_first(*a, **k):
+        formats.delete_rule(eng.store.db, "alpha-camera")     # the rule goes while the first repair renders
+        return await render(*a, **k)
+
+    monkeypatch.setattr(layout_repair, "maybe_start", spy)
+    monkeypatch.setattr(postprocess, "render_video", unenroll_during_the_first)
+
+    async def go():
+        assert not layout_repair.wake(eng)                      # nothing enrolled: no sweep
+        formats.create_rule(eng.store.db, alpha_rule(eng, ch))
+        assert layout_repair.wake(eng)
+        await eng.repair_sweep
+        await asyncio.gather(*list(eng.repair_tasks.values()))
+        assert not layout_repair.wake(eng)                      # un-enrolled: nothing more is scheduled
+
+    asyncio.run(go())
+    assert set(visited) == set(held)                            # the other channel's clip is not visited
+    assert [record(eng, cid)["result"] for cid in held] == ["passed", "skipped", "skipped"]
+    assert "presence reference" in record(eng, held[1])["why"] and len(renders) == 1
+    assert "layout_repair" not in eng.store.clip(stranger)["files"]
+
+
+def test_queued_repairs_a_restart_drops_are_not_counted_as_interrupted(monkeypatch):
+    eng, ch, renders = rig(monkeypatch)
+    first, *queued = held = [held_clip(eng, ch) for _ in range(3)]
+    render = postprocess.render_video
+
+    def shut_down_while_the_first_renders(start):
+        async def go():
+            entered = []
+
+            async def slow(*a, **k):
+                entered.append(1)
+                await asyncio.sleep(3600)
+
+            monkeypatch.setattr(postprocess, "render_video", slow)
+            start()
+            while not entered:
+                await asyncio.sleep(0.01)
+            tasks = list(eng.repair_tasks.values())
+            assert len(tasks) == 3
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        eng.repair_slot = asyncio.Semaphore(1)                  # each run is a new process
+        asyncio.run(go())
+
+    shut_down_while_the_first_renders(lambda: [layout_repair.maybe_start(eng, cid, "en") for cid in held])
+    assert record(eng, first)["result"] == "pending"            # begun: a restart counts
+    assert eng.store.clip(first)["layout"] == AUTO              # stopped mid-render: its layout is back
+    assert all("layout_repair" not in eng.store.clip(cid)["files"] for cid in queued)   # queued: nothing
+    shut_down_while_the_first_renders(lambda: layout_repair.resume(eng))
+    assert record(eng, first)["resumed"] is True
+    assert all("layout_repair" not in eng.store.clip(cid)["files"] for cid in queued)
+    monkeypatch.setattr(postprocess, "render_video", render)
+    eng.repair_slot = asyncio.Semaphore(1)
+    assert run(eng, layout_repair.resume) == 2
+    assert "restart twice" in record(eng, first)["why"]        # begun twice: failed, as before
+    assert [record(eng, cid)["result"] for cid in queued] == ["passed", "passed"] and len(renders) == 2

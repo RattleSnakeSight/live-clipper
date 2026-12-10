@@ -143,6 +143,10 @@ class EditEngine:
         self.clip_tasks: dict[int, asyncio.Task] = {}
         self.framing_tasks: dict[int, asyncio.Task] = {}   # private framing previews (live_clipper.framing)
         self.repair_tasks: dict[tuple[int, str], asyncio.Task] = {}   # live_clipper.layout_repair
+        self.repair_slot = asyncio.Semaphore(1)                         # one repair renders at a time
+        self.repair_sweep: asyncio.Task | None = None                   # layout_repair.wake
+        self.repair_enrolled: dict | None = None                        # channel -> enrolling preset
+        self.repair_wanted: tuple[set, set] = (set(), set())            # channels, presets to sweep
 
     # ---- duck type used by the media code ---------------------------------------------------------------
     def media_slot(self):
@@ -429,13 +433,24 @@ class EditService:
         self.engine = EditEngine(ctx.paths, ctx.db, ctx.settings, ctx.bus)
         self.engine.presets.seed()
         self.engine.recover()
+        from . import layout_repair
+
+        self.engine.repair_enrolled = layout_repair.enrolled(self.engine)   # a change sweeps what it alters
+
+        async def wake(_topic, payload):  # a coroutine: the bus runs it on the loop, also from a sync route
+            layout_repair.wake(self.engine, set((payload or {}).get("presets") or ()))
+
+        self._unsub = [ctx.bus.subscribe(t, wake) for t in ("edit.presets_changed", "select.formats_changed")]
 
     async def stop(self) -> None:
         if not self.engine:
             return
+        for u in getattr(self, "_unsub", []):
+            u()
         for t in [*self.engine.clip_tasks.values(), *self.engine.framing_tasks.values(),
-                  *self.engine.repair_tasks.values()]:
-            t.cancel()
+                  *self.engine.repair_tasks.values(), self.engine.repair_sweep]:
+            if t is not None:
+                t.cancel()
         self.engine.asr_pool.shutdown(wait=False, cancel_futures=True)
 
     def status(self) -> dict:
@@ -475,6 +490,18 @@ class EditService:
         def presets() -> PresetStore:
             return self._e().presets
 
+        def changed(doc, before: dict | None = None):
+            """A saved preset whose pinned split or presence reference is new or changed may enroll channels:
+            their held clips get their layout repair (layout_repair.wake). Other edits wake nothing."""
+            from .layout_repair import enrolling
+
+            ids = [d["id"] for d in (doc if isinstance(doc, list) else [doc])
+                   if (now := enrolling((presets().get(d["id"]) or {}).get("layout")))
+                   and now != enrolling((before or {}).get("layout"))]
+            if ids:
+                self._e().emit("presets_changed", {"presets": ids})
+            return doc
+
         def bad(e: ValidationError):
             return HTTPException(400, {"code": "invalid", "errors": json.loads(e.json(include_url=False))})
 
@@ -493,7 +520,7 @@ class EditService:
         @r.post("/api/presets", status_code=201)
         def create_preset(body: dict = Body(...)):
             try:
-                return presets().create(body)
+                return changed(presets().create(body))
             except ValidationError as e:
                 raise bad(e) from None
             except KeyError:
@@ -504,8 +531,9 @@ class EditService:
             if body.get("id", pid) != pid:
                 message = "This preset ID is fixed. Duplicate the preset to make a copy."
                 raise HTTPException(422, {"errors": {"id": message}})
+            before = presets().get(pid)
             try:
-                return presets().update(pid, body)
+                return changed(presets().update(pid, body), before)
             except ValidationError as e:
                 raise bad(e) from None
             except LookupError:
@@ -524,7 +552,7 @@ class EditService:
         @r.post("/api/presets/{pid}/duplicate", status_code=201)
         def duplicate_preset(pid: str, body: dict = Body(default={})):
             try:
-                return presets().duplicate(pid, (body or {}).get("name"))
+                return changed(presets().duplicate(pid, (body or {}).get("name")))
             except LookupError:
                 raise HTTPException(404, "preset not found") from None
             except ValidationError as e:
@@ -532,8 +560,9 @@ class EditService:
 
         @r.post("/api/presets/{pid}/reset")
         def reset_preset(pid: str):
+            before = presets().get(pid)
             try:
-                return presets().reset(pid)
+                return changed(presets().reset(pid), before)
             except PermissionError as e:
                 raise HTTPException(400, str(e)) from None
 
@@ -548,7 +577,8 @@ class EditService:
         def import_preset(body: dict | list = Body(...), replace: bool = False):
             items = body if isinstance(body, list) else [body]
             try:
-                return [presets().import_(x, replace=replace) for x in items if isinstance(x, dict)] or _400()
+                return changed([presets().import_(x, replace=replace) for x in items if isinstance(x, dict)]
+                               or _400())
             except ValidationError as e:
                 raise bad(e) from None
 
@@ -559,7 +589,8 @@ class EditService:
             then checked for it at render (live_clipper.presence)."""
             from . import presence
 
-            lay = (presets().get(pid) or _404("preset")).get("layout") or {}
+            before = presets().get(pid) or _404("preset")
+            lay = before.get("layout") or {}
             if lay.get("mode") != "split" or not lay.get("facecam"):
                 raise HTTPException(400, "pin a split with a camera area in this preset first")
             at = body.get("at")
@@ -579,7 +610,7 @@ class EditService:
                                        lay["facecam"], at)
             except ValueError as e:
                 raise HTTPException(400, str(e)) from None
-            return presets().update(pid, {"layout": {"presence": sig}})
+            return changed(presets().update(pid, {"layout": {"presence": sig}}), before)
 
         @r.get("/api/clips")
         def list_clips(channel_id: int | None = None, limit: int = 50, offset: int = 0,
