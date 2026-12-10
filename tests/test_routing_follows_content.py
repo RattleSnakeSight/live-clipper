@@ -42,11 +42,12 @@ def test_unknown_or_stale_evidence_is_held_never_judged_by_the_unlocked_format(t
         assert r["format_id"] == routing.HELD and r["held"] and r["unlocked_format"] == "gta-vi"
 
 
-def _captures(tmp_path, steps):
+def _captures(tmp_path, steps, chosen=("fortnite", "just-chatting")):
     """Arm a channel, then one chat spike per (seconds ago, category) with that category freshly reported."""
     s, store, _sel, _ = setup(tmp_path)
-    routing.write(store.db, True, ["fortnite", "just-chatting"], 0)
+    routing.write(store.db, True, list(chosen), 0)
     eng = Engine(s, store, None)
+    eng.edit.presets.seed()                                     # the shipped presets, as at app start
     ch = store.add_channel("custom", "rtmp://x/b", "rtmp://x/b", display_name="streamer_alpha")
     store.update("channels", ch, format_id="gta-vi")          # a legacy saved format, not locked
     ids = []
@@ -71,11 +72,11 @@ def _captures(tmp_path, steps):
         await eng.stop()
 
     asyncio.run(go())
-    return store, ids
+    return store, ids, eng
 
 
 def test_a_switch_mid_stream_gives_the_new_moment_its_own_route_and_holds_the_boundary(tmp_path):
-    store, ids = _captures(tmp_path, [(30, "Fortnite"), (25, "Just Chatting")])
+    store, ids, _eng = _captures(tmp_path, [(30, "Fortnite"), (25, "Just Chatting")])
     first, second = ids
     assert first is not None and second is not None and first != second   # not merged across the switch
     a, b = store.clip(first)["trigger"]["routing"], store.clip(second)["trigger"]["routing"]
@@ -86,14 +87,42 @@ def test_a_switch_mid_stream_gives_the_new_moment_its_own_route_and_holds_the_bo
 
 
 def test_repeated_bursts_in_the_same_category_still_merge(tmp_path):
-    store, ids = _captures(tmp_path, [(30, "Just Chatting"), (25, "Just Chatting")])
+    store, ids, _eng = _captures(tmp_path, [(30, "Just Chatting"), (25, "Just Chatting")])
     assert ids[0] is not None and ids[1] is None                              # merged into the first clip
     t = store.clip(ids[0])["trigger"]
     assert t["routing"]["format_id"] == "just-chatting" and len(t["merged"]) == 1
 
 
 def test_far_apart_moments_in_different_categories_are_each_routed_without_a_boundary_hold(tmp_path):
-    store, ids = _captures(tmp_path, [(600, "Fortnite"), (30, "Just Chatting")])
+    store, ids, _eng = _captures(tmp_path, [(600, "Fortnite"), (30, "Just Chatting")])
     a, b = (store.clip(i)["trigger"]["routing"] for i in ids)
     assert (a["format_id"], b["format_id"]) == ("fortnite", "just-chatting")
     assert not a.get("held") and not b.get("held")
+
+
+def test_a_third_burst_after_a_switch_merges_into_the_new_content_not_the_old(tmp_path):
+    store, ids, _eng = _captures(tmp_path, [(30, "Fortnite"), (25, "Just Chatting"), (21, "Just Chatting")])
+    first, second, third = ids
+    assert first and second and first != second and third is None       # [1, 2, merged into 2]
+    talk = store.clip(second)["trigger"]
+    assert len(talk["merged"]) == 1 and "live content changed" in talk["routing"]["held"]  # still held
+
+
+def test_a_fresh_install_routes_by_content_and_an_explicit_off_is_kept(tmp_path):
+    _s, store, _sel, _ = setup(tmp_path)
+    on, ids = routing.read(store.db)
+    assert on and set(ids) == set(routing.GAMES)                     # League too: its own hold applies
+    routing.write(store.db, False, ["fortnite"], 0)
+    assert routing.read(store.db) == (False, ["fortnite"])
+
+
+def test_league_routes_to_its_own_format_and_preset_but_waits_and_other_content_stays_neutral(tmp_path):
+    store, ids, eng = _captures(tmp_path, [(900, "League of Legends"), (600, "Movie Night"), (300, "")],
+                                chosen=routing.GAMES)
+    lol, movie, unknown = (store.clip(i) for i in ids)
+    r = lol["trigger"]["routing"]
+    assert r["format_id"] == "league-of-legends" and not r.get("held")
+    assert lol["preset_id"] == "league-of-legends"                   # its own layout preset
+    assert eng.selection.gate(lol["id"], "en")["decision"] in ("held", "rejected")   # never posted on its own
+    for c in (movie, unknown):
+        assert c["trigger"]["routing"]["format_id"] == routing.HELD and c["trigger"]["routing"]["held"]

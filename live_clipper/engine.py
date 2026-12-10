@@ -879,10 +879,15 @@ class Engine:
             rows = self.store.q(f"SELECT id, channel_id, action_time, window_end, trigger FROM clips WHERE "
                                 f"channel_id IN ({','.join('?' * len(ids))}) AND action_time>?", *ids,
                                 trig.action_time - 120)
-            c = moments.merge_target(rows, trig.kind, trig.action_time, start, end)
+            def fid(r):
+                return ((r["trigger"] or {}).get("routing") or {}).get("format_id")
+
+            # a moment of the same content first; only a nearby clip of other content marks a switch
+            same = rows if route is None else [r for r in rows if fid(r) == route.get("format_id")]
+            c = moments.merge_target(same, trig.kind, trig.action_time, start, end)
             boundary = None
-            if c is not None and route is not None and                     ((c["trigger"] or {}).get("routing") or {}).get("format_id") != route.get("format_id"):
-                boundary, c = c, None    # the content changed: its own clip, held for review below
+            if c is None and route is not None:
+                boundary = moments.merge_target(rows, trig.kind, trig.action_time, start, end)
             if c is not None:
                 merged = c["trigger"].setdefault("merged", [])
                 merged.append({"reason": trig.reason, "action_time": trig.action_time, "channel_id": m.id})

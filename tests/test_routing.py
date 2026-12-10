@@ -131,7 +131,10 @@ def test_the_engine_routes_only_when_the_user_turned_it_on_and_chose_the_game(tm
     )
     ch = store.add_channel("custom", "rtmp://x/a", "rtmp://x/a", display_name="streamer_alpha")
     m = types.SimpleNamespace(id=ch, ch={"format_id": None}, fmt=formats.active(), gated=False)
-    assert Engine.route(eng, m, LIVE) is None  # off by default: nothing changes
+    # never saved (a fresh install): on with the built-in formats, so the capture follows its live content
+    assert Engine.route(eng, m, LIVE) == {"by": "category", "format_id": "fortnite", "category": "Fortnite"}
+    routing.write(store.db, False, [], 0)  # the user's own "off" is kept
+    assert Engine.route(eng, m, LIVE) is None
     db = store.db
     half = json.dumps(
         {"on": True, "ids": []}

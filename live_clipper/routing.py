@@ -1,8 +1,9 @@
-"""Routing a new capture to the game format its live category names (opt-in, future captures only).
+"""Routing a new capture to the game format its live category names (on unless the user turned it off; future
+captures only).
 
-When the user turns routing on (the setting KEY: {"on", "ids"}, saved and read as one value) and a channel has
-no format of its own, each new capture is routed by the official live category: exactly one of the chosen
-formats must match it.
+With routing on (the setting KEY: {"on", "ids"}, saved and read as one value; a fresh install starts on with
+every built-in game format) and no format locked on the channel, each new capture is routed by the official
+live category: exactly one of the chosen formats must match it.
 Anything unclear is held for a person with its reason, never judged by the default format: no category, a
 category that could not be checked, no format chosen, a match only with a format that is not chosen, several
 matches, or a stream title naming another chosen game. A format saved on a channel wins only when the
@@ -18,13 +19,18 @@ KEY = "formats.routing"  # {"on": bool, "ids": [...]} in one row: a save never l
 GAMES = ("gta-vi", "fortnite", "marvel-rivals", "rainbow-six-siege", "league-of-legends",
          "just-chatting")  # routable formats
 HELD = "unrouted"  # the neutral built-in format of a held capture: no game words, titles or hashtags
+DEFAULT_IDS = GAMES  # a fresh install: every built-in format (League stays review-only by its own gate)
 
 
 def read(db) -> tuple[bool, list[str]]:
-    """The routing choice as one snapshot: (on, chosen ids). Anything malformed reads as off."""
+    """The routing choice as one snapshot: (on, chosen ids). Never saved (a fresh install): on, with every
+    built-in format, so every channel follows its live content. A saved choice, also "off", is the user's and
+    is kept; anything malformed reads as off."""
     import json
 
     row = db.execute("SELECT value_json FROM settings_kv WHERE key=?", (KEY,)).fetchone()
+    if row is None:
+        return True, list(DEFAULT_IDS)
     try:
         v = json.loads(row[0]) if row else {}
     except ValueError:
