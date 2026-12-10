@@ -11,8 +11,9 @@ never counted. Only a published delivery with a public link or public time is pu
 A claim is evidence, not proof, and never carries a link: pending=1 is in progress, pending=0 with
 occupies=1 was handed to the sender (not confirmed here), pending=0 with occupies=0 was released (no
 confirmed post). The sender's own receipts (publish.social.clip_receipts, read-only) replace its claim row
-on their network: published with a public link, refused (ERROR, with the provider's reason), cooling down
-until a time, scheduled, a draft, or uncertain; an unreadable receipt is listed and never counted.
+on their network: published with a link to the post (without one: "published, link not verified", never
+public), refused (ERROR, with the provider's reason), cooling down until a time, scheduled, a draft, or
+uncertain; an unreadable receipt is listed and never counted.
 "next" is derived from those fields only. Audience numbers
 (views, likes) are not stored by the app: "audience" stays None until a later step records them."""
 
@@ -31,6 +32,7 @@ DONE = ("posted",)  # only public evidence in the app counts as finished on a pl
 RANK = [
     "posted",
     "unlinked",
+    "unverified",
     "scheduled",
     "handed",
     "private",
@@ -48,6 +50,7 @@ RANK = [
 LABELS = {
     "posted": "public",
     "unlinked": "published by the provider, no public link recorded here",
+    "unverified": "published, link not verified",
     "handed": "handed to the companion sender, not confirmed here",
     "scheduled": "scheduled by the companion sender, not public yet",
     "uncertain": "uncertain: the companion sender does not know whether it was sent",
@@ -232,14 +235,14 @@ def trail(
         if r["state"] != "accepted":
             st = "uncertain"
         elif pl == "PUBLISHED":
-            st = "posted" if r.get("url") else "unlinked"
+            st = "posted" if r.get("url") else "unverified"  # no link to the post itself: not public evidence
         elif pl == "ERROR":
             st = "cooling" if until > now else "error"
         else:
             st = "draft" if pl == "DRAFT" else "scheduled"
         label = LABELS[st] + (f" until {_hm(until)}" if st == "cooling" else "")
         label += f" ({r['detail']})" if r.get("detail") else ""
-        when = r.get("published_at") if st in ("posted", "unlinked") else r.get("planned_at")
+        when = r.get("published_at") if st in ("posted", "unverified") else r.get("planned_at")
         at = f" at {_hm(when)}" if when else ""
         stages.append({"key": key, "title": title, "status": st, "reason": label + at, "url": r.get("url")})
         seen.setdefault(net, []).append((st, label))

@@ -478,7 +478,7 @@ async function renderClip(main, id) {
 // GET /api/clips/{id}/trail: each stage with its status and last reason, then the next step. Read-only.
 // A companion sender's receipt can carry its public link (https on the network's own domain, checked by the server).
 const STEP = { moving: 'in progress', none: 'nothing recorded', handed: 'handed to the companion sender',
-  posted: 'public', cooling: 'cooling down' };
+  posted: 'public', cooling: 'cooling down', unverified: 'link not verified' };
 function trailView(t) {
   return [h('p', { id: 'trail-next' }, h('strong', {}, 'Next step: '), t.next),
     h('ol', { class: 'small' }, t.stages.map((s) => h('li', { 'data-stage': s.key }, h('strong', {}, s.title), ' ',

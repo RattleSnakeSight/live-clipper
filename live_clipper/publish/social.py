@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 import threading
 import time
@@ -50,6 +51,10 @@ NEEDS = [
     "None of this is needed to use the app: skip it and connect Instagram and TikTok directly, or post to YouTube only.",
 ]
 HOSTS = {"instagram": ("instagram.com", "www.instagram.com"), "tiktok": ("tiktok.com", "www.tiktok.com")}
+# one post, not a homepage or a profile: /p/<code>/, /reel/<code>/ (either after /<username>/), /reels/<code>/;
+# /@<user>/video/<digits>, /@<user>/photo/<digits>
+POST_PATH = {"instagram": re.compile(r"/(?:(?:[A-Za-z0-9._]+/)?(?:p|reel)|reels)/[A-Za-z0-9_-]+/?"),
+             "tiktok": re.compile(r"/@[A-Za-z0-9._]+/(?:video|photo)/[0-9]+/?")}
 
 
 def _epoch(v) -> float | None:
@@ -60,13 +65,15 @@ def _epoch(v) -> float | None:
 
 
 def public_link(network: str, url) -> str | None:
-    """An https link on the network's own domain, without query or fragment; anything else is None."""
+    """An https link to one post (POST_PATH) on the network's own host, with no user, port, query or fragment kept;
+    anything else is None."""
     try:
         p = urlsplit(url) if isinstance(url, str) else None
-        host = p.hostname if p else None
     except ValueError:
         return None
-    return f"https://{host}{p.path}" if p and p.scheme == "https" and host in HOSTS.get(network, ()) else None
+    ok = (p and p.scheme == "https" and p.netloc.lower() in HOSTS.get(network, ())
+          and POST_PATH[network].fullmatch(p.path))
+    return f"https://{p.netloc.lower()}{p.path}" if ok else None
 
 
 def clip_receipts(hb: dict | None, cid: int) -> list[dict]:

@@ -292,7 +292,8 @@ def test_the_reader_keeps_display_fields_filters_links_and_never_writes(tmp_path
     assert got["tiktok"]["detail"] == QUOTA and got["tiktok"]["cooldown_until"] > got["tiktok"]["planned_at"]
     assert "synthetic" not in str(got) and "uuid" not in str(got)  # only what the trail shows
     for bad in ("http://www.instagram.com/reel/abc/", "https://instagram.com.example.com/reel/abc/",
-                "https://www.example.com/reel/abc/", "javascript:alert(1)", 5):
+                "https://www.example.com/reel/abc/", "javascript:alert(1)", 5, "https://www.instagram.com/",
+                "https://www.instagram.com/example_clips/"):
         write_receipts(folder, instagram=rcpt("instagram", plannerStatus="PUBLISHED", publicUrl=bad))
         assert clip_receipts(hb, 7)[0]["url"] is None
     write_receipts(folder, instagram="not json", tiktok=rcpt("tiktok", clipId="8"))
@@ -300,6 +301,48 @@ def test_the_reader_keeps_display_fields_filters_links_and_never_writes(tmp_path
                                     {"network": "tiktok", "unreadable": True}]
     assert clip_receipts({"receipts": str(tmp_path / "missing")}, 7) == []
     assert clip_receipts({"receipts": "receipts"}, 7) == clip_receipts(None, 7) == []  # relative, or none
+
+
+def test_only_a_link_to_one_post_counts_as_the_public_link():
+    from live_clipper.publish.social import public_link
+
+    good = {
+        "instagram": ["https://www.instagram.com/p/AbC-1_2/", "https://instagram.com/reel/AbC/",
+                      "https://www.instagram.com/reels/AbC/", "https://www.instagram.com/example_clips/p/AbC/",
+                      "https://www.instagram.com/example_clips/reel/AbC"],
+        "tiktok": ["https://www.tiktok.com/@example_clips/video/7300000000000000001",
+                   "https://tiktok.com/@example.clips/photo/123/"],
+    }
+    for net, urls in good.items():
+        for u in urls:
+            assert public_link(net, u) == u, u
+    assert public_link("tiktok", "https://WWW.TikTok.com/@example_clips/video/1?lang=en#top") == (
+        "https://www.tiktok.com/@example_clips/video/1")  # host lower-cased, query and fragment dropped
+    bad = {
+        "instagram": ["https://www.instagram.com/", "https://www.instagram.com/example_clips/",
+                      "https://www.instagram.com/p/", "https://www.instagram.com/explore/tags/x/",
+                      "https://www.instagram.com/a/b/reels/AbC/", "https://m.instagram.com/p/AbC/",
+                      "https://user@www.instagram.com/p/AbC/", "https://www.instagram.com:8443/p/AbC/",
+                      "https://www.tiktok.com/@example_clips/video/1"],
+        "tiktok": ["https://www.tiktok.com/", "https://www.tiktok.com/@someone", "https://www.tiktok.com/@someone/",
+                   "https://www.tiktok.com/@someone/video/", "https://www.tiktok.com/@someone/video/12ab",
+                   "https://m.tiktok.com/@someone/video/1", "https://vm.tiktok.com/ZMabc/",
+                   "https://www.tiktok.com/video/1", "http://www.tiktok.com/@someone/video/1",
+                   "https://www.instagram.com/p/AbC/"],
+    }
+    for net, urls in bad.items():
+        for u in urls:
+            assert public_link(net, u) is None, u
+    assert public_link("youtube", "https://www.youtube.com/shorts/abc") is None
+
+
+def test_a_published_receipt_without_a_post_link_is_never_public():
+    homepage = {"network": "instagram", "state": "accepted", "planner": "PUBLISHED", "detail": "",
+                "url": None, "planned_at": NOW - 600, "published_at": NOW - 60, "cooldown_until": None}
+    out = trail(clip(), [], [], NOW, [homepage])
+    assert out["platforms"]["instagram"] == {"state": "unverified", "label": "published, link not verified"}
+    assert stage(out, "receipt:instagram")["url"] is None
+    assert not out["next"].startswith("done") and "public on" not in out["next"]
 
 
 def test_receipts_show_per_network_what_the_sender_did_and_replace_its_claim_rows():
@@ -331,7 +374,7 @@ def test_receipts_show_per_network_what_the_sender_did_and_replace_its_claim_row
         f"scheduled by the companion sender, not public yet at {_hm(NOW + 60)}"
     )
     nolink = trail(clip(), [], [], NOW, [{**pub_ig, "url": None}])
-    assert nolink["platforms"]["instagram"]["state"] == "unlinked" and not nolink["next"].startswith("done")
+    assert nolink["platforms"]["instagram"]["state"] == "unverified" and not nolink["next"].startswith("done")
     broken = trail(clip(), [], [claim("tiktok", 0, 1)], NOW, [{"network": "tiktok", "unreadable": True}])
     assert stage(broken, "receipt:tiktok")["status"] == "unreadable"
     assert broken["platforms"]["tiktok"]["state"] == "handed"  # skipped: the claim row still speaks
