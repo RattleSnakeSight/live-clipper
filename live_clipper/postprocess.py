@@ -166,16 +166,19 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
             secs = title_secs if title_secs is not None else getattr(s, "title_secs", 2.8)
             if fill and secs > 0 and title_secs is None:
                 secs = framing.headline_s(s)
-            if sub and eff.get("mode") in ("split", "talk"):   # captions below the seam, never on play
+            hook = write_hook(fill) if secs > 0 else None
+            # captions below the seam, never on play (a fill with a minimap too: League)
+            if sub and (eff.get("mode") in ("split", "talk") or fill and eff.get("minimap")):
                 split_name = f"split_{lang or 'x'}_{os.getpid()}_{time.monotonic_ns() % 10**9}.ass"
-                if eff["mode"] == "split":
-                    sub = render.split_ass(sub, d / split_name, lay, hold=secs if title else 0.0)
+                if eff["mode"] in ("split", "fill"):
+                    sub = render.split_ass(sub, d / split_name, lay, hold=secs if title else 0.0,
+                                           title_lines=len(hook) if isinstance(hook, list) else 0)
                 else:                              # a talk render: only the lines of its reaction parts
                     from . import talk_layout
 
                     sub = talk_layout.place_captions(sub, d / split_name, eff)
                 temps.append(d / split_name)
-            graph = layout_filter(lay, height, ass=sub, title_file=write_hook(fill) if secs > 0 else None,
+            graph = layout_filter(lay, height, ass=sub, title_file=hook,
                                   font=TITLE_FONT, private=private, title_secs=secs,
                                   fps=render.fps_cap(s.output_fps, (info or {}).get("fps")))
             seek, audio = ["-ss", f"{f['trim_in']:.3f}", "-i", str(d / f["source"])], []

@@ -23,9 +23,14 @@ layout dict:
   facecam_frac: float  share of output height for the facecam (stack, default 0.36)
   presence: dict     split with facecam (opt-in): a reference of the camera picture the clip's frames must match
                      (live_clipper.presence); the result per window is kept in presence_check
+  minimap: [x,y,w,h] fill (opt-in, a preset's layout): the game's minimap as a normalised source rect, shown in the
+                     camera panel beside a narrower camera crop (minimap_box), so it never covers the game; captions
+                     then sit at the seam
+  minimap_at: "left" | "right"  the side of the camera panel it takes (default right)
 """
 from __future__ import annotations
 
+import math
 import time
 
 DEFAULT_LAYOUT = {"mode": "fit", "zoom": 1.0, "dy": -0.06, "cx": 0.5,
@@ -35,6 +40,25 @@ SPLIT_FRAC = 0.32                       # measured reference: 32 % facecam, 68 %
 SPLIT_CAPTION_GAP = 0.015               # split: captions sit just below the seam, in the padding above the gameplay
 HOOK_SIZE, PINNED_HOOK_SIZE = 0.038, 0.032   # headline font size (share of the height); pinned: 20 chars fit the safe width
 SOURCE_16_9 = (1920, 1080)
+CARD_TOP, CARD_SIZE, CARD_LINE = 0.012, 0.032, 1.6   # fill headline cards: gap under the seam, font size, line height
+MINIMAP_KEYS = ("minimap", "minimap_at")
+MINIMAP_W, MINIMAP_GAP = 0.3, 0.015   # widest minimap (share of the width); gap to the camera and the seam
+
+
+def minimap_box(raw: dict, W: int, H: int) -> tuple[int, int, int, int]:
+    """Output rect (x, y, w, h) of a fill layout's minimap: the source box scaled as large as fits in the camera panel
+    inside the platform safe area (captions.subs.SAFE_*: below the top bar, off the sides), at most MINIMAP_W wide,
+    resting just above the seam on the right (or minimap_at "left"). The camera crop takes the rest of the panel."""
+    from .captions.subs import SAFE_SIDE, SAFE_TOP
+
+    src = raw.get("source") or []
+    sw, sh = src if len(src) == 2 and src[0] and src[1] else SOURCE_16_9
+    mw, mh = float(raw["minimap"][2]) * sw, float(raw["minimap"][3]) * sh
+    fh, gap = _even(H * float(raw.get("facecam_frac", SPLIT_FRAC))), int(W * MINIMAP_GAP)
+    k = min(W * MINIMAP_W / mw, (fh - gap - H * SAFE_TOP) / mh)
+    w, h = int(mw * k) // 2 * 2, int(mh * k) // 2 * 2
+    x = math.ceil(W * SAFE_SIDE) if raw.get("minimap_at") == "left" else int(W * (1 - SAFE_SIDE)) - w
+    return x, fh - gap - h, w, h
 
 
 def pinned_split(L) -> bool:
@@ -121,7 +145,8 @@ def resolve(L: dict, det: dict | None = None, now: float | None = None, window: 
 def resolve_framing(L: dict, decision: dict, now: float | None = None, window: dict | None = None) -> dict:
     """The clip layout with a confident automatic framing decision (live_clipper.framing) as its resolved layout:
     every later render of the same window (finals in each language, re-renders) uses the same framing."""
-    r = {**decision["layout"], "framing_version": decision.get("version"), "fallback": None,
+    r = {**decision["layout"], **{k: L[k] for k in MINIMAP_KEYS if k in L},     # the preset's minimap
+         "framing_version": decision.get("version"), "fallback": None,
          "framing": {"status": decision.get("status"), "game_note": (decision.get("game") or {}).get("note"),
                      "inset": (decision.get("camera") or {}).get("inset")},
          "layout_version": LAYOUT_VERSION, "resolved_at": round(now or time.time(), 3), "window": window}
@@ -172,6 +197,8 @@ def snapshot(L) -> dict:
             "fallback": e.get("fallback"), "confidence": (e.get("detector") or {}).get("confidence")}
     if mode == "fill":                              # automatic framing: recorded only when it applies
         snap["framing"] = e.get("framing")
+        if e.get("minimap"):
+            snap["minimap"] = e["minimap"]
     if mode == "talk":
         from . import talk_layout
 
@@ -187,14 +214,16 @@ def snapshot(L) -> dict:
     return snap
 
 
-def split_ass(src, dst, layout, hold: float = 0.0) -> str:
-    """For a split render: a copy of the ASS file whose styles sit top-centred just below the seam, in the padding
-    above the centred gameplay (never over it). Returns dst; any other layout returns src unchanged.
+def split_ass(src, dst, layout, hold: float = 0.0, title_lines: int = 0) -> str:
+    """For a split render, or a fill render with a minimap: a copy of the ASS file whose styles sit top-centred just
+    below the seam (never over the gameplay). Returns dst; any other layout returns src unchanged.
     hold: a pinned split's headline shows below the seam for this many seconds; lines starting before then keep the
-    file's own (safe) placement, so they never run into it."""
+    file's own (safe) placement, so they never run into it. A minimap fill moves those lines just below its
+    headline cards (title_lines of them) instead, so they stay near the seam, off the fight."""
     from pathlib import Path
     e = effective(layout)
-    if e.get("mode") != "split" or not e.get("facecam"):
+    mini = e.get("mode") == "fill" and bool(e.get("minimap"))
+    if not (mini or e.get("mode") == "split" and e.get("facecam")):
         return str(src)
     text = Path(src).read_text(encoding="utf-8")
     play_h = 1280
@@ -204,9 +233,11 @@ def split_ass(src, dst, layout, hold: float = 0.0) -> str:
                 play_h = int(line.split(":", 1)[1].strip())
             except ValueError:
                 pass
-    top = int(round((float(e.get("facecam_frac", SPLIT_FRAC)) + SPLIT_CAPTION_GAP) * play_h))
+    frac = float(e.get("facecam_frac", SPLIT_FRAC))
+    top = int(round((frac + SPLIT_CAPTION_GAP) * play_h))
+    below = int(round((frac + CARD_TOP + title_lines * CARD_SIZE * CARD_LINE + SPLIT_CAPTION_GAP) * play_h))
     fmt, ev, own, out = None, None, {}, []
-    hold = hold if pinned_split(layout) else 0.0
+    hold = hold if pinned_split(layout) or mini else 0.0
     for line in text.splitlines():
         if line.startswith("Format:") and fmt is None and "Alignment" in line:
             fmt = [f.strip() for f in line.split(":", 1)[1].split(",")]
@@ -224,8 +255,11 @@ def split_ass(src, dst, layout, hold: float = 0.0) -> str:
             hh, mm, ss = f[ev.index("Start")].strip().split(":")
             style = own.get(f[ev.index("Style")].strip())
             if style and int(hh) * 3600 + int(mm) * 60 + float(ss) < hold:
-                f[ev.index("MarginV")] = style[1]
-                f[-1] = "{\\an" + style[0] + "}" + f[-1]
+                if mini:
+                    f[ev.index("MarginV")] = str(below)
+                else:
+                    f[ev.index("MarginV")] = style[1]
+                    f[-1] = "{\\an" + style[0] + "}" + f[-1]
                 line = "Dialogue:" + ",".join(f)
         out.append(line)
     Path(dst).write_text("\n".join(out) + "\n", encoding="utf-8")
@@ -296,9 +330,20 @@ def layout_filter(layout: dict | None, out_h: int, *, ass: str | None = None,
             x0, y0 = max(1, int(hx * sw)), max(1, int(hy * sh))
             x1, y1 = min(sw - 2, int((hx + hw) * sw)), min(sh - 2, int((hy + hh) * sh))
             hide = f"delogo=x={x0}:y={y0}:w={max(1, x1 - x0)}:h={max(1, y1 - y0)}," if x1 > x0 and y1 > y0 else ""
-        g = (f"[0:v]split=2[fc][gp];"
-             f"[fc]crop=iw*{cw}:ih*{ch}:iw*{cx}:ih*{cy},"
-             f"scale={W}:{fh}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{fh}[top];"
+        top = (f"[fc]crop=iw*{cw}:ih*{ch}:iw*{cx}:ih*{cy},"
+               f"scale={W}:{fh}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{fh}[top];")
+        if raw.get("minimap"):                      # the source's minimap beside a narrower camera, never on the game
+            mx, my, mw, mh = (float(v) for v in raw["minimap"])
+            ix, iy, iw, ih = minimap_box(raw, W, H)
+            gap = int(W * MINIMAP_GAP)
+            px = 0 if ix > W // 2 else ix + iw + gap                  # the camera's left edge in the panel
+            pw = (ix - gap if ix > W // 2 else W - px) // 2 * 2
+            top = (f"[fc]crop=iw*{cw}:ih*{ch}:iw*{cx}:ih*{cy},"
+                   f"scale={pw}:{fh}:force_original_aspect_ratio=increase:flags=lanczos,crop={pw}:{fh},"
+                   f"pad={W}:{fh}:{px}:0:black[cam];"
+                   f"[mm]crop=iw*{mw}:ih*{mh}:iw*{mx}:ih*{my},scale={iw}:{ih}:flags=lanczos[mini];"
+                   f"[cam][mini]overlay=x={ix}:y={iy}[top];")
+        g = (f"[0:v]split={3 if raw.get('minimap') else 2}[fc][gp]{'[mm]' if raw.get('minimap') else ''};{top}"
              f"[gp]{hide}crop=iw*{gw}:ih*{ghh}:iw*{gx}:ih*{gy},"
              f"scale={W}:{gh}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{gh}[bot];"
              f"[top][bot]vstack=2,setsar=1[base]")
@@ -374,9 +419,9 @@ def layout_filter(layout: dict | None, out_h: int, *, ass: str | None = None,
         tail = "[subs]"
     if title_file and isinstance(title_file, (list, tuple)):     # fill (private previews): a card per line
         fontfile = f":fontfile='{_esc(font)}'" if font else ""
-        size, lh = int(H * 0.032), int(H * 0.032 * 1.6)
+        size, lh = int(H * CARD_SIZE), int(H * CARD_SIZE * CARD_LINE)
         if mode == "fill":                          # just below the seam
-            top = _even(H * float(raw.get("facecam_frac", SPLIT_FRAC))) + int(H * 0.012)
+            top = _even(H * float(raw.get("facecam_frac", SPLIT_FRAC))) + int(H * CARD_TOP)
         else:                                       # whole-frame fallback: centred in the empty band above the picture
             band = (H - W * max(1.0, float(L["zoom"])) * 9 / 16) / 2 + float(L["dy"]) * H
             top = max(int(H * 0.03), int((band - len(title_file) * lh) / 2))

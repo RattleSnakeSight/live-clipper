@@ -77,6 +77,12 @@ Actions (any that you fill in):
 The Default vertical clip preset makes 1080x1920 clips with captions burned in and a 2.8 second title at the
 start. Previews are 720x1280.
 
+The League of Legends format uses its own preset. It shows the camera on top and crops the game to the fight,
+with a copy of the minimap beside the camera, so it never covers the fight. The captions sit at the seam, under
+the camera. If your minimap is somewhere else or another size, change the preset's minimap area (left, top,
+width and height, each from 0 to 1); you can also move the copy to the left of the camera. A clip without a
+clear camera keeps the whole frame, minimap included.
+
 The preset's Captions settings control the rendered text. A format or rule can contain a legacy
 `caption_style` value. Live Clipper preserves it when you save other edits.
 
@@ -84,7 +90,7 @@ The preset's Captions settings control the rendered text. A format or rule can c
 |---|---|
 | Window | Seconds before and after the moment (18 and 12), and the longest clip you may trim to (60 seconds). |
 | Encode | Preview and final height, encoder speed, quality numbers (lower is better), frame rate cap (30), and whether cutting is frame-exact. |
-| Layout | Auto, fit, crop, split or stack, with optional zoom, vertical shift, horizontal centre, areas for the face and gameplay, and the facecam share of the height. |
+| Layout | Auto, fit, crop, split or stack, with optional zoom, vertical shift, horizontal centre, areas for the face and gameplay, the facecam share of the height, and a minimap area with its corner. |
 | Facecam | Whether the app looks for a webcam inset, and how much of the height it gets in a split layout (32%). |
 | Captions | Font, bold, size, outline, shadow, margins, position, and the three colours. |
 | Title | How long the title shows (2.8 seconds) and how many characters per line (20). |

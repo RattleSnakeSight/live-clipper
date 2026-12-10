@@ -615,7 +615,10 @@ async def make(engine, clip_id: int, size: str = "preview") -> dict:
     height = engine.settings.preview_height if size == "preview" else engine.settings.final_height
     lang = clip.get("source_lang") or "en"
     title = ((clip.get("captions") or {}).get(lang) or {}).get("title")
-    view = {**clip, "layout": dec["layout"], "_staged": True}  # a copy: the clip's own layout is not touched
+    from .render import MINIMAP_KEYS
+
+    mini = {k: v for k, v in (clip.get("layout") or {}).items() if k in MINIMAP_KEYS}  # the preset's minimap
+    view = {**clip, "layout": {**dec["layout"], **mini}, "_staged": True}  # a copy: the clip is untouched
     async with engine.render_lock(clip_id):
         if _gone(engine, clip_id):
             return {}

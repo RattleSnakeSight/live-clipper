@@ -18,13 +18,14 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from .db import register_migrations
 from .render import SPLIT_FRAC
 
 DEFAULT_ID = "default"
-SHIPPED = {pid: Path(__file__).parent / "presets" / f"{pid}.json" for pid in (DEFAULT_ID, "just-chatting")}
+SHIPPED = {pid: Path(__file__).parent / "presets" / f"{pid}.json"
+           for pid in (DEFAULT_ID, "just-chatting", "league-of-legends")}
 
 # the `edit` namespace: editing presets (clips live in the shared pipeline store, live_clipper.store)
 register_migrations(
@@ -112,6 +113,21 @@ class Layout(_M):
             "Split with a camera area only: a reference picture of the camera, taken from a clip by the app. "
             "Each clip is then checked for it and waits for you when it is not seen. Leave it as the app "
             "wrote it; remove it to stop the check."))
+    minimap: list[float] | None = Field(
+        None, min_length=4, max_length=4, description=(
+            "Where the game's minimap sits in the stream frame: left, top, width, height, each from 0 to 1. "
+            "With automatic framing (camera on top, game filling the rest) a copy of it is shown beside the "
+            "camera, never over the game, and the captions move up to the seam. Empty shows no minimap."))
+    minimap_at: Literal["left", "right"] | None = Field(
+        None, description="The side of the camera panel where the minimap copy is shown. Empty is right.")
+
+    @field_validator("minimap")
+    @classmethod
+    def _inside_frame(cls, v):
+        x, y, w, h = v or (0, 0, 1, 1)
+        if min(x, y) < 0 or w <= 0 or h <= 0 or x + w > 1 or y + h > 1:
+            raise ValueError("the minimap area must lie inside the frame and have a size")
+        return v
 
 
 class Facecam(_M):

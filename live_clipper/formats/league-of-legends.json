@@ -396,7 +396,7 @@
   },
   "output": {
     "decision": "hold",
-    "preset_id": null,
+    "preset_id": "league-of-legends",
     "title_template": null,
     "caption_style": null,
     "destinations": null

@@ -46,6 +46,9 @@ def test_partial_values_merge_onto_the_default_and_bad_values_are_rejected():
         {"unknown": 1},
         {"id": "Bad Id!"},
         {"languages": {"render": "fr"}},
+        {"layout": {"mode": "auto", "minimap": [0.9, 0.8, 0.2, 0.3]}},   # past the frame's edge
+        {"layout": {"mode": "auto", "minimap": [0.8, 0.7, 0.0, 0.3]}},
+        {"layout": {"mode": "auto", "minimap_at": "top"}},
     ):
         with pytest.raises(ValidationError):
             P.validate(P.merge(P.shipped(), bad))
@@ -55,7 +58,8 @@ def test_seed_crud_duplicate_reset_import_export():
     eng = make_engine()
     st = eng.presets
     listed = st.list()
-    assert [p["id"] for p in listed] == ["default", "just-chatting"] and all(p["builtin"] for p in listed)
+    assert [p["id"] for p in listed] == ["default", "just-chatting", "league-of-legends"]
+    assert all(p["builtin"] for p in listed)
     st.update("default", {"encode": {"render_crf": 19}})
     st.seed()  # a restart never overwrites the customer's edit
     assert st.get("default")["encode"]["render_crf"] == 19

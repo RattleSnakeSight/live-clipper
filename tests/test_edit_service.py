@@ -49,7 +49,8 @@ def test_registered_and_reports_status(api):
 
 def test_preset_endpoints(api):
     c, _, _ = api
-    assert [p["id"] for p in c.get("/api/presets").json()] == ["default", "just-chatting"]
+    assert [p["id"] for p in c.get("/api/presets").json()] == ["default", "just-chatting",
+                                                                 "league-of-legends"]
     r = c.post("/api/presets", json={"name": "Big Captions", "captions": {"size_frac": 0.08}})
     assert r.status_code == 201 and r.json()["id"] == "big-captions"
     refused = c.put("/api/presets/big-captions", json={"id": "renamed", "name": "Changed"})
