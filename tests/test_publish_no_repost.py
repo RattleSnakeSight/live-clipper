@@ -41,3 +41,22 @@ def test_other_clips_are_unaffected(world):  # noqa: F811
     protect(world, a)
     assert len(world.pub.enqueue_clip(b)) == 1
     assert NO_REPOST.startswith("this clip is protected")
+
+
+def test_a_delivery_queued_before_protection_never_reaches_the_provider(world, sb):  # noqa: F811
+    """Queued -> protected -> the worker wakes (and after a restart): zero provider submissions, read-only only."""
+    from publish_util import videos
+
+    world.dest()
+    clip = make_clip(world.ctx)
+    did = world.pub.enqueue_clip(clip)[0]
+    assert world.row(did)["status"] == "queued"
+    protect(world, clip)
+    world.drain()
+    assert world.row(did)["status"] == "cancelled" and "protected" in str(world.row(did)["history"])
+    assert videos(sb) == []                                          # nothing was submitted
+    from live_clipper.publish.worker import Publisher
+    again = Publisher(world.store, world.ctx.settings, world.secrets)  # a restart
+    again.factories["test"] = world.pub.factories["test"]
+    world.run(again.drain())
+    assert world.row(did)["status"] == "cancelled" and videos(sb) == []

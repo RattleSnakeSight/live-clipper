@@ -862,6 +862,8 @@ class Publisher:
                 self._abandon_stale_session(did, job)
                 self._set(did, "queued", "reconcile: provider has no earlier post; safe to upload", reconcile=0)
                 job = self._job(self.store.q1("SELECT * FROM publish_deliveries WHERE id=?", did), clip, dest)
+            if self._no_repost(d["clip_id"]):   # protected after it was queued: nothing new goes to the provider
+                return self._set(did, "cancelled", NO_REPOST, next_attempt_at=0, reconcile=0)
             phase = "upload"
             if job.ref.get("session") and job.ref.get("session_fp") != job.media_fp:
                 return self._set(did, "uncertain", "stored upload session is for different media; reconciling first",
