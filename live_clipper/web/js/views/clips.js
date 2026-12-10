@@ -244,6 +244,7 @@ async function renderClip(main, id) {
   const chName = clip.channel_name || (current && channelName(current)) || '';
   const status = clipStatus(clip);
   const history = h('div');
+  const trail = h('div');
   // Every look at this clip's state takes a turn (an action looks again when its own answer is in), and an answer
   // is applied only while its turn is still the latest. So one that was already on its way cannot undo what a
   // later action or a later look found (a rejection, a removal).
@@ -430,8 +431,10 @@ async function renderClip(main, id) {
       updateDecision();
     }
     framing.refresh().catch(() => {});           // the framing panel follows the same look (removal, edits, auto previews)
-    const rows = list(await get(`/publish/deliveries?clip_id=${enc}`), 'deliveries');
+    const [rows, steps] = await Promise.all([get(`/publish/deliveries?clip_id=${enc}`).then((d) => list(d, 'deliveries')),
+      get(`/clips/${enc}/trail`).catch(() => null)]);
     if (mine !== turn) return;
+    if (steps) patch(trail, trailView(steps));
     const used = new Set(rows.map((d) => d.destination_id));
     // posting needs the finished video in the clip's language
     const allowed = !rejected() && !removed() && clip.status === 'ready' && finalUrl() ? dests.filter((d) => !used.has(d.id) && (d.enabled || d.test) && d.status === 'connected') : [];
@@ -464,11 +467,21 @@ async function renderClip(main, id) {
           decision,
           reviewActions, reviewOut),
         framing.el,
-        h('section', { class: 'panel', 'aria-labelledby': 'dh-title' }, h('h2', { id: 'dh-title' }, 'Where it was posted'), history)),
+        h('section', { class: 'panel', 'aria-labelledby': 'dh-title' }, h('h2', { id: 'dh-title' }, 'Where it was posted'), history),
+        h('section', { class: 'panel', id: 'clip-trail', 'aria-labelledby': 'wh-title' }, h('h2', { id: 'wh-title' }, 'What happened'), trail)),
       editor));
   await loadHistory();
   const stopHistory = poll(loadHistory, 8000);
   return () => { stopHistory(); framing.stop(); };
+}
+
+// GET /api/clips/{id}/trail: each stage with its status and last reason, then the next step. Read-only.
+const STEP = { moving: 'in progress', none: 'nothing recorded', handed: 'handed to the companion sender' };
+function trailView(t) {
+  return [h('p', { id: 'trail-next' }, h('strong', {}, 'Next step: '), t.next),
+    h('ol', { class: 'small' }, t.stages.map((s) => h('li', { 'data-stage': s.key }, h('strong', {}, s.title), ' ',
+      s.delivery ? pill(DELIVERY_STATES, s.status) : h('span', { class: 'muted' }, STEP[s.status] || s.status),
+      s.reason ? ` · ${s.reason}` : '')))];
 }
 
 // Automatic framing: a PRIVATE preview (camera on top, game filling the rest). Never posted: posting, Automatic

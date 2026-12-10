@@ -765,6 +765,17 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
         return outcome(ds, c.get("_claims") or [], intended, (c.get("trigger") or {}).get("selection"),
                        c.get("captions"))
 
+    @app.get("/api/clips/{cid}/trail")
+    def clip_trail(cid: int):  # the same rule as the app: live_clipper.clip_trail
+        from live_clipper.clip_trail import trail
+
+        c = clip(cid)
+        ds = [{**d, "provider": db["destinations"][d["destination_id"]]["provider"],
+               "label": db["destinations"][d["destination_id"]]["label"], "provider_url": d.get("url")}
+              for d in db["deliveries"].values()
+              if d["clip_id"] == cid and not db["destinations"][d["destination_id"]]["test"]]
+        return trail(c, ds, c.get("_claims") or [], NOW)
+
     from live_clipper import subtitle_review as SR
 
     @app.get("/api/clips/{cid}")

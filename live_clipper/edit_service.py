@@ -750,6 +750,32 @@ class EditService:
             v["values"] = self._e().values_for(c)
             return v
 
+        @r.get("/api/clips/{cid}/trail")
+        def clip_trail(cid: int):
+            """What happened to this clip, from what is stored (live_clipper.clip_trail). Reading changes
+            nothing."""
+            from .clip_trail import trail
+            from .logging_setup import redact
+
+            c, store = self._clip(cid), self._e().store
+            try:
+                ds = store.q("SELECT d.id, d.destination_id, t.provider, t.label, d.language, d.status, "
+                             "d.attempts, d.last_error, d.next_attempt_at, d.history, d.provider_url, "
+                             "d.public_at "
+                             "FROM publish_deliveries d JOIN publish_destinations t "
+                             "ON t.id = d.destination_id "
+                             "WHERE d.clip_id = ? AND t.provider != 'test' ORDER BY d.id", cid)
+            except Exception:  # noqa: BLE001 - publishing not set up: no deliveries
+                ds = []
+            for d in ds:
+                d["last_error"] = redact(d["last_error"] or "")
+            try:  # the outside sender's table exists only where that sender was installed
+                cl = store.q("SELECT * FROM local_english_claims WHERE clip_id = ?", cid)
+            except Exception:  # noqa: BLE001
+                cl = []
+            keep = ("owner", "network", "pending", "occupies", "post_time", "state", "status", "reason")
+            return trail(c, ds, [{k: r[k] for k in keep if k in r} for r in cl], time.time())
+
         @r.get("/api/clips/{cid}/media/{kind}")
         async def clip_media(
             cid: int, kind: Literal["preview", "final", "thumbnail"], lang: str | None = None
