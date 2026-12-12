@@ -4,10 +4,13 @@ per account, open uploads hold the streamer, and a database from an installation
 Real worker and real clip store; the provider is the local sandbox. Nothing leaves this computer."""
 import time
 
+import httpx
+import pytest
 from publish_util import Clock, World, make_clip, no_keyring, sb, videos  # noqa: F401
 
 from live_clipper import moments
 from live_clipper.publish.cadence import Cadence
+from live_clipper.publish.youtube import YouTubeAdapter
 from live_clipper.store import Store as ClipStore
 
 GAP = 7200.0
@@ -54,6 +57,102 @@ class Studio:
         ids = self.w.pub.enqueue_clip(clip)
         self.w.drain(horizon=0)
         return [self.w.row(i) for i in ids]
+
+
+def _youtube_limit_studio(sb, handler):
+    s = Studio(sb)
+    for stmt in LEGACY_SCHEMA:
+        s.w.ctx.db.execute(stmt)
+    s.w.dest(provider="youtube")
+    s.w.pub._adapters.clear()
+    s.w.pub.factories["youtube"] = lambda settings, _: YouTubeAdapter(settings, transport=httpx.MockTransport(handler))
+    return s, s.streamer("streamer_alpha")
+
+
+def _native_claim(s, did):
+    return tuple(s.w.ctx.db.execute("SELECT pending, occupies FROM local_english_claims WHERE owner=?",
+                                    (f"native:{did}",)).fetchone())
+
+
+def _upload_limit():
+    return httpx.Response(400, json={"error": {"errors": [{"reason": "uploadLimitExceeded"}]}})
+
+
+def test_youtube_refused_init_releases_only_its_own_interval_and_retries_on_time(sb):
+    calls = []
+
+    def limit(request):
+        calls.append(request.method)
+        return _upload_limit()
+
+    s, alpha = _youtube_limit_studio(sb, limit)
+    row = s.send(s.clip(alpha))[0]
+    did = row["id"]
+    for attempt in (1, 2):
+        if attempt == 2:
+            s.clock.t = row["next_attempt_at"] - 1
+            s.w.drain(horizon=0)
+            assert calls == ["POST"]
+            s.clock.t += 1
+            s.w.drain(horizon=0)
+            row = s.w.row(did)
+        assert calls == ["POST"] * attempt
+        assert (row["status"], row["attempts"], row["reconcile"]) == ("queued", attempt, 0)
+        assert row["next_attempt_at"] == s.clock.t + 3600
+        assert not moments.sent_evidence(row) and _native_claim(s, did) == (0, 0)
+
+    # A different moment can now go to the other two networks. Their confirmed posts still hold YouTube.
+    other = s.clip(alpha)
+    s.w.store.save_clip(other)
+    for network in ("instagram", "tiktok"):
+        s.w.pub.factories[network] = s.w.pub.factories["test"]
+        dest = s.w.dest(provider=network)
+        cross = s.w.pub.post_clip(other["clip_id"], dest)
+        s.w.drain(horizon=0)
+        assert s.w.row(cross)["status"] == "published"
+    s.clock.t = row["next_attempt_at"]
+    s.w.drain(horizon=0)
+    assert calls == ["POST", "POST"] and s.w.row(did)["attempts"] == 2
+    assert "two hours" in s.w.row(did)["history"][-1]["detail"]
+
+
+@pytest.mark.parametrize("case", ["unproved", "older_attempt", "lost_response", "late_ref", "late_session", "recheck"])
+def test_youtube_limit_does_not_release_an_unresolved_claim(sb, case):
+    calls = []
+
+    def respond(request):
+        calls.append(request.method)
+        if case == "lost_response" and len(calls) == 1:
+            raise httpx.ReadTimeout("no response")
+        if request.url.path.endswith("/channels"):
+            return httpx.Response(200, json={"items": [{"contentDetails": {"relatedPlaylists": {"uploads": "U"}}}]})
+        if request.url.path.endswith("/playlistItems"):
+            return httpx.Response(200, json={"items": []})
+        if case == "late_ref":
+            s.w.store.update("deliveries", did, provider_ref='{"id":"earlier"}')
+        if case == "late_session":
+            s.w.secrets.update("ref", did, {"session": "https://example.com/session"})
+        return httpx.Response(429) if case == "unproved" else _upload_limit()
+
+    s, alpha = _youtube_limit_studio(sb, respond)
+    did = s.w.pub.enqueue_clip(s.clip(alpha))[0]
+    if case == "older_attempt":
+        s.w.store.update("deliveries", did, attempts=1, claimed_at=s.clock.t - 60)
+    if case == "recheck":
+        # The operator can reset attempts. A reconciliation in this run still belongs to an older attempt.
+        s.w.store.update("deliveries", did, reconcile=1)
+    s.w.drain(horizon=0)
+    if case == "recheck":
+        assert calls == ["GET", "GET", "POST"]
+    if case == "lost_response":
+        assert s.w.row(did)["status"] == "uncertain" and _native_claim(s, did) == (1, 1)
+        s.clock.t += 60
+        s.w.drain(horizon=0)
+        assert calls == ["POST", "GET", "GET", "POST"]
+    row = s.w.row(did)
+    assert row["status"] == "queued" and row["reconcile"] == 1
+    assert moments.sent_evidence(row) and _native_claim(s, did) == (1, 1)
+    assert "not confirmed" in s.send(s.clip(alpha))[0]["history"][-1]["detail"]
 
 
 def test_a_different_moment_waits_two_hours_and_the_same_moment_finishes_its_accounts(sb):

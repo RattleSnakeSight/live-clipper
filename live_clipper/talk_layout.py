@@ -136,8 +136,26 @@ def _even(v: float) -> int:
     return int(v) // 2 * 2
 
 
+def _opening_gap(people, y, height, src_h):
+    """Find room for the title between two vertically separated speakers in the opening crop."""
+    gaps = []
+    for faces in people:
+        if len(faces) != 2:
+            return None
+        upper, lower = sorted(faces, key=lambda f: f["y"])
+        bottom = ((upper["y"] + upper["h"]) * src_h - y) / height
+        top = (lower["y"] * src_h - y) / height
+        gaps.append((bottom, top))
+    if len(gaps) >= 3:
+        lo, hi = max(g[0] for g in gaps), min(g[1] for g in gaps)
+        if 0 < lo and hi < 1 and hi - lo >= 0.13:
+            return round(float((lo + hi) / 2), 4)
+    return None
+
+
 def plan(
-    faces: list, times: list, src_w: int, src_h: int, duration: float, frames=None, out_h: int = 1920
+    faces: list, times: list, src_w: int, src_h: int, duration: float, frames=None, out_h: int = 1920,
+    title_secs: float = 2.8,
 ) -> list[dict]:
     """The parts with their render values (source pixels), covering 0..duration. frames: the small analysis
     frames, for overlays and still bands per part (None: no overlays). Pure apart from numpy."""
@@ -180,6 +198,10 @@ def plan(
             part["flags"] += notes
             s["flags"] = list(part["flags"])  # pan() keeps clean what this crop keeps clean
             part.update(crop=[x, y, cw, ch], pan=[[round(t, 3), int(px)] for t, px in A.pan(s, src_w, src_h)])
+            if not out and s["kind"] == "group" and s["end"] >= title_secs:
+                center = _opening_gap((people[i] for i in idx if times[i] < title_secs), y, ch, src_h)
+                if center is not None:
+                    part.update(title_center=center, title_checked_s=title_secs)
         elif s["kind"] == "stack":
             part["panels"] = [list(A.panel(p, src_w, src_h)) for p in s["people"][:2]]
             rects = [(o["x"] * src_w, o["y"] * src_h, (o["x"] + o["w"]) * src_w, (o["y"] + o["h"]) * src_h)
@@ -217,14 +239,16 @@ def _after_dissolves(parts: list, frames, times: list, longest: float = 1.5) -> 
             a["end"] = b["start"] = at
 
 
-def analyze(src: str, trim_in: float, duration: float, info: dict, out_h: int = 1920) -> dict:
+def analyze(src: str, trim_in: float, duration: float, info: dict, out_h: int = 1920,
+            *, title_secs: float = 2.8) -> dict:
     """Blocking (inside the media slot): the decision for this cut, as the layout's "resolved" value."""
     from . import faces as face_finder
 
     W, H = int(info["w"]), int(info["h"])
     F, times = read_frames(src, trim_in, duration, W, H)
     found = face_finder.faces_per_frame(F) if len(F) else []
-    parts = plan(found, times, W, H, duration, frames=F if len(F) else None, out_h=out_h)
+    parts = plan(found, times, W, H, duration, frames=F if len(F) else None, out_h=out_h,
+                 title_secs=title_secs)
     return {
         "mode": "talk",
         "talk_version": VERSION,

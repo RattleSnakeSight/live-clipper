@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import os
 import shutil
 import time
@@ -34,19 +35,56 @@ TITLE_FONT = resolve_title_font()
 SYNC_TOLERANCE_S = 0.15  # most the video and audio of a rendered file may start apart
 
 
-def av_gap(path) -> float:
-    """How far apart the first video and the first audio start in a rendered file (0 when either is absent or
-    the file cannot be probed: the encode itself reported success)."""
+def _probe_streams(path) -> list[dict]:
+    """Only trust a complete stream list from a successful probe."""
     import subprocess
 
     try:
         p = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,start_time", "-of",
                             "json", str(path)], capture_output=True, text=True, timeout=30)
-        starts = {s.get("codec_type"): float(s.get("start_time") or 0)
-                  for s in json.loads(p.stdout or "{}").get("streams", [])}
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return 0.0
-    return abs(starts["video"] - starts["audio"]) if {"video", "audio"} <= starts.keys() else 0.0
+        if p.returncode != 0 or p.stderr:
+            return []
+        streams = json.loads(p.stdout)["streams"]
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        return []
+    if not isinstance(streams, list):
+        return []
+    for stream in streams:
+        if not isinstance(stream, dict) or not isinstance(stream.get("codec_type"), str) or not stream["codec_type"]:
+            return []
+    return streams
+
+
+def av_gap(path, *, silent_source: Path | None = None) -> float | None:
+    """Absolute start gap in seconds, or None if the render could not be verified.
+
+    Only an on-request no_audio draft can omit audio, and only if its source confirms that too.
+    """
+    starts = {}
+    for stream in _probe_streams(path):
+        kind = stream["codec_type"]
+        if kind not in ("video", "audio"):
+            continue
+        raw = stream.get("start_time")
+        if isinstance(raw, bool) or kind in starts:
+            return None
+        try:
+            start = float(raw)
+        except (ValueError, TypeError, OverflowError):
+            return None
+        if not math.isfinite(start):
+            return None
+        starts[kind] = start
+    if "video" not in starts:
+        return None
+    if "audio" not in starts:
+        if silent_source is not None:
+            kinds = [s["codec_type"] for s in _probe_streams(silent_source)]
+            if "video" in kinds and "audio" not in kinds:
+                return 0.0
+        return None
+    gap = abs(starts["video"] - starts["audio"])
+    return gap if math.isfinite(gap) else None
 
 
 ASR_KEYS = ("language", "language_probability", "language_share_en_es", "top_language", "top_language_probability",
@@ -156,6 +194,7 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
         win = render.window_key(f["source"], src_path.stat().st_size if src_path.exists() else 0,
                                 float(f.get("trim_in") or 0), float(f.get("duration") or 0))
         decide = render.needs_detection(lay, win)  # first final, or a different window (trim): decide on it
+        requested_secs = title_secs if title_secs is not None else getattr(s, "title_secs", 2.8)
 
         def build(lay):
             eff = render.effective(lay)
@@ -163,7 +202,7 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
             sub = ass
             # the preset's title duration; 0 turns the headline off for every layout. A filled layout shows it
             # for framing.HEADLINE_S (the approved 5 s) whenever it is on.
-            secs = title_secs if title_secs is not None else getattr(s, "title_secs", 2.8)
+            secs = requested_secs
             if fill and secs > 0 and title_secs is None:
                 secs = framing.headline_s(s)
             hook = write_hook(fill) if secs > 0 else None
@@ -214,7 +253,7 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
                 from . import talk_layout
 
                 dec = await asyncio.to_thread(talk_layout.analyze, str(src_path), float(f.get("trim_in") or 0),
-                                              float(f.get("duration") or 1), info)
+                                              float(f.get("duration") or 1), info, title_secs=requested_secs)
                 lay = render.resolve_talk(lay, dec, window=win)
                 clip["layout"] = lay
                 if not clip.get("_staged"):
@@ -240,9 +279,14 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
                         engine.store.update("clips", clip["id"], layout=lay)
                 args = build(lay)
             rc, err = await run_ffmpeg(args, cwd=str(d))
-        if rc == 0 and (gap := await asyncio.to_thread(av_gap, tmp)) > SYNC_TOLERANCE_S:
-            rc, err = 1, f"the rendered video and audio start {gap:.2f} s apart, so it is not used"
         if rc == 0:
+            cap = (clip.get("captions") or {}).get(lang or "en") or {}
+            silent_source = src_path if not f.get("audio") and cap.get("status") == "no_audio" else None
+            gap = await asyncio.to_thread(av_gap, tmp, silent_source=silent_source)
+            if gap is None:
+                return 1, "could not verify the rendered video and audio start times. Check ffprobe and retry the render."
+            if gap > SYNC_TOLERANCE_S:
+                return 1, f"the rendered video and audio start {gap:.2f} s apart, so it is not used"
             os.replace(tmp, out)
         return rc, err
     finally:

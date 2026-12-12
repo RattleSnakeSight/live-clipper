@@ -230,10 +230,16 @@ def snapshot(L) -> dict:
     return snap
 
 
+def _below_camera(layout) -> bool:
+    """Protect the camera panel on pinned splits and automatic posting renders."""
+    return pinned_split(layout) or bool(layout and layout.get("framing_posting")
+                                        and effective(layout).get("mode") == "split")
+
+
 def split_ass(src, dst, layout, hold: float = 0.0, title_lines: int = 0) -> str:
     """For a split render, or a fill render with a minimap: a copy of the ASS file whose styles sit top-centred just
     below the seam (never over the gameplay). Returns dst; any other layout returns src unchanged.
-    hold: a pinned split's headline shows below the seam for this many seconds; lines starting before then keep the
+    hold: a split's headline shows below the seam for this many seconds. Lines starting before then keep the
     file's own (safe) placement, so they never run into it. A minimap fill moves those lines just below its
     headline cards (title_lines of them) instead, so they stay near the seam, off the fight."""
     from pathlib import Path
@@ -253,7 +259,7 @@ def split_ass(src, dst, layout, hold: float = 0.0, title_lines: int = 0) -> str:
     top = int(round((frac + SPLIT_CAPTION_GAP) * play_h))
     below = int(round((frac + CARD_TOP + title_lines * CARD_SIZE * CARD_LINE + SPLIT_CAPTION_GAP) * play_h))
     fmt, ev, own, out = None, None, {}, []
-    hold = hold if pinned_split(layout) or mini else 0.0
+    hold = hold if _below_camera(layout) or mini else 0.0
     for line in text.splitlines():
         if line.startswith("Format:") and fmt is None and "Alignment" in line:
             fmt = [f.strip() for f in line.split(":", 1)[1].split(",")]
@@ -299,20 +305,32 @@ def _esc(path: str) -> str:
     return path.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'").replace(",", "\\,")
 
 
-def title_y(layout: dict | None, out_h: int) -> str:
+def _talk_title_center(raw: dict, title_secs: float) -> float | None:
+    if raw.get("mode") == "talk" and raw.get("parts"):
+        part = raw["parts"][0]
+        middle = part.get("title_center")
+        if (part.get("kind") == "group" and isinstance(middle, (int, float)) and 0.25 <= middle <= 0.6
+                and title_secs <= min(part.get("title_checked_s", 0), part.get("end", 0))):
+            return middle
+    return None
+
+
+def title_y(layout: dict | None, out_h: int, title_secs: float = 2.8) -> str:
     """Vertical position for the hook title: centred in the top fill for 'fit', else near the top."""
     raw = effective(layout)
     L = {**DEFAULT_LAYOUT, **raw}
     H = _even(out_h)
     if L["mode"] == "split":
         fh = _even(H * float(raw.get("facecam_frac", SPLIT_FRAC)))
-        if pinned_split(layout):                            # the whole panel is the camera: just below the seam
+        if _below_camera(layout):
             return str(fh + int(H * 0.012) + int(H * PINNED_HOOK_SIZE) // 2)
         return f"max(h*0.03\\,{fh}-text_h-h*0.025)"         # just above the seam, as in the reference
     if L["mode"] == "fit":
         W = _even(H * 9 / 16)
         top = (H - W * max(1.0, float(L["zoom"])) * 9 / 16) / 2 + float(L["dy"]) * H
         return f"max(h*0.03\\,({int(top)}-text_h)/2)"
+    if (middle := _talk_title_center(raw, title_secs)) is not None:
+        return f"h*{middle:.4f}-text_h/2"
     return "h*0.06"
 
 
@@ -456,10 +474,13 @@ def layout_filter(layout: dict | None, out_h: int, *, ass: str | None = None,
         if not SAFE_NAME.match(title_file):
             raise ValueError("title_file must be a plain safe file name")
         fontfile = f":fontfile='{_esc(font)}'" if font else ""
-        size = int(H * (PINNED_HOOK_SIZE if mode == "split" and pinned_split(layout) else HOOK_SIZE))
+        scale = PINNED_HOOK_SIZE if _below_camera(layout) else HOOK_SIZE
+        if _talk_title_center(raw, title_secs) is not None:
+            scale = 0.025  # three lines and their border in a gap at least 13% of the frame tall
+        size = int(H * scale)
         g += (f";{tail}drawtext=textfile={title_file}:expansion=none{fontfile}:fontsize={size}:fontcolor=white:"
               f"line_spacing={size // 4}:"
-              f"box=1:boxcolor=black@0.62:boxborderw={size // 2}:x=(w-text_w)/2:y={title_y(layout, out_h)}:"
+              f"box=1:boxcolor=black@0.62:boxborderw={size // 2}:x=(w-text_w)/2:y={title_y(layout, out_h, title_secs)}:"
               f"enable='lt(t,{title_secs})'[titled]")
         tail = "[titled]"
     if fps and fps > 0:

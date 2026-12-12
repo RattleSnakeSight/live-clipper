@@ -177,7 +177,7 @@ class Publisher:
             self._loop.call_soon_threadsafe(self._wake.set)
 
     def _set(self, did: int, status: str, detail: str = "", *, retry_cancelled: bool = False,
-             resolve_confirmation: bool = False, **fields) -> None:
+             resolve_confirmation: bool = False, refused_init: int = 0, **fields) -> None:
         with self.store._lock, self.store.atomic():   # the delivery and what the cadence keeps of it: both or neither
             d = self.store.q1("SELECT * FROM publish_deliveries WHERE id=?", did)
             # A stale destination/resume callback must never reopen a cancellation or replace a receipt.
@@ -189,6 +189,12 @@ class Publisher:
             # A late failure, timeout or pause from the old account must leave its prompt intact.
             if d["status"] == "needs_confirmation" and status not in SUCCESS and not resolve_confirmation:
                 return
+            # Only this exact claim may release its interval. Recheck durable evidence under the settlement lock.
+            released = (refused_init and d["status"] == "uploading" and d["attempts"] == refused_init
+                        and d["provider_ref"] in ("", "{}") and not d["provider_post_id"] and not d["provider_url"]
+                        and not d["outcome"] and not self.secrets.get("ref", did))
+            if released:
+                fields["reconcile"] = 0
             if status == "queued" and not fields.get("reconcile", d["reconcile"]):
                 hold = self._posting_hold({**d, **fields})
                 if hold:
@@ -196,6 +202,8 @@ class Publisher:
                     fields["next_attempt_at"] = 0
             h = d["history"] + [{"t": round(self.clock(), 3), "from": d["status"], "to": status,
                                  "detail": self.secrets.redact(detail)[:300]}]
+            if released:
+                h[-1]["refused_init"] = refused_init
             if "last_error" in fields:
                 fields["last_error"] = self.secrets.redact(fields["last_error"])[:500]
             self.store.update("deliveries", did, status=status, history=h[-HISTORY_MAX:], **fields)
@@ -857,7 +865,8 @@ class Publisher:
                 phase = "poll"
                 res = await self._call(dest, adapter, lambda c: adapter.poll(job, job.ref.get("id", ""), c))
                 return self._apply(d, dest, adapter, job, res, phase)
-            if d["status"] == "uncertain" or d["reconcile"]:
+            reconciling = d["status"] == "uncertain" or bool(d["reconcile"])
+            if reconciling:
                 phase = "reconcile"
                 res = await self._call(dest, adapter, lambda c: adapter.reconcile(job, c))
                 if res is not None:
@@ -882,7 +891,7 @@ class Publisher:
                 return
             job = self._job(d, clip, dest)
             res = await self._call(dest, adapter, lambda c: adapter.upload(job, c))
-            self._apply(d, dest, adapter, job, res, phase)
+            self._apply(d, dest, adapter, job, res, phase, after_reconcile=reconciling)
         except _Paused:
             return
         except _Unverified as e:
@@ -972,7 +981,7 @@ class Publisher:
                         + (f" {d['provider_url']}" if d.get("provider_url") else ""))
 
     def _apply(self, d: dict, dest: dict, adapter: DestinationAdapter, job: PublishJob, res: PublishResult,
-               phase: str) -> None:
+               phase: str, *, after_reconcile: bool = False) -> None:
         did, now = d["id"], self.clock()
         if res.expired:                      # a write was refused (destination disabled meanwhile); nothing is public
             self.log(f"delivery {did}: {res.detail}", "warn")
@@ -1021,8 +1030,17 @@ class Publisher:
             st = {"poll": "processing", "reconcile": d["status"]}.get(phase, "queued")
             if phase == "upload" and dest["provider"] != TEST and quota.daily_limit(dest):
                 quota.add(self.store, dest, now, -1)      # nothing was accepted: not a used upload
+            refused = 0
+            if (phase == "upload" and dest["provider"] == "youtube" and res.init_refused
+                    and not (after_reconcile or d["reconcile"] or job.ref or res.provider_ref or res.post_id or res.url)):
+                # _claim_upload returns the pre-claim history and timestamp with the new attempt number.
+                # Each refusal must be proved, including on a retry. Missing history fails closed.
+                n = d["attempts"]
+                prior = next((e for e in reversed(d["history"]) if e.get("from") in PROVIDER_BUSY), {})
+                if (n == 1 and not d["claimed_at"] and not prior) or (n > 1 and prior.get("refused_init") == n - 1):
+                    refused = n
             self._set(did, st, f"rate limited by provider; retrying in {wait:.0f}s", next_attempt_at=now + wait,
-                      last_error=res.detail)
+                      last_error=res.detail, refused_init=refused)
         elif res.state == "uncertain" or (phase == "reconcile" and res.state == "failed" and res.permanent
                                           and not res.rejected):
             if phase == "reconcile":

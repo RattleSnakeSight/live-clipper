@@ -22,6 +22,31 @@ def frames(n, *people):
     return [list(people) for _ in range(n)]
 
 
+def test_opening_title_uses_a_clear_band_between_speakers_only_when_measured():
+    upper, lower = face(0.46, 0.10, 0.2), face(0.46, 0.6, 0.2)
+    assert T._opening_gap(frames(4, lower, upper), 0, H, H) == 0.45
+    assert T._opening_gap(frames(4, upper, face(0.6)), 0, H, H) is None
+    assert T._opening_gap(frames(2, upper, lower), 0, H, H) is None
+    parts = T.plan(frames(40, upper, lower), [(i + 0.5) / T.FPS for i in range(40)], W, H, 10.0)
+    layout = {"mode": "talk", "resolved": {"mode": "talk", "parts": parts}}
+    assert parts[0]["kind"] == "group"
+    assert render.title_y(layout, 1920) == f"h*{parts[0]['title_center']:.4f}-text_h/2"
+    assert render.title_y(layout, 1920, 5.0) == "h*0.06"
+    parts[0]["end"] = 1.0
+    assert render.title_y(layout, 1920) == "h*0.06"
+    parts[0].pop("title_center")
+    assert render.title_y(layout, 1920) == "h*0.06"
+
+
+def test_speaker_crossing_the_title_band_in_the_fifth_second():
+    upper, lower = face(0.46, 0.10, 0.2), face(0.46, 0.6, 0.2)
+    people = frames(40, upper, lower)
+    people[17:20] = frames(3, face(0.46, 0.33, 0.2), lower)
+    times = [(i + 0.5) / T.FPS for i in range(40)]
+    assert "title_center" in T.plan(people, times, W, H, 10.0, title_secs=3)[0]
+    assert "title_center" not in T.plan(people, times, W, H, 10.0, title_secs=5)[0]
+
+
 def test_one_person_is_followed_and_two_far_apart_are_stacked():
     one = T.plan(frames(40, face(0.45)), [(i + 0.5) / T.FPS for i in range(40)], W, H, 10.0)
     assert [p["kind"] for p in one] == ["follow"] and one[0]["start"] == 0.0 and one[0]["end"] == 10.0
