@@ -11,8 +11,9 @@ import re
 import time
 
 import pytest
-from conftest import DONE, MockServer
 from playwright.sync_api import expect
+
+from conftest import DONE, MockServer
 
 pytestmark = pytest.mark.ui
 

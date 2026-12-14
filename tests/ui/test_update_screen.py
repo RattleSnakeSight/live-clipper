@@ -5,9 +5,10 @@ switch to the gate when a release appears while the app is open."""
 import json
 
 import pytest
-from conftest import DONE, _make_server
 from playwright.sync_api import expect
 from test_layout import CONTROLS, UNDER_44
+
+from conftest import DONE, _make_server
 
 pytestmark = pytest.mark.ui
 

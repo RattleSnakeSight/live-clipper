@@ -8,8 +8,9 @@ pytestmark = pytest.mark.ui
 
 
 def test_the_clip_page_shows_what_happened_and_the_next_step(tmp_path, monkeypatch, make_page):
-    import conftest
     import mock_api
+
+    import conftest
 
     seed = mock_api._seed_clips
 
@@ -43,8 +44,9 @@ def test_the_clip_page_shows_what_happened_and_the_next_step(tmp_path, monkeypat
 
 
 def test_the_trail_shows_the_senders_receipts_with_the_public_link(tmp_path, monkeypatch, make_page):
-    import conftest
     import mock_api
+
+    import conftest
 
     seed = mock_api._seed_clips
     url = "https://www.instagram.com/reel/example/"

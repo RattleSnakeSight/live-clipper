@@ -2,8 +2,9 @@ import json
 import time
 
 import pytest
-from conftest import MockServer
 from playwright.sync_api import expect
+
+from conftest import MockServer
 
 pytestmark = pytest.mark.ui
 
