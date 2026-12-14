@@ -7,7 +7,7 @@ from test_pipeline import clip as gate_clip
 from test_pipeline import setup
 from test_publish_storage_reject import Rig, qualify
 
-from live_clipper import editorial, render
+from live_clipper import editorial, render, talk_layout
 from live_clipper import framing_review as FR
 from live_clipper.publish.worker import FRAMING
 from tests.edit_util import make_engine
@@ -98,8 +98,145 @@ def test_a_talking_clip_always_waits_whatever_its_video_or_verdict_says():
     assert FR.reason(game) is None  # games unchanged
 
 
-TALKED = {"requested": "talk", "mode": "talk", "talk_version": 2, "duration": 30.0,
-          "parts": [{"start": 0.0, "end": 30.0, "kind": "follow", "flags": []}]}  # a verified talk video
+def talk_snapshot(**part):
+    decision = {"mode": "talk", "talk_version": talk_layout.VERSION, "source": [1280, 720],
+                "parts": [{"start": 0.0, "end": 30.0, "flags": [], **part}]}
+    return render.snapshot(render.resolve_talk({"mode": "talk"}, decision, window={"duration": 30.0}))
+
+
+TALKED = talk_snapshot(kind="follow", crop=[400, 0, 404, 720], pan=[[0.125, 400], [29.875, 400]])
+REACTION = talk_snapshot(kind="reaction", cam=[0.0, 0.0, 0.25, 0.25], content=[400, 0, 594, 720],
+                         flags=[talk_layout.RIGHTS])
+
+
+def test_destination_boxes_may_share_an_edge_but_never_cover_each_other():
+    left, right = [0, 0, .5, .22], [.5, 0, .5, .22]
+    board = [0, .44, 1, .56]
+    assert FR.valid_destinations([left, right, board])
+    assert FR.valid_destinations([[0, .1, 1, .2], [0, .3, 1, .7]])
+    for boxes in (
+        [left, right, [0, 0, 1, .44]],  # board over both people
+        [left, right, [.1, .05, .1, .05]],  # entirely inside the first, clear of the second
+        [left, [.4999, 0, .5, .22], board],
+        [left, left], [left, []], [left, [0, .44, 1, 0]], [left, [0, .44, 1, float("nan")]],
+        [left, [0, .44, True, .56]], [left, [0, .44, 1, .6]], [left], None,
+    ):
+        assert not FR.valid_destinations(boxes), boxes
+
+
+def test_only_the_current_render_of_each_language_is_checked_for_overlapping_boxes():
+    panels = [[640, 0, 320, 300], [960, 0, 320, 300], [0, 0, 640, 640]]
+    boxes = [[0, 0, .5, .22], [.5, 0, .5, .22], [0, .44, 1, .56]]
+    good = talk_snapshot(kind="shared", panels=panels, boxes=boxes, band=[.22, .44])
+    # The two speaker panels overlap above the caption band. All other geometry is valid.
+    overlap = [boxes[0], [.49, 0, .5, .22], boxes[2]]
+    bad = talk_snapshot(kind="shared", panels=panels, boxes=overlap, band=[.22, .44])
+    assert bad["parts"][0]["flags"] == [talk_layout.INVALID]
+    c = clip(good, {"mode": "fit"})
+    c["files"]["final"]["es"] = "final_es.mp4"
+    c["files"]["final_version"]["es"] = 1
+    c["files"]["final_layout"]["es"] = {"1": bad, "2": good}
+    assert FR.reason(c, "en") is None
+    assert talk_layout.INVALID in FR.reason(c, "es")
+    assert FR.reason(c).startswith(TALK)
+    c["files"]["final_version"]["es"] = 2
+    assert FR.reason(c) is None
+
+
+def test_a_board_over_the_speakers_renders_wide_and_still_waits_after_a_layout_edit():
+    part = {"kind": "shared", "start": 0, "end": 10, "flags": [], "band": [.22, .44],
+            "panels": [[640, 0, 320, 300], [960, 0, 320, 300], [0, 0, 640, 640]],
+            "boxes": [[0, 0, .5, .22], [.5, 0, .5, .22], [0, 0, 1, .44]]}
+    decision = {"mode": "talk", "talk_version": talk_layout.VERSION, "source": [1280, 720],
+                "parts": [part]}
+    layout = render.resolve_talk({"mode": "talk"}, decision, window={"duration": 10})
+    snap = render.snapshot(layout)
+    wide = {"parts": [{"kind": "wide", "start": 0, "end": 10}]}
+    assert talk_layout.graph(layout["resolved"], 1080, 1920) == talk_layout.graph(wide, 1080, 1920)
+    assert talk_layout.INVALID in FR.reason(clip(snap, {"mode": "fit"}), "en")
+    assert FR.reason(clip(TALKED, layout)) is None
+
+
+def test_unstamped_talk_render_still_needs_verification_after_manual_approval():
+    chosen = {"mode": "fit", "pin": True}
+    c = clip(REACTION, chosen, {"review": {"gameplay": {"state": "approved"}}})
+    c["files"]["layout_chosen"] = True
+    assert talk_layout.RIGHTS in FR.reason(c, "en")
+    assert not FR.repairable(c, "en")
+    for snap in (talk_snapshot(kind="reaction"), {**TALKED, "talk_version": talk_layout.VERSION - 1},
+                 {**TALKED, "parts": []}, {"requested": "talk", "mode": "fit"}):
+        assert FR.reason(clip(snap, chosen)).startswith(TALK)
+    assert FR.reason(clip(TALKED, chosen)) is None
+
+
+def test_unstamped_talk_check_uses_only_the_finished_language_and_version():
+    c = clip(TALKED, {"mode": "fit"})
+    files = c["files"]
+    files["final"]["es"] = "final_es.mp4"
+    files["final_version"]["es"] = 2
+    files["final_layout"]["es"] = {"1": TALKED, "2": REACTION}
+    assert FR.reason(c, "en") is None
+    assert talk_layout.RIGHTS in FR.reason(c, "es")
+    assert talk_layout.RIGHTS in FR.reason(c)
+    files["final_version"]["es"] = 3
+    assert FR.reason(c, "es").startswith(TALK)  # neither old record verifies the replacement
+    for bad in ("missing", {"mode": "unknown"}, {"requested": "talk"}):
+        files["final_layout"]["es"]["3"] = bad
+        assert FR.reason(c, "es").startswith(TALK)
+    files["final_layout"]["es"]["3"] = {"requested": "fit", "mode": "fit"}
+    assert FR.reason(c) is None  # an intentional non-talk rerender supersedes the old reaction
+    c["layout"] = {"mode": "talk"}
+    assert FR.reason(c, "es") is None  # a later layout choice has not changed the finished video
+    files["final_layout"]["es"] = {}
+    assert FR.reason(c, "es").startswith(TALK)
+    del files["final"]["es"]
+    assert FR.reason(c) is None and FR.reason(c, "es") is None
+
+
+def test_a_verified_talk_language_does_not_clear_a_gaming_hold_in_another():
+    c = clip(TALKED, AUTO)
+    files = c["files"]
+    files["final"]["es"] = "final_es.mp4"
+    files["final_version"]["es"] = 1
+    files["final_layout"]["es"] = {"1": FIT}
+    assert FR.reason(c, "en") is None
+    assert SKIPPED in FR.reason(c, "es") and FR.reason(c) == FR.reason(c, "es")
+    assert FR.repairable(c, "es")
+
+
+def test_unstamped_reaction_blocks_forced_handoff_and_explicit_publish(api):  # noqa: F811
+    from tests.edit_util import make_clip
+
+    client, eng, topics = api
+    ch = eng.store.add_channel("custom", "streamer_alpha", "rtmp://x/a")
+    cid = make_clip(eng, channel_id=ch)
+    rendered(eng.store, cid, REACTION, {"mode": "fit"})
+    (eng.clip_dir(cid) / "final_en.mp4").write_bytes(bytes(4) + b"ftypmp42" + b"x" * 100)
+    assert eng.publisher.on_language_ready(cid, "en", force=True) is False
+    response = client.post(f"/api/clips/{cid}/publish", json={"lang": "en"})
+    assert response.status_code == 409 and talk_layout.RIGHTS in response.json()["detail"]
+    assert not [t for t, _ in topics if t == "edit.clip_ready"]
+
+
+def test_unstamped_reaction_blocks_selection_and_queued_delivery(sb, tmp_path):  # noqa: F811
+    _s, store, sel, _seen = setup(tmp_path)
+    ch = store.add_channel("custom", "rtmp://x/a", "rtmp://x/a", display_name="streamer_alpha")
+    cid = gate_clip(store, ch)
+    rendered(store, cid, REACTION, {"mode": "auto"})
+    held = sel.gate(cid, "en")
+    assert held["decision"] == "held" and any(talk_layout.RIGHTS in r for r in held["reasons"])
+    (tmp_path / "w").mkdir()
+    r = Rig(sb, tmp_path / "w")
+    cid = r.clip(review="approved")
+    qualify(r, cid)
+    did = r.deliver(cid)
+    rendered(r.clips, cid, REACTION, {"mode": "fit"})
+    r.w.drain()
+    assert r.w.row(did)["status"] == "held" and r.w.row(did)["attempts"] == 0
+    for press in (r.w.pub.post, r.w.pub.retry):
+        with pytest.raises(ValueError, match="Pick this clip's layout first"):
+            press(did)
+        assert r.w.row(did)["post_approved"] == 0
 
 
 def test_a_talking_clip_waits_at_the_gate_and_in_the_worker_until_a_verified_talk_video_exists(sb, tmp_path):  # noqa: F811

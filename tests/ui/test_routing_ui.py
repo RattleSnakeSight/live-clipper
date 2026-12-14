@@ -28,8 +28,9 @@ def test_the_game_routing_switch_starts_on_and_saves_the_ticked_games(seeded_ser
 
 
 def test_a_clip_held_by_routing_says_why_on_its_page(tmp_path, monkeypatch, make_page):
-    import conftest
     import mock_api
+
+    import conftest
 
     seed = mock_api._seed_clips
 

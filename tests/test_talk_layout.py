@@ -22,6 +22,31 @@ def frames(n, *people):
     return [list(people) for _ in range(n)]
 
 
+def test_opening_title_uses_a_clear_band_between_speakers_only_when_measured():
+    upper, lower = face(0.46, 0.10, 0.2), face(0.46, 0.6, 0.2)
+    assert T._opening_gap(frames(4, lower, upper), 0, H, H) == 0.45
+    assert T._opening_gap(frames(4, upper, face(0.6)), 0, H, H) is None
+    assert T._opening_gap(frames(2, upper, lower), 0, H, H) is None
+    parts = T.plan(frames(40, upper, lower), [(i + 0.5) / T.FPS for i in range(40)], W, H, 10.0)
+    layout = {"mode": "talk", "resolved": {"mode": "talk", "parts": parts}}
+    assert parts[0]["kind"] == "group"
+    assert render.title_y(layout, 1920) == f"h*{parts[0]['title_center']:.4f}-text_h/2"
+    assert render.title_y(layout, 1920, 5.0) == "h*0.06"
+    parts[0]["end"] = 1.0
+    assert render.title_y(layout, 1920) == "h*0.06"
+    parts[0].pop("title_center")
+    assert render.title_y(layout, 1920) == "h*0.06"
+
+
+def test_speaker_crossing_the_title_band_in_the_fifth_second():
+    upper, lower = face(0.46, 0.10, 0.2), face(0.46, 0.6, 0.2)
+    people = frames(40, upper, lower)
+    people[17:20] = frames(3, face(0.46, 0.33, 0.2), lower)
+    times = [(i + 0.5) / T.FPS for i in range(40)]
+    assert "title_center" in T.plan(people, times, W, H, 10.0, title_secs=3)[0]
+    assert "title_center" not in T.plan(people, times, W, H, 10.0, title_secs=5)[0]
+
+
 def test_one_person_is_followed_and_two_far_apart_are_stacked():
     one = T.plan(frames(40, face(0.45)), [(i + 0.5) / T.FPS for i in range(40)], W, H, 10.0)
     assert [p["kind"] for p in one] == ["follow"] and one[0]["start"] == 0.0 and one[0]["end"] == 10.0
@@ -226,12 +251,11 @@ def test_a_steady_small_camera_window_makes_a_reaction_that_waits_for_a_person()
     assert [p["kind"] for p in parts] == ["reaction", "follow"], parts
     r = parts[0]
     assert r["flags"] == [T.RIGHTS] and parts[1]["flags"] == []
-    x, y, w, h = r["content"]
-    cam_bottom = (r["cam"][1] + r["cam"][3]) * H
-    assert (
-        y >= cam_bottom - 2 or x >= (r["cam"][0] + r["cam"][2]) * W - 2
-    )  # the camera window is not shown twice
-    assert 0 <= x and x + w <= W and 0 <= y and y + h <= H
+    (cx, cy, cw, ch), scene = r["panels"]  # the camera window, what it sits over
+    assert scene == [0, 0, W, H]  # the window is only estimated from its face: the whole picture
+    assert cx <= cam["x"] * W and (cam["x"] + cam["w"]) * W <= cx + cw  # the streamer is in it
+    assert cw > 0 and ch > 0 and cx + cw <= W and cy + ch <= H
+    assert len(r["boxes"]) == 2 and r["band"][1] - r["band"][0] >= T.BAND - 0.001
     rec = {
         **OK,
         "duration": 20.0,
@@ -312,3 +336,99 @@ def test_a_stack_panel_showing_a_chat_box_needs_a_person(monkeypatch):
     monkeypatch.setattr(A, "overlay_boxes", lambda *a, **k: [{"x": 0.0, "y": 0.0, "w": 0.3, "h": 0.6}])
     chat = T.plan(frames(40, face(0.05), face(0.8)), times, W, H, 10.0, frames=small)
     assert T.OVERLAY_SHOWN in chat[0]["flags"]           # a chat box beside the host: held for a person
+
+
+def part(kind, **values):
+    return {"start": 0.0, "end": 10.0, "kind": kind, "flags": [], **values}
+
+
+def test_a_part_without_the_numbers_it_is_drawn_from_cannot_verify():
+    panels, boxes = [[0, 0, 400, 300], [400, 0, 880, 720]], [[0.1, 0.0, 0.8, 0.3], [0.0, 0.52, 1.0, 0.48]]
+    fitted = {"panels": panels, "boxes": boxes, "band": [0.3, 0.52]}
+
+    def why(p, source=(W, H)):
+        rec = {"mode": "talk", "talk_version": T.VERSION, "source": list(source), "parts": [p],
+               "window": {"duration": 10.0}}
+        return T.verified({**T.summary(rec), "mode": "talk"})
+
+    for good in (part("follow", crop=[400, 0, 404, 720]), part("group", crop=[0, 0, 404, 720]),
+                 part("stack", panels=[[0, 0, 540, 480], [700, 100, 540, 480]]), part("shared", **fitted)):
+        assert why(good) is None, good
+        assert why(good, ()) is None  # the source's size unknown: the numbers themselves are still checked
+    for bad in (
+        part("follow"),  # drawn as the whole picture: not a follow
+        part("group", crop=[0, 0, 0, 720]),
+        part("follow", crop=[1000, 0, 404, 720]),  # outside the picture
+        part("follow", crop=[400, 0, 404, float("nan")]),
+        part("stack", panels=[[0, 0, 540, 480]]),
+        part("stack"),
+        part("shared"),
+        part("shared", panels=panels, boxes=boxes[:1], band=[0.3, 0.52]),
+        part("shared", panels=panels, boxes=[[0.1, 0.0, 0.8, 0.3], [0.0, 0.6, 1.0, 0.48]], band=[0.3, 0.52]),
+        part("shared", panels=panels, boxes=boxes),  # no band
+        part("shared", panels=[[0, 0, 400, 300], [400, 0, 900, 720]], boxes=boxes, band=[0.3, 0.52]),
+        part("follow", crop=[400, 0, 404, 720], boxes=boxes),  # boxes without their panels
+    ):
+        assert T.INVALID in why(bad), bad
+    assert T.summary({"parts": [{**part("follow"), "flags": None}]})["parts"][0]["flags"] is None
+
+
+def test_a_part_decided_before_version_3_is_drawn_as_it_was_and_a_fitted_one_whole():
+    old = part("reaction", cam=[0.0, 0.0, 0.25, 0.3], content=[320, 0, 596, 720])
+    assert T._part(old, 1080, 1920, 0) == (
+        "split=2[a0][b0];[a0]crop=iw*0.25:ih*0.3:iw*0.0:ih*0.0,"
+        "scale=1080:614:force_original_aspect_ratio=increase,crop=1080:614,setsar=1[a20];"
+        "[b0]crop=596:720:320:0,scale=1080:1306,setsar=1[b20];[a20][b20]vstack=2"
+    )
+    new = part("shared", panels=[[0, 0, 400, 300], [400, 0, 880, 720]],
+               boxes=[[0.0, 0.0, 1.0, 0.3], [0.0, 0.5, 1.0, 0.5]], band=[0.3, 0.5])
+    g = T._part(new, 1080, 1920, 3)
+    assert "crop=400:300:0:0,scale=768:576" in g  # fitted to the box's height: nothing cut, nothing stretched
+    assert "crop=880:720:400:0,scale=1080:882" in g and g.endswith("overlay=0:998")
+    assert "vstack" not in g and "pad=1080:1920:156:0:black" in g
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_fitted_parts_render_into_the_same_continuous_vertical_video(tmp_path):
+    src = tmp_path / "src.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc=size={W}x{H}:rate=30:duration=4",
+                    "-pix_fmt", "yuv420p", str(src)], check=True)
+    parts = [
+        {**part("shared", panels=[[700, 100, 240, 200], [960, 300, 240, 200], [20, 0, 660, 700]],
+                boxes=[[0.0, 0.0, 0.5, 0.2], [0.5, 0.0, 0.5, 0.2], [0.0, 0.42, 1.0, 0.58]], band=[0.2, 0.42]),
+         "end": 2.0},
+        {**part("reaction", panels=[[0, 0, 300, 230], [300, 0, 980, 720]],
+                boxes=[[0.1, 0.0, 0.8, 0.35], [0.0, 0.59, 1.0, 0.41]], band=[0.35, 0.59]),
+         "start": 2.0, "end": 4.0},
+    ]
+    g = render.layout_filter(
+        {"mode": "talk", "resolved": {"mode": "talk", "talk_version": T.VERSION, "parts": parts}}, 640
+    )
+    out = tmp_path / "out.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(src), "-filter_complex", g, "-map", "[v]", "-pix_fmt",
+                    "yuv420p", str(out)], check=True)
+    st = json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries",
+         "stream=width,height,nb_read_frames", "-of", "json", str(out)],
+        capture_output=True, text=True, check=True).stdout)["streams"][0]
+    assert (st["width"], st["height"]) == (360, 640) and int(st["nb_read_frames"]) == 120
+
+
+def test_the_analysis_frames_are_read_on_the_worker_budget_without_a_window(monkeypatch):
+    np = pytest.importorskip("numpy")
+    from live_clipper import proc
+    from live_clipper import render as R
+
+    seen = {}
+
+    def run(cmd, **kw):
+        seen.update(cmd=cmd, kw=kw)
+        return subprocess.CompletedProcess(cmd, 0, stdout=bytes(320 * 180 * 3 * 2))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    F, times = T.read_frames("x.ts", 1.0, 0.5, 1920, 1080)
+    cmd = seen["cmd"]
+    assert F.shape == (2, 180, 320, 3) and F.dtype == np.uint8 and times == [0.125, 0.375]
+    assert cmd[cmd.index("-i") - len(R.INPUT_THREADS) : cmd.index("-i")] == list(R.INPUT_THREADS)
+    assert cmd[-3:] == ["-threads", "1", "-"]  # one thread for the raw frames too
+    assert all(seen["kw"].get(k) == v for k, v in proc.BACKGROUND.items()) and seen["kw"]["check"] is True

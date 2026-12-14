@@ -8,8 +8,9 @@ pytestmark = pytest.mark.ui
 
 
 def test_the_library_and_clip_page_show_the_posting_outcome(tmp_path, monkeypatch, make_page):
-    import conftest
     import mock_api
+
+    import conftest
 
     seed = mock_api._seed_clips
 

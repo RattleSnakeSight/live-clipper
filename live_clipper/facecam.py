@@ -27,6 +27,8 @@ import logging
 import subprocess
 from typing import Optional
 
+from .proc import BACKGROUND
+
 log = logging.getLogger(__name__)
 
 VERSION = 1
@@ -42,7 +44,7 @@ def probe(path) -> Optional[dict]:
     try:
         p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
                             "stream=width,height,avg_frame_rate,r_frame_rate,start_time", "-of", "json", str(path)],
-                           capture_output=True, text=True, timeout=15)
+                           capture_output=True, text=True, timeout=15, **BACKGROUND)
         st = (json.loads(p.stdout or "{}").get("streams") or [{}])[0]
     except (subprocess.SubprocessError, OSError, ValueError):
         return None

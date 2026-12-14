@@ -99,6 +99,7 @@ def test_youtube_quota_403_is_rate_limited(tmp_path):
     m = Mock({("POST", "upload/youtube/v3/videos"): lambda r: httpx.Response(403, json=body)})
     res = run(YouTubeAdapter({}, transport=m.transport).upload(job(tmp_path), CREDS))
     assert res.state == "rate_limited" and res.retry_after == 3600.0
+    assert not res.init_refused
 
 
 def test_youtube_upload_limit_answered_with_400_is_waited_out_and_other_400s_stay_refusals(tmp_path):
@@ -108,6 +109,7 @@ def test_youtube_upload_limit_answered_with_400_is_waited_out_and_other_400s_sta
     m = Mock({("POST", "upload/youtube/v3/videos"): lambda r: httpx.Response(400, json=body)})
     res = run(YouTubeAdapter({}, transport=m.transport).upload(job(tmp_path), CREDS))
     assert res.state == "rate_limited" and res.retry_after == 3600.0 and "uploadLimitExceeded" in res.detail
+    assert res.init_refused
     bad = {"error": {"code": 400, "errors": [{"domain": "youtube.video", "reason": "invalidTitle"}]}}
     m = Mock({("POST", "upload/youtube/v3/videos"): lambda r: httpx.Response(400, json=bad)})
     res = run(YouTubeAdapter({}, transport=m.transport).upload(job(tmp_path), CREDS))
@@ -115,6 +117,31 @@ def test_youtube_upload_limit_answered_with_400_is_waited_out_and_other_400s_sta
     quota = {"error": {"code": 400, "errors": [{"reason": "quotaExceeded"}]}}      # only the upload limit uses 400
     m = Mock({("POST", "upload/youtube/v3/videos"): lambda r: httpx.Response(400, json=quota)})
     assert run(YouTubeAdapter({}, transport=m.transport).upload(job(tmp_path), CREDS)).state == "failed"
+
+
+@pytest.mark.parametrize("case", ["location", "chunk", "old_session", "prior_ref", "other_limit"])
+def test_youtube_only_proves_a_fresh_init_refusal(tmp_path, case):
+    body = {"error": {"errors": [{"reason": "uploadLimitExceeded"}]}}
+    session = "https://example.com/session"
+    if case == "other_limit":
+        body["error"]["errors"].append({"reason": "quotaExceeded"})
+
+    def init(req):
+        if case == "chunk":
+            return httpx.Response(200, headers={"Location": session})
+        return httpx.Response(400, json=body, headers={"Location": session} if case == "location" else {})
+
+    def put(req):
+        return httpx.Response(410) if case == "old_session" else httpx.Response(400, json=body)
+
+    m = Mock({("POST", "upload/youtube/v3/videos"): init, ("PUT", "/session"): put})
+    j = job(tmp_path)
+    if case == "old_session":
+        j.ref["session"] = session
+    if case == "prior_ref":
+        j.ref["id"] = "earlier"
+    res = run(YouTubeAdapter({}, transport=m.transport).upload(j, CREDS))
+    assert res.state == "rate_limited" and not res.init_refused
 
 
 def test_youtube_oauth_desktop_pkce_and_refresh():

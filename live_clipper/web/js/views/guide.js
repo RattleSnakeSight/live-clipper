@@ -7,6 +7,7 @@ import { renderMarkdown } from '../md.js';
 import { startTour } from '../tour.js';
 
 export async function render(main, params) {
+  const focusBefore = document.activeElement;
   const pages = (await get('/guide')).pages || [];
   const slug = params[0] || (pages[0] && pages[0].slug);
   const known = new Set(pages.map((p) => p.slug));
@@ -19,7 +20,7 @@ export async function render(main, params) {
   const article = h('article', { 'aria-live': 'polite' });
   const replay = h('button', { type: 'button', class: 'btn', help: 'Show the guided tour of every screen again.' }, 'Replay tutorial');
   replay.addEventListener('click', () => startTour());
-  main.append(titleRow('Help', 'How Live Clipper works, stored with the app.', replay),
+  main.append(titleRow('Help', 'Choose a topic or replay the tutorial. These pages work offline.', replay),
     h('div', { id: 'guide-main', class: 'guide-layout' },
       h('nav', { class: 'panel', 'aria-label': 'Help pages' }, h('ul', {}, pages.map((p) => h('li', {},
         h('a', { href: `#/guide/${p.slug}`, 'aria-current': p.slug === slug ? 'page' : null, help: `Read the ${p.title} page.` }, p.title))))),
@@ -29,5 +30,13 @@ export async function render(main, params) {
     article.append(renderMarkdown(await api(`/guide/${encodeURIComponent(slug)}`, { raw: true }), linkFor));
   } catch (e) {
     article.append(h('p', { class: 'error' }, `This page could not load: ${e.message}`));
+  }
+  // On phones the complete list of topics sits above the article.
+  if (params[0] && matchMedia('(max-width: 960px)').matches && main.isConnected
+      && document.activeElement === focusBefore && !document.querySelector('.tour-layer')) {
+    const start = article.querySelector('h2') || article;
+    start.tabIndex = -1;
+    start.focus({ preventScroll: true });
+    article.parentElement.scrollIntoView({ block: 'start' });
   }
 }

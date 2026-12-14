@@ -24,7 +24,7 @@ export async function render(main) {
   const byId = Object.fromEntries(questions.map((q) => [q.id, q]));
   const saved = { ...st.answers };
   const answers = effective(questions, saved);
-  main.append(titleRow('Settings', 'Appearance applies immediately. Use Save for Storage, Processing, and Notifications and startup.'));
+  main.append(titleRow('Settings', 'Appearance changes right away. Save changes to storage, processing or notifications in each section.'));
   main.append(appearanceBlock());
 
   const dirty = new Set();
@@ -110,8 +110,8 @@ export async function render(main) {
     const heading = headings.find((item) => item.parentElement.id === jump.input.value);
     if (heading) {
       heading.tabIndex = -1;
-      heading.focus();
-      heading.scrollIntoView({ block: 'center' });
+      heading.focus({ preventScroll: true });
+      heading.scrollIntoView({ block: 'start' });
     }
     jump.input.value = '';
   });
@@ -260,10 +260,11 @@ function browserNotifications() {
 
 function appearanceBlock() {
   const g = choiceGroup({ legend: 'Theme', name: 'theme', value: currentTheme(),
-    help: 'Automatic follows this computer. Choosing Light or Dark overrides it.',
+    help: 'Automatic uses the theme on this computer.',
     options: Object.entries(THEMES).map(([value, label]) => ({ value, label })) });
   g.inputs.forEach((i) => i.addEventListener('change', async () => {
-    g.inputs.forEach((input) => { input.disabled = true; });
+    // A checked radio cannot be toggled off. Keep it enabled so arrow-key focus survives the save.
+    g.inputs.forEach((input) => { input.disabled = input !== i; });
     try { await saveTheme(i.value); toast(`${THEMES[i.value]} theme on.`); }
     catch (e) {
       g.inputs.forEach((input) => { input.checked = input.value === currentTheme(); });

@@ -59,24 +59,24 @@ def test_disk_ceiling_deletes_oldest_unpinned_first(tmp_path):
     b = BufferManager(tmp_path / "buf", buffer_seconds=1e9, ceiling_bytes=5000)
     b.startup_sweep()
     idx = b.index(1)
-    d = b.channel_dir(1)
+    d = b.new_run(1, 1)
     for i in range(10):
-        p = d / f"s{i}.ts"
+        p = d / f"s{i:06d}.ts"
         p.write_bytes(b"x" * 1000)
         idx.add(str(p), i * 2.0, i * 2.0 + 2, T + i * 2 + 2.3, size=1000)
     pinned = idx.all_segments()[1]
     b.pin(1, 99, [pinned])
     b.enforce(T + 30)
     left = [os.path.basename(s.path) for s in idx.all_segments()]
-    assert b.stats["bytes"] <= 5000 and "s1.ts" in left and "s0.ts" not in left
+    assert b.stats["bytes"] <= 5000 and "s000001.ts" in left and "s000000.ts" not in left
     b.release(1, 99)
 
 
 # ------------------------------------------------------------------ retention off the event loop
 def seg_files(b, n, size=1000, base=1000.0):
-    idx, d = b.index(1), b.channel_dir(1)
+    idx, d = b.index(1), b.new_run(1, 1)
     for i in range(n):
-        p = d / f"s{i}.ts"
+        p = d / f"s{i:06d}.ts"
         p.write_bytes(b"x" * size)
         idx.add(str(p), i * 2.0, i * 2.0 + 2, base + i * 2.0, size=size)
     return idx, d
@@ -88,7 +88,7 @@ def test_tick_enforce_never_walks_the_tree_when_the_sweeper_runs(tmp_path, monke
     idx, d = seg_files(b, 10)
     b.start_sweeper(interval=3600)
     try:
-        monkeypatch.setattr("live_clipper.buffer.os.walk",
+        monkeypatch.setattr(b, "_runs",
                             lambda *a, **k: (_ for _ in ()).throw(AssertionError("walk")))
         b.enforce(1100)                                     # ceiling from in-memory sizes, no directory walk
         assert sum(sg.size for sg in idx.all_segments()) <= 5000 and b.stats["bytes"] <= 5000
@@ -105,17 +105,17 @@ def test_sweeper_bounds_unindexed_segments_while_the_loop_is_blocked(tmp_path):
     b.pin(1, 9, idx.all_segments())                        # an active cut: must survive
     old = time.time() - 600
     for i in range(6):                                     # written by ffmpeg but never indexed (loop stalled)
-        p = d / f"orphan{i}.ts"
+        p = d / f"s10000{i}.ts"
         p.write_bytes(b"y" * 1000)
         os.utime(p, (old + i, old + i))
-    fresh = d / "writing.ts"                               # the segment ffmpeg is writing right now
+    fresh = d / "s200000.ts"                              # the segment ffmpeg is writing right now
     fresh.write_bytes(b"z" * 5000)
     b.start_sweeper(interval=0.05)
     try:
         time.sleep(0.5)                                    # the event loop is "blocked": nobody calls enforce()
         left = sorted(os.listdir(d))
-        assert not [n for n in left if n.startswith("orphan")]
-        assert "s0.ts" in left and "s1.ts" in left and "writing.ts" in left
+        assert not [n for n in left if n.startswith("s1")]
+        assert "s000000.ts" in left and "s000001.ts" in left and fresh.name in left
         assert b.stats.get("swept_at")
     finally:
         b.stop_sweeper()
@@ -129,22 +129,22 @@ def test_sweep_ceiling_deletes_oldest_unindexed_but_not_recent_or_pinned(tmp_pat
     idx, d = seg_files(b, 2, base=now)
     b.pin(1, 9, idx.all_segments())
     for i in range(5):
-        p = d / f"u{i}.ts"
+        p = d / f"s10000{i}.ts"
         p.write_bytes(b"u" * 1000)
         os.utime(p, (now - 60 + i, now - 60 + i))
-    (d / "w.ts").write_bytes(b"w" * 1000)                  # mtime now: maybe still being written
+    (d / "s200000.ts").write_bytes(b"w" * 1000)           # mtime now: maybe still being written
     b.sweep(now)
     left = sorted(os.listdir(d))
-    assert "s0.ts" in left and "s1.ts" in left and "w.ts" in left
-    assert "u0.ts" not in left and b.stats["bytes"] <= 4000
+    assert "s000000.ts" in left and "s000001.ts" in left and "s200000.ts" in left
+    assert "s100000.ts" not in left and b.stats["bytes"] <= 4000
 
 
 def test_segment_registered_and_pinned_mid_sweep_is_never_deleted(tmp_path):
     """Pause the sweep between its directory walk and deletion, register + pin the 'orphan', then resume."""
     b = BufferManager(tmp_path / "buf", buffer_seconds=30, ceiling_bytes=10**9)
     b.startup_sweep()
-    idx, d = b.index(1), b.channel_dir(1)
-    p = d / "late.ts"
+    idx, d = b.index(1), b.new_run(1, 1)
+    p = d / "s000001.ts"
     p.write_bytes(b"x" * 1000)
     old = time.time() - 600
     os.utime(p, (old, old))                                 # stale and unindexed when the walk sees it
@@ -163,8 +163,8 @@ def test_segment_registered_and_pinned_mid_sweep_is_never_deleted(tmp_path):
 def test_orphan_deleted_first_cannot_be_adopted_afterwards(tmp_path):
     b = BufferManager(tmp_path / "buf", buffer_seconds=30, ceiling_bytes=10**9)
     b.startup_sweep()
-    idx, d = b.index(1), b.channel_dir(1)
-    p = d / "gone.ts"
+    idx, d = b.index(1), b.new_run(1, 1)
+    p = d / "s000001.ts"
     p.write_bytes(b"x")
     os.utime(p, (time.time() - 600,) * 2)
     b.sweep()
@@ -180,7 +180,7 @@ def test_sweep_does_no_disk_io_or_index_rebuild_under_the_shared_lock(tmp_path, 
     b.force_release_ok = lambda: False
     idx, d = seg_files(b, 3, base=time.time() - 100)
     for i in range(20):
-        q = d / f"o{i}.ts"
+        q = d / f"s{100000+i}.ts"
         q.write_bytes(b"o" * 100)
         os.utime(q, (time.time() - 50 + i,) * 2)
     real_unlink = os.unlink
@@ -200,9 +200,9 @@ def test_buffer_never_force_releases_active_cut_pins_unless_disk_is_critical(tmp
     b = BufferManager(tmp_path / "buf", buffer_seconds=1e9, ceiling_bytes=2500)
     b.startup_sweep()
     b.force_release_ok = lambda: False
-    idx, d = b.index(1), b.channel_dir(1)
+    idx, d = b.index(1), b.new_run(1, 1)
     for i in range(5):
-        p = d / f"s{i}.ts"
+        p = d / f"s{i:06d}.ts"
         p.write_bytes(b"x" * 1000)
         idx.add(str(p), i * 2.0, i * 2.0 + 2, 1000 + i * 2.0, size=1000)
     b.pin(1, 7, idx.all_segments()[:4])                                  # active cut holds 4 kB > ceiling
@@ -228,11 +228,14 @@ def test_sweeps_keep_the_marker_and_never_follow_links(tmp_path):
         (ring / "link").symlink_to(outside, target_is_directory=True)
     except OSError:                                                     # Windows without symlink rights
         pass
+    before = set(ring.iterdir())
     b.startup_sweep()
-    assert sorted(p.name for p in ring.iterdir()) == [RING_MARKER] and (outside / "keep.txt").exists()
+    assert set(ring.iterdir()) == before and (outside / "keep.txt").exists()
+    assert (ring / "3" / "old.ts").read_bytes() == b"x" * 100
     os.utime(ring / RING_MARKER, (1, 1))                                # very old: still never an orphan
-    (ring / "5").mkdir()
-    (ring / "5" / "orphan.ts").write_bytes(b"x")
-    os.utime(ring / "5" / "orphan.ts", (1, 1))
+    orphan = b.new_run(5, 1) / "s000001.ts"
+    orphan.write_bytes(b"x")
+    os.utime(orphan, (1, 1))
     b.sweep()
-    assert (ring / RING_MARKER).exists() and not (ring / "5" / "orphan.ts").exists()
+    assert (ring / RING_MARKER).exists() and not orphan.exists()
+    assert (ring / "stray.ts").exists() and (ring / "3" / "old.ts").exists()

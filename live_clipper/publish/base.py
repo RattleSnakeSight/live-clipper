@@ -81,6 +81,8 @@ class PublishResult:
     # the adapter refused a write because of the freshness policy and guarantees that nothing of this delivery can
     # become public without a further app write (nothing was sent, or Instagram's container was never published)
     expired: bool = False
+    # YouTube refused this resumable init before issuing a session. Says nothing about earlier attempts.
+    init_refused: bool = False
 
     def __post_init__(self):
         assert self.state in STATES, self.state

@@ -7,16 +7,26 @@ import { clear, fmtBytes, fmtDuration, fmtTime, h, poll, titleRow } from '../ui.
 export async function render(main) {
   const box = h('div', { id: 'status-main', class: 'stack' });
   const refresh = h('button', { type: 'button', class: 'btn', help: 'Load the latest status and log lines.' }, 'Refresh');
-  main.append(titleRow('Status', 'What is running, what restarted and the latest log lines. Secrets are hidden.', refresh), box);
+  const error = h('p', { role: 'alert', class: 'note bad', hidden: true });
+  main.append(titleRow('Status', 'Check what is running, recent restarts and the latest logs. Secrets are hidden.', refresh), error, box);
 
+  let turn = 0;
   async function load() {
-    const d = await get('/diagnostics');
+    const mine = ++turn;
+    const d = await get('/diagnostics').catch(() => null);
+    if (mine !== turn) return;
+    error.hidden = Boolean(d);
+    if (!d) {
+      error.textContent = box.childElementCount ? 'Could not refresh. The last status is shown below. Choose Refresh to try again.'
+        : 'Could not load the app status. Choose Refresh to try again.';
+      return;
+    }
     const services = Object.entries(d.services || {});
     const bad = services.filter(([, v]) => svcError(v));
     const tool = (t) => (t && t.found ? `Found${t.version ? ` (${t.version})` : ''}` : 'Not found');
     clear(box,
       h('section', { class: 'panel', 'aria-labelledby': 'st-health' },
-        h('h2', { id: 'st-health' }, bad.length ? `${bad.length} part${bad.length > 1 ? 's' : ''} need attention` : 'Everything is running'),
+        h('h2', { id: 'st-health' }, bad.length ? `${bad.length} ${bad.length === 1 ? 'part needs' : 'parts need'} attention` : 'Everything is running'),
         h('dl', { class: 'kv', style: 'margin-top: 8px' },
           h('dt', {}, 'Version'), h('dd', {}, d.version || '-'),
           h('dt', {}, 'Running for'), h('dd', {}, fmtDuration(d.uptime)),

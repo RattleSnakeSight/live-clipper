@@ -1,7 +1,7 @@
 {
   "id": "just-chatting",
   "name": "Just Chatting (people on camera)",
-  "description": "1080x1920 finals that follow the people on camera part by part, burned captions and a 5 s headline.",
+  "description": "Vertical video with captions and a headline for up to 5 seconds. Follows speakers and makes room for a detected video or chessboard.",
   "window": {
     "pre_roll_s": 18.0,
     "post_roll_s": 12.0,

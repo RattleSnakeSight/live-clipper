@@ -3,8 +3,8 @@
 A format decides which moments become clips and how they are titled. A preset decides how a clip looks:
 layout, captions and length.
 
-Live Clipper ships the GTA VI format (the default) and the Default vertical clip preset, plus optional game
-formats: Fortnite, Marvel Rivals, Rainbow Six Siege and League of Legends. League of Legends is review only: its
+Live Clipper comes with GTA VI and the Default vertical clip preset. You can also choose Just Chatting,
+Fortnite, Marvel Rivals, Rainbow Six Siege and League of Legends. League of Legends is review only. Its
 clips always wait for you, because a stream's category can still say League after the streamer switched games.
 An optional format does nothing until you pick it for a channel or tick it for category routing; each
 has its own game name, matching, title wording, hashtags and words for speech recognition.
@@ -81,6 +81,24 @@ Actions (any that you fill in):
 
 The Default vertical clip preset makes 1080x1920 clips with captions burned in and a 2.8 second title at the
 start. Previews are 720x1280.
+
+### Just Chatting
+
+The format uses the stream's Just Chatting category. The preset checks the picture as the clip changes.
+It makes a vertical video with captions and a headline for up to five seconds.
+
+- When someone talks to the camera, the view follows them. Two speakers can appear together or stacked.
+- When a small camera sits over a video, the app tries to show the speaker above the video. Detected
+  reactions wait for review. Check that you have permission to share what appears on screen.
+- When the app finds a chessboard, it tries to keep all eight rows and columns visible below the speakers.
+  The space between them is for the headline and captions.
+
+Open the finished video in Clips. Check the beginning, the key moment and the end for missing details,
+visible chat or private messages. The app can miss a short screen share or a replay with hidden controls.
+If you need the original view, choose **Fit the whole frame** and **Render again**. Check the new video
+before posting. Editing a clip does not change copies already posted.
+
+### League of Legends
 
 The League of Legends format uses its own preset. It shows the camera on top and the middle of the game below
 it. The game crop does not follow the action: it stays centred and moves left or right only to keep clear of the

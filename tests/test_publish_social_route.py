@@ -6,6 +6,8 @@ table. Native and sandbox receipts are never counted for it, and one network nev
 Real app over HTTP, real files; the sender is a synthetic stand-in that writes the heartbeat."""
 import json
 import time
+from datetime import UTC, datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -42,6 +44,65 @@ def route(c):
 
 def dest(c, provider):
     return next(d for d in c.get("/api/destinations").json()["destinations"] if d["provider"] == provider)
+
+
+def test_cooldowns_report_only_future_times_for_active_owned_networks(app):
+    ctx, _, c = app
+    until = datetime.now(timezone(timedelta(hours=-8))).replace(microsecond=0) + timedelta(hours=1)
+    entry = {"until": until.isoformat(), "reason": "private provider text", "extra": ["private field"]}
+    pauses = dict.fromkeys(("instagram", "tiktok", "youtube", "other"), entry)
+    heartbeat(ctx, owns=["tiktok"], cooldowns=pauses)
+    result = route(c)
+    assert result["state"] == "connected" and result["networks"] == ["instagram", "tiktok"]
+    assert result["owned"] == ["tiktok"]
+    assert result["cooldowns"] == {"tiktok": until.timestamp()}
+    assert "private" not in json.dumps(result) and until.isoformat() not in json.dumps(result)
+    heartbeat(ctx, networks=["instagram"], cooldowns=pauses)
+    assert route(c)["cooldowns"] == {"instagram": until.timestamp()}
+    heartbeat(ctx, cooldowns=pauses)
+    assert route(c)["cooldowns"] == {"instagram": until.timestamp(), "tiktok": until.timestamp()}
+    skipped = c.put("/api/social/route", json={"route": "direct"}).json()
+    assert skipped["state"] == "skipped" and not skipped.get("cooldowns")
+
+
+def test_cooldowns_disappear_on_expiry_or_loss_of_a_verified_sender(app, monkeypatch):
+    ctx, _, c = app
+    now = int(time.time())
+    until = datetime.fromtimestamp(now + 60, UTC).isoformat().replace("+00:00", "Z")
+    pauses = {"tiktok": {"until": until}}
+    heartbeat(ctx, at=now, cooldowns=pauses)
+    assert route(c)["cooldowns"] == {"tiktok": now + 60}
+    with monkeypatch.context() as clock:
+        clock.setattr("live_clipper.publish.social.time", SimpleNamespace(time=lambda: now + 60))
+        expired = route(c)
+    assert expired["state"] == "connected" and not expired.get("cooldowns")
+    for changes in ({"verified": False}, {"networks": []}, {"at": now - 3600}, {"at": now + 3600},
+                    {"at": "invalid"}, {"name": "different"}):
+        heartbeat(ctx, cooldowns=pauses, **changes)
+        result = route(c)
+        assert result["state"] == "held" and not result.get("cooldowns")
+    (ctx.paths.state / "social-sender.json").unlink()
+    offline = route(c)
+    assert offline["state"] == "held" and not offline.get("cooldowns")
+    assert offline["owned"] == ["instagram", "tiktok"]
+
+
+def test_bad_cooldown_values_cannot_break_the_route_or_leak_details(app):
+    ctx, _, c = app
+    future = datetime.now(UTC).replace(microsecond=0) + timedelta(hours=1)
+    good = {"until": future.isoformat(), "reason": "private" * 10000}
+    for bad in (None, True, 10**1000, [], {}, "later", "2999-02-30T00:00:00Z", "2999-01-01",
+                "2999-01-01T00:00:00", "2999-01-01T00:00:00+00:89", "2999-01-01T00:00:00." + "1" * 10000 + "Z",
+                "2001-01-01T00:00:00+00:00"):
+        heartbeat(ctx, cooldowns={"instagram": good, "tiktok": {"until": bad}})
+        result = route(c)
+        assert result["cooldowns"] == {"instagram": future.timestamp()}
+        assert "private" not in json.dumps(result)
+    for bad in (None, "private", [], 42, {"tiktok": []}, {"tiktok": "private"}, {"tiktok": {"reason": "private"}}):
+        heartbeat(ctx, cooldowns=bad)
+        result = route(c)
+        assert result["state"] == "connected" and not result.get("cooldowns")
+        assert "private" not in json.dumps(result)
 
 
 def test_metricool_is_preferred_by_default_and_never_connected_from_the_preference_alone(app):

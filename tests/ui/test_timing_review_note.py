@@ -92,8 +92,9 @@ def test_an_unchanged_refresh_keeps_focus_on_the_link(seeded_server, make_page):
 
 
 def test_a_subtitle_that_does_not_fit_alone_holds_the_clip_and_says_why(tmp_path, monkeypatch, make_page):
-    import conftest
     import mock_api
+
+    import conftest
 
     seed = mock_api._seed_clips
 

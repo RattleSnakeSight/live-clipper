@@ -15,8 +15,14 @@ if _upstream:
         update_gate.manifest_url = lambda: _upstream
 
         # Child app instances launched by tests must never change this user's login registration.
-        def refuse_registration():
+        def refuse_registration(*args, **kwargs):
             raise RuntimeError("OS registration is unavailable in this test process")
 
         autostart.is_installed = lambda: False
         autostart.install = autostart.uninstall = refuse_registration
+        try:
+            from live_clipper import login_repair
+        except ImportError:  # older versions in update tests
+            pass
+        else:
+            login_repair._run = refuse_registration

@@ -60,7 +60,7 @@ class YouTubeAdapter(DestinationAdapter):
     def _h(self, creds: dict) -> dict:
         return {"Authorization": f"Bearer {creds.get('access_token', '')}"}
 
-    def _err(self, r: httpx.Response, what: str) -> PublishResult | None:
+    def _err(self, r: httpx.Response, what: str, *, fresh_init: bool = False) -> PublishResult | None:
         if r.status_code < 400:
             return None
         try:
@@ -69,7 +69,9 @@ class YouTubeAdapter(DestinationAdapter):
             reasons = set()
         # the channel's own upload limit is answered with 400, the project's quota with 403: both pass with time
         if (r.status_code == 403 and reasons & _QUOTA) or (r.status_code == 400 and "uploadLimitExceeded" in reasons):
-            return PublishResult("rate_limited", retry_after=3600.0, detail=f"{what}: quota/limit {sorted(reasons)}")
+            refused = fresh_init and reasons == {"uploadLimitExceeded"} and "location" not in r.headers
+            return PublishResult("rate_limited", retry_after=3600.0, detail=f"{what}: quota/limit {sorted(reasons)}",
+                                 init_refused=refused)
         return http_result(r, what)
 
     def _privacy(self) -> str:
@@ -154,7 +156,7 @@ class YouTubeAdapter(DestinationAdapter):
                                  json=self.metadata(job),
                                  headers={**self._h(creds), "X-Upload-Content-Length": str(size),
                                           "X-Upload-Content-Type": "video/mp4"})
-                if bad := self._err(r, "videos.insert init"):
+                if bad := self._err(r, "videos.insert init", fresh_init=not job.ref):
                     return bad
                 job.save(session=r.headers["location"], session_fp=job.media_fp, sent_all=False)
             with open(job.video_path, "rb") as f:

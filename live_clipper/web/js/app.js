@@ -26,6 +26,8 @@ const TITLES = {
 };
 
 const main = document.getElementById('main');
+const sidebar = document.getElementById('sidebar');
+const menu = document.getElementById('menu-btn');
 let cleanup = null;
 let activeHash = null;
 let renderSeq = 0;
@@ -44,6 +46,41 @@ export function navigate(hash) {
 
 export function markSetupDone() { setupDone = true; }
 
+function setMenu(open) {
+  sidebar.classList.toggle('open', open);
+  menu.setAttribute('aria-expanded', String(open));
+  if (open) (sidebar.querySelector('[aria-current="page"]') || sidebar.querySelector('a')).focus();
+}
+
+function initNavigation() {
+  // The hash belongs to the router. Skipping navigation must never leave an edited form.
+  document.querySelector('.skip').addEventListener('click', (e) => {
+    e.preventDefault();
+    setMenu(false);
+    main.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  });
+  menu.addEventListener('click', () => setMenu(!sidebar.classList.contains('open')));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && sidebar.classList.contains('open')) {
+      setMenu(false);
+      menu.focus();
+    }
+  });
+  document.addEventListener('focusin', (e) => {
+    if (sidebar.classList.contains('open') && !sidebar.contains(e.target) && e.target !== menu) setMenu(false);
+  });
+  // A link to the current page does not fire hashchange.
+  document.addEventListener('click', (e) => {
+    const link = e.target.closest('a[href]');
+    if (sidebar.classList.contains('open') && link && link.hash === location.hash) {
+      setMenu(false);
+      main.focus({ preventScroll: true });
+    }
+  });
+  matchMedia('(max-width: 760px)').addEventListener('change', () => setMenu(false));
+}
+
 async function render() {
   if (signedOut || gateShown()) return;
   let { route, params } = parseHash();
@@ -59,8 +96,7 @@ async function render() {
   activeHash = location.hash || '#/dashboard';
   if (cleanup) { cleanup(); cleanup = null; }
   document.body.classList.toggle('setup-mode', route === 'setup');
-  document.getElementById('sidebar').classList.remove('open');
-  document.getElementById('menu-btn').setAttribute('aria-expanded', 'false');
+  setMenu(false);
   for (const a of document.querySelectorAll('a[data-route]')) { // the sidebar and the phone tab bar
     if (a.dataset.route === route) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
@@ -100,11 +136,12 @@ async function updateHealth() {
     if (isGated(s.update)) { showGate(s.update); return; }
     const errors = Object.entries(s.services || {}).filter(([, v]) => svcError(v));
     badge.className = `pill ${errors.length ? 'warn' : 'pos'}`;
-    badge.textContent = errors.length ? `${errors.length} service${errors.length > 1 ? 's' : ''} with problems` : 'Running';
+    badge.textContent = errors.length ? `${errors.length} app problem${errors.length > 1 ? 's' : ''}` : 'Running';
     badge.dataset.help = errors.length ? 'Open Status to see which part failed.' : 'All parts of the app are running.';
   } catch {
     badge.className = 'pill neg';
     badge.textContent = 'Not reachable';
+    badge.dataset.help = 'Live Clipper did not answer. Checking again automatically.';
   }
 }
 
@@ -122,10 +159,7 @@ async function boot() {
   syncTheme();
   setUnauthorizedHandler(() => { if (!signedOut) showSignedOut(); });
   setLockedHandler((u) => { if (!signedOut) showGate(u); });
-  document.getElementById('menu-btn').addEventListener('click', (e) => {
-    const open = document.getElementById('sidebar').classList.toggle('open');
-    e.currentTarget.setAttribute('aria-expanded', String(open));
-  });
+  initNavigation();
   // every open checks for an update first; the app runs only when this copy is current
   const slow = setTimeout(() => { if (!gateShown()) showGate({ state: 'checking' }); }, 400);
   const update = await checkOnOpen();

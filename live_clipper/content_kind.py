@@ -36,15 +36,15 @@ PROPOSAL = {
         "a whole-picture preset that keeps the person and what they show (no game crop)",
     ),
     "reaction": (
-        "a reaction format (review only, not built yet; posting someone else's video needs your OK)",
-        "camera on top, the watched video below, kept whole",
+        "Just Chatting with a reaction layout. Review the source and your permission to post it.",
+        "camera above the video when the app can separate them",
     ),
     "conversation": (
-        "a conversation format (review only, not built yet)",
-        "the speakers' faces, full sentences, subtitles",
+        "Just Chatting for a conversation in that category",
+        "the speakers and any detected chessboard, with captions",
     ),
     "solo_chat": (
-        "a just-chatting format (review only, not built yet)",
+        "Just Chatting for a speaker in that category",
         "the streamer's face centred, subtitles",
     ),
     "uncertain": (

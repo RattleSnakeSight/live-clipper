@@ -5,9 +5,10 @@ card does not cover what it explains."""
 import json
 
 import pytest
-from conftest import DONE, MockServer
 from playwright.sync_api import expect
 from test_help_coverage import ROUTES
+
+from conftest import DONE, MockServer
 
 pytestmark = pytest.mark.ui
 

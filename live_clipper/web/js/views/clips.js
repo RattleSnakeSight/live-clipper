@@ -11,7 +11,7 @@ const LANG_NAMES = { en: 'English', es: 'Spanish' };
 const PAGE = 500;                                 // the most clips GET /api/clips returns at once
 const LAYOUTS = [['', 'Keep the current framing'], ['auto', 'Auto (facecam above gameplay when found)'], ['fit', 'Fit the whole frame'],
   ['crop', 'Crop the centre'], ['stack', 'Stack'], ['split', 'Split (needs facecam coordinates)'],
-  ['talk', 'Talking on camera (follows who is on camera, part by part)']];
+  ['talk', 'Just Chatting (speakers, reactions and chessboards)']];
 const duration = (c) => (c.files || {}).duration;
 const langOf = (c) => c.source_lang || Object.keys((c.files || {}).final || {})[0] || 'en';
 // the test destination's own label repeats that nothing is posted; the button's help line says it
@@ -47,9 +47,20 @@ export async function render(main, params) {
   async function loadQueue() {
     const mine = ++queueTurn;
     const [held, clips] = await Promise.all([
-      get('/publish/deliveries?status=held').then((d) => list(d, 'deliveries')).catch(() => []),
-      get('/clips?limit=200').then((d) => list(d, 'clips')).catch(() => [])]);
+      get('/publish/deliveries?status=held').then((d) => list(d, 'deliveries')).catch(() => null),
+      get('/clips?limit=200').then((d) => list(d, 'clips')).catch(() => null)]);
     if (mine !== queueTurn) return;
+    const header = h('header', {}, h('h2', { id: 'rq-title' }, 'Waiting for your approval'),
+      h('a', { class: 'end small act', href: '#/destinations', dataset: { key: 'mode' },
+        help: 'Switch between automatic and manual posting.' }, 'Change posting mode'));
+    if (!held || !clips) {
+      const retry = h('button', { type: 'button', class: 'btn small', dataset: { key: 'retry' },
+        help: 'Check for clips waiting for approval again.' }, 'Try again');
+      retry.addEventListener('click', busy(retry, loadQueue));
+      patch(queue, [header, h('div', { class: 'row' },
+        h('p', { role: 'alert' }, 'Could not load the review queue. Some clips may be waiting.'), retry)]);
+      return;
+    }
     const byId = Object.fromEntries(clips.map((c) => [c.id, c]));
     const entries = new Map();
     for (const d of held) {
@@ -61,15 +72,16 @@ export async function render(main, params) {
     const label = (id) => (byId[id] ? clipName(byId[id], names[byId[id].channel_id]) : `Clip #${id}`);
     const meta = (c) => (c ? [clipTitle(c), ago(c.created_at), fmtDuration(duration(c))].filter(Boolean).join(' · ') : '');
     patch(queue, [
-      h('header', {}, h('h2', { id: 'rq-title' }, 'Waiting for your approval'),
-        h('a', { class: 'end small act', href: '#/destinations', help: 'Switch between automatic and manual posting.' }, 'Change posting mode')),
+      header,
       h('p', { class: 'small muted', style: 'margin-bottom: 8px' }, mode === 'manual'
         ? 'Manual posting: every finished clip waits here until you press Post.'
         : mode === 'auto' ? 'Posting is automatic. Only clips held by a rule or the gameplay check wait here.' : 'Posting is not available yet.'),
       entries.size === 0 ? h('p', { class: 'muted' }, 'Nothing is waiting.')
         : h('ul', { class: 'rows' }, [...entries].map(([clipId, ds]) => h('li', {},
-          h('div', { class: 'grow' }, h('a', { class: 'rowlink', href: `#/clips/${clipId}`, help: 'Open this clip to preview or edit it before posting.' }, label(clipId)),
-            h('div', { class: 'small muted' }, ds.length ? meta(byId[clipId]) : 'Held for review. Open it to approve or post it anyway.')),
+          h('div', { class: 'grow' }, h('a', { class: 'rowlink', href: `#/clips/${clipId}`, dataset: { key: `review-${clipId}` },
+            help: 'Open this clip to preview or edit it before posting.' }, label(clipId)),
+            h('div', { class: 'small muted' }, ds.length ? meta(byId[clipId]) : 'Held for review. Open it to approve or post it anyway.'),
+            ds.some((d) => d.test) ? h('p', { class: 'small' }, 'Test destination does not publish.') : null),
           ds.length ? h('div', { class: 'row' }, ds.map((d) => postButton(d, loadQueue))) : null)))]);
   }
 
@@ -85,8 +97,13 @@ export async function render(main, params) {
     let rows = [];
     for (let offset = 0; ; offset += PAGE) {
       if (all) { qs.set('limit', String(PAGE)); qs.set('offset', String(offset)); }
-      const page = list(await get(`/clips?${qs}`), 'clips');
+      const page = await get(`/clips?${qs}`).then((d) => list(d, 'clips')).catch(() => null);
       if (mine !== libraryTurn) return;
+      if (!page) {
+        shown = null;
+        patch(results, h('p', { class: 'note', role: 'alert' }, 'Could not load the library. Choose Filter to try again.'));
+        return;
+      }
       rows = rows.concat(page);
       if (!all || page.length < PAGE) break;
     }
@@ -144,7 +161,7 @@ function postButton(d, refresh) {
       const r = await post(`/publish/deliveries/${d.id}/post`);
       toast(r.url ? `Posted: ${r.url}` : 'Sent for posting.');
       await refresh();
-    }, 'btn small primary');
+    }, d.test ? 'btn small' : 'btn small primary');
 }
 
 // buttons for one delivery row, by state

@@ -137,7 +137,8 @@ export async function render(main, params) {
       h('p', {}, 'Metricool is a separate scheduling service. A small sender program on this computer hands it your clips, and Metricool posts them to Instagram and TikTok. Live Clipper never signs in to Metricool itself. YouTube is always posted directly from here. ',
         extLink({ url: 'https://metricool.com', label: 'Open metricool.com' })),
       h('p', { class: 'small', role: 'status' }, SOCIAL_STATE[s.state] || ''),
-      s.state === 'connected' ? h('p', { class: 'small' }, `Networks it posts now: ${s.networks.join(', ')}. Connected means the sender sent a verified report in the last 15 minutes. Whether a clip is posted still depends on the posting mode, your rules and the clip.`) : null,
+      s.state === 'connected' ? h('p', { class: 'small' }, `Connected networks: ${s.networks.join(', ')}. Connected means the sender sent a verified report in the last 15 minutes. Whether a clip is posted still depends on the posting mode, your rules and the clip.`) : null,
+      h('div', { id: 'sr-cooldowns', 'aria-live': 'polite' }),
       s.seen_at ? h('p', { class: 'small', id: 'sr-seen' }, `Last report from the sender: ${ago(s.seen_at)}.${s.state === 'connected' ? '' : ' A sender with no verified report for 15 minutes is treated as not running.'}`) : null,
       (done || open) ? h('p', { class: 'small' }, `Posts the sender has recorded: ${[done, open].filter(Boolean).join('; ')}. Only its own receipts count here, never direct or test posts.`) : null,
       group.el,
@@ -178,6 +179,33 @@ export async function render(main, params) {
     return el;
   }
 
+  // Refresh just these notices even when the route and cards have not changed. Expiry never resets a form.
+  let expiry;
+  function showCooldowns(s) {
+    clearTimeout(expiry);
+    if (!socialBox.isConnected) return;
+    const panel = socialBox.querySelector('#sr-cooldowns');
+    list_.querySelectorAll('[data-cooldown]').forEach((el) => el.remove());
+    if (!panel) return;
+    clear(panel);
+    if (s?.state !== 'connected' || s.preference !== 'metricool' || !s.cooldowns) return;
+    const now = Date.now();
+    let next = Infinity;
+    for (const [net, name] of [['instagram', 'Instagram'], ['tiktok', 'TikTok']]) {
+      if (!s.networks.includes(net) || !s.owned?.includes(net)) continue;
+      const until = s.cooldowns[net];
+      if (!Number.isFinite(until) || until * 1000 <= now) continue;
+      const date = new Date(until * 1000);
+      if (Number.isNaN(date.getTime())) continue;
+      const local = date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+      const text = `${name} is still connected. Publishing is paused. Next check on ${local} (local time).`;
+      panel.append(h('p', { class: 'note', dataset: { cooldown: net } }, text));
+      list_.querySelector(`[data-via="${net}"]`)?.after(h('p', { class: 'note', dataset: { cooldown: net } }, text));
+      next = Math.min(next, until * 1000);
+    }
+    if (Number.isFinite(next)) expiry = setTimeout(() => showCooldowns(s), Math.min(Math.ceil(next - now), 2147483647));
+  }
+
   let turn = 0;
   let drawn = 0;
   let owed = false;                               // a forced draw that a newer look overtook is still owed
@@ -196,7 +224,7 @@ export async function render(main, params) {
     if (owed || socialSig(social) !== socialShown) drawSocial(social);
     swapIfChanged(intents, badges);
     const sig = JSON.stringify([rows, test, social && [social.state, social.networks, social.owned]]);
-    if (!owed && sig === last) return;
+    if (!owed && sig === last) return showCooldowns(social);
     owed = false;
     last = sig;
     const real = rows.filter((d) => !d.test);
@@ -205,12 +233,14 @@ export async function render(main, params) {
     redraw(list_, [testCard(rows.find((d) => d.test), test, load),
       mine.length ? h('h2', { class: 'group-label' }, 'Picked during setup') : null, mine.map((d) => routed(d, social)),
       mine.length && other.length ? h('h2', { class: 'group-label' }, 'Other destinations') : null, other.map((d) => routed(d, social))]);
+    showCooldowns(social);
     announceChanges(seen, real.map((d) => [d.label, `${statusOf(d)[0]}${d.status === 'connected' && d.account ? ` as ${d.account}` : ''}, posting ${d.enabled ? 'on' : 'off'}`]));
   }
   await Promise.all([loadMode().catch((e) => clear(modeBox, h('p', { class: 'error' }, e.message))),
     load()]);
   focusCard(params && params[0] ? `dest-${params[0]}` : null);
-  return refreshOnReturn(list_, load);
+  const stop = refreshOnReturn(list_, load);
+  return () => { stop(); clearTimeout(expiry); };
 }
 
 function testCard(dest, test, refresh) {

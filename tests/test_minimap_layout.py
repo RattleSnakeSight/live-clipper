@@ -137,6 +137,20 @@ CAM = [0.65, 0.77, 0.23, 0.23]  # a streamer's camera inset beside the minimap, 
 PINNED = {"mode": "split", "facecam": CAM, "minimap": MINI}
 
 
+def test_automatic_posting_split_keeps_title_below_camera_and_captions_clear(tmp_path):
+    resolved = {"mode": "split", "facecam": CAM}
+    auto = {"mode": "auto", "framing_posting": True, "resolved": resolved}
+    assert not render.pinned_split(auto)
+    assert render.title_y(auto, 1920) == render.title_y(resolved, 1920)
+    assert int(render.title_y(auto, 1920)) > 1920 * render.SPLIT_FRAC
+    _ass(tmp_path)
+    for i, layout in enumerate((auto, resolved)):
+        render.split_ass(tmp_path / "en.ass", tmp_path / f"test{i}.ass", layout, hold=2.8)
+    assert (tmp_path / "test0.ass").read_bytes() == (tmp_path / "test1.ass").read_bytes()
+    lines = [ln for ln in (tmp_path / "test0.ass").read_text().splitlines() if ln.startswith("Dialogue:")]
+    assert r"{\an" in lines[0] and r"{\an" not in lines[-1]
+
+
 def test_a_pinned_camera_with_a_minimap_fills_its_part_beside_it_and_the_game_fills_the_rest():
     W, H = render.size_for(1920)
     g = render.layout_filter(PINNED, 1920, title_file="hook.txt")

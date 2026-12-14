@@ -43,6 +43,11 @@ python -m pytest -q
 Both must pass before you push; CI runs exactly these on Linux, macOS and Windows with Python 3.11 and 3.13,
 plus a gitleaks scan of the whole history. Tests never use the network.
 
+Each pytest run creates a private directory under the system temporary folder or the folder supplied to
+`--basetemp`. Tests release disposable media as they finish. Session teardown retries leftover fixtures
+and removes shared test data, including after ordinary test failures. Keep anything you need outside the
+fixture directories. A forced process termination can leave a directory behind. Later runs leave it alone.
+
 Some tests skip on their own when a part is missing, and say why with `pytest -rs`:
 
 - Browser tests (`tests/ui/`) need the `ui` extra and Chromium.

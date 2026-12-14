@@ -25,6 +25,7 @@ from . import drain
 from .capture import Capture
 from .config import Settings
 from .events import ChatEvent, ChatHealth, Trigger
+from .render_budget import RenderBudget
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -522,10 +523,12 @@ class Maintenance:
 
 
 class Engine:
-    def __init__(self, settings: Settings, store: Store, secrets=None, hub=None, edit=None, *, recording_limit=None):
+    def __init__(self, settings: Settings, store: Store, secrets=None, hub=None, edit=None, *, recording_limit=None,
+                 default_storage: bool = True):
         from .buffer import BufferManager  # edit subsystem (reference API)
         from .edit_service import EditEngine
         self.settings = settings
+        self.default_storage = default_storage
         self.recording_limit = recording_limit or (lambda: settings.max_concurrent_recordings)
         self.store = store
         self.secrets = secrets
@@ -548,6 +551,7 @@ class Engine:
         self.twitch_hub = (TwitchEventSubHub(lambda: secrets.chat_creds("twitch"), token_source=self.tokens)
                            if secrets is not None else None)
         self.clip_tasks: dict[int, asyncio.Task] = {}
+        self.edit.render_budget = RenderBudget(self._solo_render)
         drain.track("cuts", lambda: len(self.clip_tasks))
         self.recovery: collections.deque[int] = collections.deque()
         self.recovering: set[int] = set()
@@ -558,11 +562,13 @@ class Engine:
 
     # ---- lifecycle -------------------------------------------------------
     async def start(self) -> None:
-        self.buffers.startup_sweep()                  # a ring from a previous process has no valid time mapping
+        channels = self.store.channels()
+        # A custom folder may predate setup checks. Leave unmarked runs there alone.
+        self.buffers.startup_sweep({ch["id"] for ch in channels} if self.default_storage else None)
         self.buffers.start_sweeper()
         self._recover()
         self._bg.append(asyncio.create_task(self._housekeeping(), name="lc-housekeeping"))
-        for ch in self.store.channels():
+        for ch in channels:
             if ch["armed"] and (why := refusal(ch)):  # retired / VOD-only: never re-armed after a restart
                 self.store.update("channels", ch["id"], armed=0)
                 kind = "VOD-only: not re-armed (no live capture)" if "VOD-only" in why else \
@@ -696,6 +702,16 @@ class Engine:
             started += 1
         return started
 
+    def _solo_render(self) -> bool:
+        # Check capture directly at launch, including startup and reconnects, without polling the UI.
+        for monitor in self.monitors.values():
+            state = monitor.capture.health.state
+            if state in ("live", "starting", "reconnecting") or (monitor.media_on and state != "waiting_for_live"):
+                return False
+        current = asyncio.current_task()
+        jobs = (self.clip_tasks, self.edit.clip_tasks, self.edit.framing_tasks, self.edit.repair_tasks)
+        return not any(t is not current and not t.done() for group in jobs for t in group.values())
+
     async def _housekeeping(self) -> None:
         while True:
             try:
@@ -709,6 +725,7 @@ class Engine:
                     for trig in m.detector.tick(now):
                         self.on_trigger(m, trig)
                     self.persist_peak(m)
+                await self.edit.render_budget.sample()
             except Exception as e:
                 log.exception("housekeeping pass failed; continuing")
                 try:

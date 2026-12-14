@@ -79,12 +79,17 @@ def test_reject_removes_the_files_frees_the_disk_and_keeps_the_audit_rows(sb, tm
     cid = r.clip(mb=6)
     other = r.clip(mb=6)                                       # a neighbour that must not be touched
     before = _size(r.root)
-    free = shutil.disk_usage(r.root).free
+    # Other processes can fill the same drive during this test. Measure the actual
+    # files owned by this fixture and verify that each removed file had a single link.
+    removed = [p.stat() for p in r.folder(cid).iterdir()]
+    assert all(f.st_nlink == 1 for f in removed)
+    neighbour = {p: p.read_bytes() for p in r.folder(other).iterdir()}
     out = r.m.reject_clip(cid)
     assert out["removed"] is True and out["freed_bytes"] >= 6 * MB - 1024
     assert not r.folder(cid).exists() and r.folder(other).exists()
     assert before - _size(r.root) == out["freed_bytes"]        # measured on the disk, not computed
-    assert shutil.disk_usage(r.root).free >= free              # nothing was taken, space was given back
+    assert out["freed_bytes"] == sum(f.st_size for f in removed)
+    assert {p: p.read_bytes() for p in r.root.rglob("*") if p.is_file()} == neighbour
     assert r.audit(cid) == {"clip": True, "deliveries": 0, "tracked": [("deleted",)]}
     assert r.clips.clip(cid)["trigger"]["media_removed"]["why"] == "rejected"
 

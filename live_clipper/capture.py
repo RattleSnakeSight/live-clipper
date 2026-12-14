@@ -30,7 +30,14 @@ def _streamlink_cmd() -> list[str]:
     Never the `streamlink.exe` launcher pip writes next to the interpreter: it is unsigned, and Windows
     application control has refused to start it while the signed interpreter itself runs."""
     if importlib.util.find_spec("streamlink"):
-        return [sys.executable, "-m", "streamlink"]
+        exe = sys.executable
+        if sys.platform == "win32" and Path(exe).name.lower() == "pythonw.exe":
+            # Login starts via pythonw (GUI). Run Streamlink with the same environment's
+            # console interpreter under CREATE_NO_WINDOW, also for its nested FFmpeg muxer.
+            console = Path(exe).with_name("python.exe")
+            if console.is_file():
+                exe = str(console)
+        return [exe, "-m", "streamlink"]
     return [shutil.which("streamlink") or "streamlink"]
 
 
@@ -51,8 +58,9 @@ async def _spawn_reader(command: list[str], **kw) -> asyncio.subprocess.Process:
     if sys.platform != "win32":
         return await asyncio.create_subprocess_exec(*_reader_command(command), **kw)
     from ._capture_exec import CREATE_SUSPENDED, bind_to_kill_job
+    from .proc import NO_WINDOW
 
-    p = await asyncio.create_subprocess_exec(*command, creationflags=CREATE_SUSPENDED, **kw)
+    p = await asyncio.create_subprocess_exec(*command, creationflags=CREATE_SUSPENDED | NO_WINDOW, **kw)
     try:
         bind_to_kill_job(p.pid)                     # resumes the reader in every case
     except Exception as e:                          # best effort: never fail a capture over it
@@ -189,12 +197,22 @@ class Capture:
     async def _run_once(self) -> bool:
         while True:                                 # never a folder an earlier worker wrote: its index is stale
             self._run += 1
-            run_dir = self.buffers.channel_dir(self.channel_id) / f"run{self._run:04d}"
             try:
-                run_dir.mkdir(parents=True)
+                run_dir = self.buffers.new_run(self.channel_id, self._run)
                 break
             except FileExistsError:
                 continue
+            except OSError:
+                self.health.state, self.health.detail = "error", "Cannot create a safe recording buffer. Check storage."
+                return False
+        self._procs = []
+        try:
+            return await self._read_run(run_dir)
+        finally:
+            if all(p.returncode is not None for p in self._procs):
+                self.buffers.retire_run(run_dir)
+
+    async def _read_run(self, run_dir: Path) -> bool:
         csv = run_dir / "segments.csv"
         try:
             prod, inp = source_command(self.platform, self.name, self.source_url, realtime_file=self.realtime_file)
@@ -207,7 +225,6 @@ class Capture:
               "-segment_list", str(csv), "-segment_list_type", "csv", "-segment_list_flags", "live",
               "-reset_timestamps", "0", str(run_dir / "s%06d.ts")]
         self.health.state = "starting" if self.health.last_segment_at is None else "reconnecting"
-        self._procs = []
         stderr_tail: list[str] = []
         try:
             if prod:

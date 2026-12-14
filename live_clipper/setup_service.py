@@ -24,7 +24,8 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, HTTPException, Response
 
 from . import autostart
-from .maintenance import APP_MARKER, APP_SUBDIRS
+from .maintenance import APP_MARKER, APP_SUBDIRS, is_link
+from .proc import BACKGROUND
 from .services import AppContext
 
 log = logging.getLogger(__name__)
@@ -43,7 +44,7 @@ STORED_AS = {
 
 def _run(cmd: list[str], timeout: float = 8) -> str | None:
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **BACKGROUND)
     except (OSError, subprocess.SubprocessError):
         return None
     return r.stdout if r.returncode == 0 else None
@@ -306,7 +307,7 @@ def is_visible(question: dict, answers: dict) -> bool:
     return all(_cond_ok(c, answers) for c in question["show_if"])
 
 
-def validate_value(q: dict, value: Any) -> tuple[Any, str | None]:
+def validate_value(q: dict, value: Any, *, saved_dir: str | None = None) -> tuple[Any, str | None]:
     """Return (clean_value, error)."""
     t, v, o = q["type"], q["validation"], {x["value"] for x in q["options"]}
     if t == "boolean":
@@ -341,31 +342,46 @@ def validate_value(q: dict, value: Any) -> tuple[Any, str | None]:
         if parts.scheme not in v["schemes"] or not parts.netloc:
             return value, "Enter a full address starting with http:// or https://."
     if t == "path":
-        return _check_dir(value, q["default"])
+        return _check_dir(value, q["default"], saved_dir)
     return value, None
 
 
-def _check_dir(value: str, default_dir: str | None = None) -> tuple[str, str | None]:
+def _check_dir(value: str, default_dir: str | None = None,
+               saved_dir: str | None = None) -> tuple[str, str | None]:
     p = Path(value).expanduser()
-    if not value or not p.is_absolute():
+    if not value or not p.is_absolute() or ".." in p.parts:
         return value, "Enter a full folder path."
     try:
         real = p.resolve()
         if real == Path(real.anchor) or real == Path.home().resolve():
             return value, "Choose a dedicated folder, not a drive root or your home folder."
-        if p.is_dir():
-            owned = (p / APP_MARKER).exists()
+        for attempt in range(2):
+            if os.path.lexists(p) and is_link(p):
+                return value, "Choose a storage folder that is not a link or junction."
+            p.mkdir(parents=True, exist_ok=True)
+            marker = p / APP_MARKER
             names = {c.name for c in p.iterdir()}
-            # Monitoring creates the buffer in the default media folder before first-run setup.
-            if default_dir and real == Path(default_dir).resolve() and (p / "buffer").is_dir():
-                names.discard("buffer")
-            if names and not owned and not names <= set(APP_SUBDIRS):
-                p = p / "LiveClipper"          # never mix app data (and its cleanup) with the user's own files
-        p.mkdir(parents=True, exist_ok=True)
+            owned = APP_MARKER in names and not is_link(marker) and marker.is_file() and not marker.stat().st_size
+            # A saved pre-marker installation must keep its clips. An arbitrary folder called
+            # LiveClipper, clips or buffer does not establish ownership, even on the second pass.
+            known = (saved_dir and p == Path(saved_dir)) or (
+                default_dir and p == Path(default_dir) and names <= {*APP_SUBDIRS, "buffer"}
+            )
+            if owned or not names or known:
+                break
+            if attempt:
+                return value, "The LiveClipper subfolder already contains files. Choose an empty folder."
+            p = p / "LiveClipper"
+        if (APP_MARKER in names and not owned) or any(
+            os.path.lexists(p / sub) and (is_link(p / sub) or not (p / sub).is_dir())
+            for sub in (*APP_SUBDIRS, "buffer")
+        ):
+            return value, "Choose storage without linked or conflicting Live Clipper folders."
         with tempfile.NamedTemporaryFile(dir=p) as probe:
             probe.write(b"ok")
-        (p / APP_MARKER).touch()
-    except OSError:
+        if not owned and not names:
+            marker.touch(exist_ok=False)
+    except (OSError, RuntimeError):
         return value, "Live Clipper cannot write to that folder."
     return str(p), None
 
@@ -470,11 +486,12 @@ class SetupService:
             raise HTTPException(422, {"errors": {"_": "Expected a group of setup answers."}})
         qs = {q["id"]: q for q in questions}
         clean, errors = {}, {}
+        saved_dir = self.ctx.settings.get("storage.dir")
         for key, value in answers.items():
             if key not in qs:
                 errors[key] = "Unknown question."
                 continue
-            clean[key], err = validate_value(qs[key], value)
+            clean[key], err = validate_value(qs[key], value, saved_dir=saved_dir)
             if err:
                 errors[key] = err
         if errors:
@@ -513,6 +530,8 @@ class SetupService:
             if self._autostart.is_installed() != enabled:
                 raise OSError("Registration state did not change")
             self.login_verified = True
+        except autostart.LoginTaskError as exc:
+            raise HTTPException(409, {"errors": {"service.start_at_login": str(exc)}}) from exc
         except Exception as exc:
             log.warning("Could not change start at login: %s", type(exc).__name__)
             raise HTTPException(409, {"errors": {"service.start_at_login":
@@ -522,13 +541,14 @@ class SetupService:
         qs = self._questions()
         changes = self._validate(qs, (body or {}).get("answers", {}))
         with self.ctx.db.tx():
-            answers = {**self._answers(qs), **changes}
+            saved = self._answers(qs)
+            answers = {**saved, **changes}
             effective = {q["id"]: answers.get(q["id"], q["default"]) for q in qs}
             missing = {}
             for q in qs:
                 if not is_visible(q, effective):
                     continue
-                clean, err = validate_value(q, effective[q["id"]])
+                clean, err = validate_value(q, effective[q["id"]], saved_dir=saved.get("storage.dir"))
                 if err or (q["validation"].get("required") and q["type"] in ("url", "path") and not clean):
                     missing[q["id"]] = err or "Needs an answer."
                 elif q["id"] not in answers:

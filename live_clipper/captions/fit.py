@@ -9,6 +9,8 @@ import subprocess
 import threading
 from pathlib import Path
 
+from ..proc import BACKGROUND
+from ..render import INPUT_THREADS
 from . import subs
 
 FPS = 10
@@ -36,7 +38,7 @@ def _events(ass: str) -> tuple[tuple[int, int], list[str], list[tuple[float, str
     return (w, h), head, events
 
 
-def unfit(ass_path, fontsdir=None, timeout: float = 300) -> list[dict]:
+def unfit(ass_path, fontsdir=None, timeout: float = 300, *, bands=()) -> list[dict]:
     """[{"start", "phrase"}] of the phrases drawn partly outside the safe area of a vertical picture; [] for a
     picture that is not vertical. Every distinct state of the subtitles (each word reveal step, however short)
     is drawn once, so nothing on screen for a moment is skipped. Raises when they cannot be drawn (unknown is
@@ -48,12 +50,16 @@ def unfit(ass_path, fontsdir=None, timeout: float = 300) -> list[dict]:
     (w, h), head, events = _events(Path(ass_path).read_text(encoding="utf-8"))
     if h <= w or not events:
         return []
-    states: dict[str, tuple[float, str]] = {}
+    # A repeated phrase in another shot can have the same position but less room.
+    # The caller splits cues at the shot boundaries used to place them.
+    states: dict[tuple[str, float, float], tuple[float, str]] = {}
     for start, phrase, drawn in events:
-        states.setdefault(drawn, (start, phrase))
+        top, bottom = next(((lo, hi) for a, b, lo, hi in bands if a <= start < b), (0, 1))
+        states.setdefault((drawn, top, bottom), (start, phrase))
     box = (w * subs.SAFE_SIDE, h * subs.SAFE_TOP, w * (1 - subs.SAFE_SIDE), h * (1 - subs.SAFE_BOTTOM))
     slot = 1 / FPS
-    lines = head + [f"Dialogue: 0,{_ts(i * slot)},{_ts((i + 1) * slot)},{d}" for i, d in enumerate(states)]
+    lines = head + [f"Dialogue: 0,{_ts(i * slot)},{_ts((i + 1) * slot)},{d}"
+                    for i, (d, _, _) in enumerate(states)]
     with tempfile.TemporaryDirectory() as tmp:
         sheet = Path(tmp) / "states.ass"
         sheet.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -61,14 +67,15 @@ def unfit(ass_path, fontsdir=None, timeout: float = 300) -> list[dict]:
         if fontsdir:
             vf += ":fontsdir='" + Path(fontsdir).as_posix().replace(":", "\\:") + "'"
         found: dict[str, float] = {}
-        order = list(states.values())
+        order = [(start, phrase, max(box[1], lo * h), min(box[3], hi * h))
+                 for (_, lo, hi), (start, phrase) in states.items()]
         k = 0
         expired = threading.Event()
         with open(Path(tmp) / "ffmpeg.err", "w+b") as err:  # a file, not a pipe: a chatty FFmpeg cannot block
-            p = subprocess.Popen(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+            p = subprocess.Popen(["ffmpeg", "-v", "error", *INPUT_THREADS, "-f", "lavfi", "-i",
                                   f"color=0x808080:s={w}x{h}:r={FPS}:d={len(states) * slot:.2f}", "-vf", vf,
-                                  "-frames:v", str(len(states)), "-f", "rawvideo", "-pix_fmt", "gray", "-"],
-                                 stdout=subprocess.PIPE, stderr=err)
+                                  "-frames:v", str(len(states)), "-threads:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                                 stdout=subprocess.PIPE, stderr=err, **BACKGROUND)
 
             def stop():  # the whole drawing, reads included, is bounded: a stalled FFmpeg is ended
                 expired.set()
@@ -79,11 +86,11 @@ def unfit(ass_path, fontsdir=None, timeout: float = 300) -> list[dict]:
             try:  # one frame at a time: many states at full size do not fit in memory at once
                 while len(buf := p.stdout.read(w * h)) == w * h:
                     g = np.frombuffer(buf, np.uint8).reshape(h, w)
-                    start, phrase = order[k] if k < len(order) else (0.0, "")
+                    start, phrase, top, bottom = order[k] if k < len(order) else (0.0, "", 0, h)
                     k += 1
                     ys, xs = np.nonzero(np.abs(g.astype(np.int16) - GREY) > 6)
-                    if len(xs) and not (xs.min() >= box[0] and ys.min() >= box[1] and xs.max() < box[2]
-                                        and ys.max() < box[3]):
+                    if len(xs) and not (xs.min() >= box[0] and ys.min() >= top and xs.max() < box[2]
+                                        and ys.max() < bottom):
                         found.setdefault(phrase, round(start, 2))
                 rc = p.wait()
             finally:

@@ -267,6 +267,7 @@ export async function renderEditor(main, kind, id, backLabel) {
       }
     } catch (e) {
       clear(summary, h('p', { class: 'note bad' }, `Fix this before switching: ${e.message}`));
+      tabs.find((tab) => tab.tabIndex === 0).focus();
       return;
     }
     clear(summary);
@@ -278,7 +279,11 @@ export async function renderEditor(main, kind, id, backLabel) {
   tabs.forEach((b, i) => {
     b.addEventListener('click', () => select(i ? 'json' : 'form'));
     b.addEventListener('keydown', (e) => {
-      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { const o = tabs[1 - i]; o.focus(); select(i ? 'form' : 'json'); }
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        select(i ? 'form' : 'json');
+        if (tabs[1 - i].tabIndex === 0) tabs[1 - i].focus();
+      }
     });
   });
   const save = h('button', { type: 'button', class: 'btn primary', help: `Check and save this ${one}.` }, 'Save');
@@ -309,7 +314,7 @@ export async function renderEditor(main, kind, id, backLabel) {
   });
   main.append(
     h('div', { class: 'title-row' }, h('div', {}, h('h1', {}, `Edit ${doc.name || id}`),
-      h('p', {}, `Every field of this ${one}, with what it does.`)),
+      h('p', {}, 'Use the form or edit the JSON file. Choose Save to apply your changes.')),
     h('div', { class: 'row' }, h('a', { class: 'btn ghost', href: `#/${kind}`, help: `Back to ${backLabel} without saving.` }, `Back to ${backLabel}`), exportBtn, save)),
     h('section', { id: 'doc-editor', class: 'panel' }, h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Editor view' }, tabs),
       summary, formPane, jsonPane, h('div', { class: 'row end', style: 'margin-top: 16px' }, save.cloneNode(true))));
