@@ -514,6 +514,7 @@ async def frames(
     import numpy as np
 
     from .proc import LOW_PRIO, niced
+    from .render import INPUT_THREADS
 
     aw = 640
     ah = max(2, int(round(aw * src_h / src_w / 2)) * 2)
@@ -525,6 +526,7 @@ async def frames(
             "-hide_banner",
             "-loglevel",
             "error",
+            *INPUT_THREADS,
             "-ss",
             f"{float(trim_in):.3f}",
             "-t",
@@ -535,6 +537,8 @@ async def frames(
             f"fps={rate:.5f},scale={aw}:{ah}",
             "-frames:v",
             str(n),
+            "-threads:v",
+            "1",
             "-f",
             "rawvideo",
             "-pix_fmt",

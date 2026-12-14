@@ -3,6 +3,8 @@ import os
 import socket
 import subprocess
 import sys
+from pathlib import Path
+from unittest.mock import Mock
 
 from live_clipper import __version__
 from live_clipper.cli import install_source
@@ -69,19 +71,92 @@ def test_start_status_second_start_logs_stop(home):
     assert not (home / "state" / "supervisor.lock").exists()
 
 
-def test_uninstall_purge_deletes_data_and_prints_removal_command(home, monkeypatch, capsys):
-    """In-process with a fake task runner, so the real Task Scheduler / launchd / systemd is never touched."""
-    from live_clipper import autostart
-    from live_clipper import cli as cli_mod
-    calls = []
-    monkeypatch.setattr(autostart, "_run", lambda *a: calls.append(a) or 1)  # 1 = "not installed"
-    monkeypatch.setattr(autostart, "uninstall", lambda: calls.append("uninstall"))
-    (home / "media").mkdir(parents=True)
-    (home / "media" / "clip.mp4").write_bytes(b"x")
-    assert cli_mod.main(["uninstall", "--purge-data", "--yes"]) == 0
-    assert not home.exists()
+def _fake_uninstall(home, monkeypatch):
+    from live_clipper import cli
+
+    monkeypatch.setattr(Path, "home", lambda: home.parent / "synthetic-user")
+    monkeypatch.setattr(cli, "cmd_stop", Mock(return_value=0))
+    monkeypatch.setattr(cli.autostart, "is_installed", Mock(return_value=False))
+    monkeypatch.setattr(cli.autostart, "uninstall", Mock())
+    monkeypatch.setattr(cli.shutil, "rmtree", Mock())
+    return cli
+
+
+def test_uninstall_purge_targets_only_verified_folder(home, monkeypatch, capsys):
+    cli = _fake_uninstall(home, monkeypatch)
+    cli.get_paths().db_file.touch()
+    for optional in ("models", "sandbox"):
+        (home / optional).mkdir()
+    assert cli.main(["uninstall", "--purge-data", "--yes"]) == 0
+    cli.shutil.rmtree.assert_called_once_with(home.resolve())
+    cli.autostart.uninstall.assert_not_called()
     assert "pip uninstall live-clipper" in capsys.readouterr().out
-    assert "uninstall" not in calls  # nothing was installed, so nothing was removed
+
+
+def test_uninstall_purge_refuses_unverified_or_mixed_folder_even_with_yes(home, monkeypatch):
+    cli = _fake_uninstall(home, monkeypatch)
+    command = ["uninstall", "--purge-data", "--yes"]
+    assert cli.main(command) == 1
+    assert not home.exists()
+    paths = cli.get_paths()
+    assert cli.main(command) == 1  # the normal folder names alone do not prove ownership
+    paths.db_file.touch()
+    (home / "unrelated.txt").touch()
+    assert cli.main(command) == 1
+    cli.cmd_stop.assert_not_called()
+    cli.autostart.is_installed.assert_not_called()
+    cli.shutil.rmtree.assert_not_called()
+
+
+def test_uninstall_purge_rejects_unsafe_paths(home, monkeypatch):
+    cli = _fake_uninstall(home, monkeypatch)
+    cli.get_paths().db_file.touch()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    for path in (home, home.anchor, "relative", home / "media" / ".."):
+        assert cli.main(["--home", str(path), "uninstall", "--purge-data", "--yes"]) == 1
+    cli.cmd_stop.assert_not_called()
+    cli.shutil.rmtree.assert_not_called()
+
+
+def test_uninstall_purge_refuses_redirected_media(home, monkeypatch):
+    cli = _fake_uninstall(home, monkeypatch)
+    cli.get_paths().db_file.touch()
+    resolve = Path.resolve
+    media = home.resolve() / "media"
+
+    def redirected(path, strict=False):
+        return media.parent / "elsewhere" if path == media else resolve(path, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", redirected)
+    assert cli.main(["uninstall", "--purge-data", "--yes"]) == 1
+    cli.cmd_stop.assert_not_called()
+    cli.shutil.rmtree.assert_not_called()
+
+
+def test_uninstall_purge_rechecks_after_confirmation(home, monkeypatch):
+    cli = _fake_uninstall(home, monkeypatch)
+    cli.get_paths().db_file.touch()
+
+    def confirm(prompt):
+        assert str(home.resolve()) in prompt
+        (home / "unrelated.txt").touch()
+        return "y"
+
+    monkeypatch.setattr("builtins.input", confirm)
+    assert cli.main(["uninstall", "--purge-data"]) == 1
+    cli.shutil.rmtree.assert_not_called()
+
+
+def test_uninstall_purge_cancel_and_partial_failure(home, monkeypatch, capsys):
+    cli = _fake_uninstall(home, monkeypatch)
+    cli.get_paths().db_file.touch()
+    monkeypatch.setattr("builtins.input", lambda prompt: "n")
+    assert cli.main(["uninstall", "--purge-data"]) == 0
+    cli.shutil.rmtree.assert_not_called()
+    cli.shutil.rmtree.side_effect = PermissionError()
+    assert cli.main(["uninstall", "--purge-data", "--yes"]) == 1
+    out = capsys.readouterr().out
+    assert "Data kept." in out and "may remain" in out and "Data deleted." not in out
 
 
 def test_stop_timeout_keeps_ownership_and_never_kills_any_pid(home, monkeypatch, capsys):
@@ -118,11 +193,12 @@ def test_start_reports_unresponsive_owner_without_opening_or_spawning(monkeypatc
     assert "not responding" in capsys.readouterr().out
 
 
-def test_update_and_uninstall_abort_when_stop_fails(monkeypatch):
+def test_update_and_uninstall_abort_when_stop_fails(home, monkeypatch):
     from types import SimpleNamespace
 
     from live_clipper import cli as cli_mod
 
+    monkeypatch.setattr(cli_mod, "_purge_target", lambda: home)
     monkeypatch.setattr(cli_mod, "read_lock", lambda paths: {"pid": 123, "port": 8799})
     monkeypatch.setattr(cli_mod, "cmd_stop", lambda: 1)
     monkeypatch.setattr(cli_mod.subprocess, "call", lambda *a, **kw: (_ for _ in ()).throw(

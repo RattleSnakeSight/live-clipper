@@ -95,6 +95,29 @@ def seen_at(hb: dict | None) -> float | None:
     return t if t is not None and math.isfinite(t) else None
 
 
+def _cooldowns(hb: dict, active: list[str], owned: list[str]) -> dict[str, float]:
+    """Only future check times for the connected sender. Never copy provider messages or arbitrary keys."""
+    pauses = hb.get("cooldowns")
+    if not isinstance(pauses, dict) or seen_at(hb) is None:
+        return {}
+    now = time.time()
+    out = {}
+    for net in active:  # already restricted to NETWORKS, regardless of the size of the heartbeat map
+        if net not in owned:
+            continue
+        entry = pauses.get(net)
+        until = entry.get("until") if isinstance(entry, dict) else None
+        # Require an explicit offset so the sender's wall time is never taken as this machine's time.
+        if not isinstance(until, str) or len(until) > 40 or not re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:[0-5]\d)", until
+        ):
+            continue
+        retry = _epoch(until)
+        if retry is not None and retry > now:
+            out[net] = retry
+    return out
+
+
 def clip_receipts(hb: dict | None, cid: int) -> list[dict]:
     """The sender's receipt per network for one clip, read-only, from the folder its heartbeat names (`receipts`, an
     absolute path); the sender keeps one file per clip and network, `clip-<id>.<network>.json`. Only what the trail
@@ -260,10 +283,12 @@ class Social:
         else:
             state = "not_connected"
         confirmed, unconfirmed = self.receipts(hb or {})
+        cooldowns = _cooldowns(hb, now, owned) if state == "connected" and hb else {}
         # networks: what the live sender says it posts now, the evidence of a working route. owned: every network
         # it ever registered, which the app keeps off its direct route; one it does not post now stays owned and is
         # not reported as posted through it.
         return {"preference": pref, "state": state, "networks": now, "owned": owned,
                 "sender": snap[0], "seen_at": seen_at(hb),
                 "label": "Metricool (preferred for Instagram and TikTok)", "needs": NEEDS,
-                "confirmed": confirmed, "unconfirmed": unconfirmed}
+                "confirmed": confirmed, "unconfirmed": unconfirmed,
+                **({"cooldowns": cooldowns} if cooldowns else {})}

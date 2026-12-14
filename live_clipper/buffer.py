@@ -1,8 +1,8 @@
 """Bounded rolling buffer: retention by time, pin leases for active cuts, global disk ceiling.
 
 Ground truth for disk usage is a directory scan, so files left by a crashed capture or a
-segment still being written are counted too. On startup the whole buffer dir is cleared:
-a buffer from a previous process has no valid time mapping and would only consume disk.
+segment still being written are counted too. Only recognized capture runs are cleaned:
+a buffer from a previous process has no valid time mapping.
 
 Two paths (production stall fix): enforce() runs on the event loop every tick and only touches memory (time
 retention + ceiling from indexed segment sizes plus the orphan bytes of the last scan). The directory walk, orphan
@@ -13,7 +13,8 @@ while the loop is busy; their not-yet-indexed segments are exactly what the swee
 from __future__ import annotations
 
 import os
-import shutil
+import re
+import stat
 import threading
 import time
 from dataclasses import dataclass
@@ -22,6 +23,30 @@ from typing import Callable
 
 from .config import RING_MARKER  # ownership marker inside an operator-placed transient ring (never swept)
 from .timeline import Segment, SegmentIndex
+
+_FINISHED = ".capture-finished"
+_RUN = ".live-clipper-run"
+_SEGMENT = re.compile(r"s[0-9]{6,}\.ts")
+
+
+def _plain(path: Path, *, directory: bool = False, allow_mount: bool = False) -> bool:
+    """Reject links, including junctions on Windows versions without Path.is_junction()."""
+    try:
+        st = path.lstat()
+        if getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return False
+        if directory:
+            return stat.S_ISDIR(st.st_mode) and (allow_mount or not os.path.ismount(path))
+        return stat.S_ISREG(st.st_mode)
+    except OSError:
+        return False
+
+
+def _run_marker(path: Path) -> bool:
+    try:
+        return _plain(path) and path.lstat().st_size == 0
+    except OSError:
+        return False
 
 
 @dataclass
@@ -50,37 +75,80 @@ class BufferManager:
         self._sweeper: threading.Thread | None = None
         self._stop_sweeper = threading.Event()
 
-    def startup_sweep(self) -> None:
-        """Empty the ring at start. Only this directory's own entries are removed (a link is unlinked, never
-        followed) and the ownership marker of a transient ring directory is kept."""
-        self._ensure_root()
-        for p in self.root.iterdir():
-            if p.name == RING_MARKER:
-                continue
+    def startup_sweep(self, legacy_channels: set[int] | None = None) -> None:
+        """Remove old writer files only. Never adopt arbitrary contents of a saved storage path."""
+        if not self._ensure_root():
+            self.log("The recording buffer is linked or its ownership marker is invalid. Check storage.", "error")
+            return
+        legacy = {str(cid) for cid in legacy_channels or ()}
+        for run, names in self._runs(legacy):
             try:
-                if p.is_dir() and not p.is_symlink():
-                    shutil.rmtree(p, ignore_errors=True)
-                else:
-                    p.unlink()
+                if not self._marked(run):
+                    # Previous versions did not mark runs. Require an exact capture layout.
+                    if run.parent.name not in legacy or not any(_SEGMENT.fullmatch(n) for n in names):
+                        continue
+                    if any(not _plain(run / n) or not (_SEGMENT.fullmatch(n) or n == "segments.csv")
+                           for n in names):
+                        continue
+                for name in names:
+                    if (_SEGMENT.fullmatch(name) or name == "segments.csv") and _plain(run / name):
+                        (run / name).unlink()
+                for marker in (run / _RUN, run / _FINISHED):
+                    if _run_marker(marker):
+                        marker.unlink()
+                run.rmdir()
+                run.parent.rmdir()
             except OSError:
-                pass
+                pass  # nonempty or still in use: never recursively remove leftovers
 
-    def _ensure_root(self) -> None:
-        """The ring directory exists (a cleaned temp volume is repaired) and, when it is an operator-placed
-        transient ring, carries its ownership marker again."""
-        if not self.root.is_dir():
-            self.root.mkdir(parents=True, exist_ok=True)
-            if self.marker_text:
-                os.chmod(self.root, 0o700)
-        if self.marker_text and not (self.root / RING_MARKER).exists():
-            (self.root / RING_MARKER).write_text(self.marker_text, encoding="utf-8")
+    def _safe_root(self) -> bool:
+        return _plain(self.root.parent, directory=True, allow_mount=True) and _plain(self.root, directory=True)
+
+    def _ensure_root(self) -> bool:
+        if not os.path.lexists(self.root):
+            self.root.parent.mkdir(parents=True, exist_ok=True)
+            if not _plain(self.root.parent, directory=True, allow_mount=True):
+                return False
+            self.root.mkdir(mode=0o700, exist_ok=True)
+        if not self._safe_root():
+            return False
+        marker = self.root / RING_MARKER
+        if self.marker_text and not os.path.lexists(marker):
+            if any(self.root.iterdir()):
+                return False
+            with marker.open("xb") as f:
+                f.write(self.marker_text.encode())
+        return self._marker_matches()
+
+    def _marker_matches(self) -> bool:
+        marker = self.root / RING_MARKER
+        if not self.marker_text:
+            return not os.path.lexists(marker)
+        expected = self.marker_text.encode()
+        return _plain(marker) and marker.stat().st_size == len(expected) and marker.read_bytes() == expected
 
     def channel_dir(self, channel_id: int) -> Path:
         d = self.root / str(channel_id)
-        if not d.is_dir():
-            self._ensure_root()
-            d.mkdir(parents=True, exist_ok=True)
+        if not d.name.isdecimal() or d.parent != self.root or not self._ensure_root():
+            raise OSError("Cannot use the recording buffer. Check the storage folder.")
+        if not os.path.lexists(d):
+            d.mkdir(exist_ok=True)
+        if not _plain(d, directory=True):
+            raise OSError("Cannot use a linked recording channel folder.")
         return d
+
+    def new_run(self, channel_id: int, number: int) -> Path:
+        try:
+            run = self.channel_dir(channel_id) / f"run{number:04d}"
+        except FileExistsError as exc:
+            raise OSError("Cannot use the recording channel folder.") from exc
+        run.mkdir()  # exclusive: never mark or write into a pre-existing run
+        (run / _RUN).touch(exist_ok=False)
+        return run
+
+    @staticmethod
+    def _marked(run: Path) -> bool:
+        return _run_marker(run / _RUN) or _run_marker(run / _FINISHED)
 
     def index(self, channel_id: int) -> SegmentIndex:
         with self._lock:
@@ -114,18 +182,16 @@ class BufferManager:
     # ---- enforcement -----------------------------------------------------
     def _delete(self, idx: SegmentIndex, seg: Segment) -> None:
         idx.remove(seg)
-        try:
-            os.unlink(seg.path)
-            self.stats["deleted"] += 1
-        except FileNotFoundError:
-            pass
+        self._unlink_all([seg.path])
 
     def scan_bytes(self) -> tuple[int, int]:
         total = files = 0
-        for dirpath, _, names in os.walk(self.root):
+        for dirpath, names in self._runs():
             for n in names:
+                if not _plain(dirpath / n):
+                    continue
                 try:
-                    total += os.stat(os.path.join(dirpath, n)).st_size
+                    total += (dirpath / n).lstat().st_size
                     files += 1
                 except FileNotFoundError:
                     pass
@@ -141,6 +207,7 @@ class BufferManager:
         now = now or time.time()
         if scan is None:
             scan = not self.sweeper_running
+        expired = []
         with self._lock:
             self._expire_leases(now)
             # 1. time retention per channel (relative to that channel's live edge)
@@ -150,7 +217,9 @@ class BufferManager:
                     stale_epoch = idx.current is not None and s.epoch != idx.current.id and s.received_at < now - self.buffer_seconds
                     too_old = edge is not None and s.t_end < edge - self.buffer_seconds
                     if (too_old or stale_epoch) and s.pins == 0:
-                        self._delete(idx, s)
+                        idx.remove(s)
+                        expired.append(s.path)
+        self._unlink_all(expired)
         if scan:
             self.sweep(now)                       # walks the tree: orphans + ceiling for unindexed files
             return
@@ -190,6 +259,8 @@ class BufferManager:
 
     def _unlink_all(self, paths: list[str]) -> None:
         for p in paths:
+            if not self._segment_path(Path(p)):
+                continue
             try:
                 os.unlink(p)
                 self.stats["deleted"] += 1
@@ -214,6 +285,8 @@ class BufferManager:
     def _drop_orphan(self, path: str) -> bool:
         """Delete an unindexed file atomically against adoption (SegmentIndex.add(require_file=True) takes the same
         per-channel lock): a segment registered (and possibly pinned) after the walk is never deleted."""
+        if not self._segment_path(Path(path)):
+            return False
         idx = self._index_for(path)
         if idx is not None:
             ok = idx.unlink_if_unindexed(path)
@@ -227,6 +300,59 @@ class BufferManager:
             self.stats["deleted"] += 1
         return ok
 
+    def _run_folder(self, folder: Path) -> bool:
+        """An immediate channel/run directory, with no links or junctions below the ring."""
+        try:
+            channel, run = folder.relative_to(self.root).parts
+            return (channel.isdecimal() and bool(re.fullmatch(r"run[0-9]{4,}", run))
+                    and self._safe_root() and self._marker_matches()
+                    and _plain(folder.parent, directory=True) and _plain(folder, directory=True))
+        except (ValueError, RuntimeError, OSError):
+            return False
+
+    def _segment_path(self, p: Path) -> bool:
+        return bool(_SEGMENT.fullmatch(p.name) and self._run_folder(p.parent)
+                    and self._marked(p.parent) and _plain(p))
+
+    def _runs(self, legacy: set[str] | None = None):
+        """Only visit marked channel/run pairs. No recursive walk into adjacent folders."""
+        if not self._safe_root():
+            return
+        for channel in self.root.iterdir():
+            if not channel.name.isdecimal() or not _plain(channel, directory=True):
+                continue
+            try:
+                for run in channel.iterdir():
+                    if self._run_folder(run) and (self._marked(run) or (legacy and channel.name in legacy)):
+                        yield run, {p.name for p in run.iterdir()}
+            except OSError:
+                continue  # unavailable channel, leave its files in place
+
+    def retire_run(self, folder: Path) -> None:
+        """A writer and its CSV reader have finished. No in-memory backlog for long-lived pins."""
+        if self._run_folder(folder):
+            try:
+                (folder / _FINISHED).touch(exist_ok=False)
+            except OSError:
+                pass  # leave an unmarked run alone until startup
+
+    def _prune_run(self, folder: Path) -> None:
+        if not self._run_folder(folder):
+            return
+        marker, csv = folder / _FINISHED, folder / "segments.csv"
+        try:
+            if not _run_marker(marker):
+                return
+            if _plain(csv):
+                csv.unlink()
+            if _run_marker(folder / _RUN):
+                (folder / _RUN).unlink()
+            if all(p == marker for p in folder.iterdir()):
+                marker.unlink()
+                folder.rmdir()  # never recursively delete a run or remove any segment here
+        except OSError:
+            pass  # retry on the next walk if a file is still open on Windows
+
     def sweep(self, now: float | None = None) -> None:
         """Directory walk (off the event loop): delete orphan files (not indexed) older than the retention window,
         bound unindexed bytes by the ceiling (oldest first, never a file still being written), measure real usage.
@@ -234,13 +360,17 @@ class BufferManager:
         now = now or time.time()
         min_age = max(30.0, self.buffer_seconds)
         entries: list[tuple[str, float, int]] = []
-        for dirpath, _, names in os.walk(self.root):
+        for folder, names in self._runs():
+            if _FINISHED in names and ("segments.csv" in names or _RUN in names or len(names) == 1):
+                self._prune_run(folder)
             for n in names:
-                if n.endswith(".csv") or n == RING_MARKER:
+                if not _SEGMENT.fullmatch(n):
                     continue
-                p = os.path.join(dirpath, n)
+                p = os.path.join(folder, n)
                 try:
-                    st = os.stat(p)
+                    st = os.lstat(p)
+                    if not stat.S_ISREG(st.st_mode) or getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                        continue
                 except FileNotFoundError:
                     continue
                 entries.append((p, st.st_mtime, st.st_size))

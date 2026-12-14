@@ -15,7 +15,8 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from .render import layout_filter, size_for, wrap_title
+from .proc import BACKGROUND
+from .render import INPUT_THREADS, layout_filter, size_for, thread_limited_args, wrap_title
 
 log = logging.getLogger(__name__)
 
@@ -41,7 +42,7 @@ def _probe_streams(path) -> list[dict]:
 
     try:
         p = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,start_time", "-of",
-                            "json", str(path)], capture_output=True, text=True, timeout=30)
+                            "json", str(path)], capture_output=True, text=True, timeout=30, **BACKGROUND)
         if p.returncode != 0 or p.stderr:
             return []
         streams = json.loads(p.stdout)["streams"]
@@ -94,9 +95,9 @@ CHECKED = "__original_language_checked__"
 LANGS = ("en", "es")
 
 
-def subtitle_fit(clip_dir: Path, clip: dict, lang: str) -> dict | None:
+def subtitle_fit(clip_dir: Path, clip: dict, lang: str, title_secs: float = 0.0) -> dict | None:
     """The measured fit of the subtitles a finished vertical video used (captions.fit): {"unfit": [...], "at"}.
-    A split layout is checked on the same copy its render draws (render.split_ass: below the seam). None when
+    Split and talk layouts are checked with the same subtitle placement as the render. None when
     there are no subtitles. A file that cannot be drawn is reported, never treated as fitting."""
     import tempfile
 
@@ -108,8 +109,25 @@ def subtitle_fit(clip_dir: Path, clip: dict, lang: str) -> dict | None:
         return None
     try:
         with tempfile.TemporaryDirectory() as tmp:
-            drawn = render.split_ass(Path(clip_dir) / rel, Path(tmp) / "split.ass", clip.get("layout") or {})
-            unfit = fit.unfit(drawn)
+            layout = clip.get("layout") or {}
+            effective = render.effective(layout)
+            src, dst = Path(clip_dir) / rel, Path(tmp) / "placed.ass"
+            bands = []
+            if effective.get("mode") == "talk":
+                from . import talk_layout
+
+                hold = render.talk_title_secs(effective, title_secs)
+                drawn = talk_layout.place_captions(src, dst, effective, title_hold=hold)
+                for part in effective.get("parts") or []:
+                    if part.get("band"):
+                        a, b = round(part["start"], 2), round(part["end"], 2)
+                        top, bottom = part["band"]
+                        if a < hold:
+                            bands.append((a, min(b, hold), top + talk_layout.TITLE, bottom))
+                        bands.append((max(a, hold), b, top, bottom))
+            else:
+                drawn = render.split_ass(src, dst, layout)
+            unfit = fit.unfit(drawn, bands=bands)
     except Exception as e:  # noqa: BLE001 - unknown is not safe: a person looks
         unfit = [{"start": 0.0, "phrase": f"(the subtitles could not be checked: {type(e).__name__})"}]
     return {"unfit": unfit, "at": round(time.time(), 3)}
@@ -126,18 +144,19 @@ def get_captioner(engine):
 
 def _get_captioner(engine):
     if engine.captioner is None:
-        from .captions.asr import Transcriber
+        from .captions.asr import Transcriber, cpu_threads
         from .captions.translate import Translator
         s = engine.settings
         engine.captioner = (Transcriber(s.whisper_model, s.whisper_device, s.asr_threads,
                                         download_root=str(s.models_dir / "whisper"),
                                         compute_type=getattr(s, "whisper_compute_type", None)),
-                            Translator(str(s.models_dir), threads=s.asr_threads))
+                            Translator(str(s.models_dir), threads=cpu_threads(s.asr_threads)))
     return engine.captioner
 
 
-async def run_ffmpeg(args: list[str], cwd: str | None = None) -> tuple[int, str]:
+async def run_ffmpeg(args: list[str], cwd: str | None = None, *, boost: bool = False) -> tuple[int, str]:
     from .proc import LOW_PRIO, niced
+    args = thread_limited_args(args, boost=boost)
     p = await asyncio.create_subprocess_exec(*niced(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *args], 8),
                                              stderr=asyncio.subprocess.PIPE, cwd=cwd, **LOW_PRIO)
     try:
@@ -203,6 +222,8 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
             # the preset's title duration; 0 turns the headline off for every layout. A filled layout shows it
             # for framing.HEADLINE_S (the approved 5 s) whenever it is on.
             secs = requested_secs
+            if eff.get("mode") == "talk":
+                secs = render.talk_title_secs(eff, secs)
             if fill and secs > 0 and title_secs is None:
                 secs = framing.headline_s(s)
             hook = write_hook(fill) if secs > 0 else None
@@ -215,7 +236,7 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
                 else:                              # a talk render: only the lines of its reaction parts
                     from . import talk_layout
 
-                    sub = talk_layout.place_captions(sub, d / split_name, eff)
+                    sub = talk_layout.place_captions(sub, d / split_name, eff, title_hold=secs if title else 0.0)
                 temps.append(d / split_name)
             graph = layout_filter(lay, height, ass=sub, title_file=hook,
                                   font=TITLE_FONT, private=private, title_secs=secs,
@@ -253,7 +274,8 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
                 from . import talk_layout
 
                 dec = await asyncio.to_thread(talk_layout.analyze, str(src_path), float(f.get("trim_in") or 0),
-                                              float(f.get("duration") or 1), info, title_secs=requested_secs)
+                                              float(f.get("duration") or 1), info, out_h=height,
+                                              title_secs=requested_secs)
                 lay = render.resolve_talk(lay, dec, window=win)
                 clip["layout"] = lay
                 if not clip.get("_staged"):
@@ -278,7 +300,12 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
                     if (cur.get("layout") or {}).get("mode") == "auto":
                         engine.store.update("clips", clip["id"], layout=lay)
                 args = build(lay)
-            rc, err = await run_ffmpeg(args, cwd=str(d))
+            budget = getattr(engine, "render_budget", None)
+            if budget is None:
+                rc, err = await run_ffmpeg(args, cwd=str(d))
+            else:
+                async with budget.render() as boost:
+                    rc, err = await run_ffmpeg(args, cwd=str(d), boost=boost)
         if rc == 0:
             cap = (clip.get("captions") or {}).get(lang or "en") or {}
             silent_source = src_path if not f.get("audio") and cap.get("status") == "no_audio" else None
@@ -325,7 +352,8 @@ async def _render_final(engine, clip_id: int, lang: str, notify: bool = True) ->
                                                                 "final_failed_at": time.time()}})
         return
     store.mark(clip_id, f"final_{lang}")
-    fitted = await asyncio.to_thread(subtitle_fit, engine.clip_dir(clip_id), clip, lang)
+    hold = getattr(engine.settings, "title_secs", 2.8) if title else 0.0
+    fitted = await asyncio.to_thread(subtitle_fit, engine.clip_dir(clip_id), clip, lang, hold)
     with store._lock:
         c = store.clip(clip_id)
         files = c["files"]
@@ -696,31 +724,47 @@ def _notify(engine, clip_id: int, langs) -> None:
 MIN_EARLY_S = 8.0
 
 
+def _remove_split_wav(wav: Path) -> None:
+    try:
+        wav.unlink(missing_ok=True)
+    except OSError as e:  # a file held open on Windows can be retired by maintenance later
+        log.warning("could not remove %s yet: %s", wav.name, type(e).__name__)
+
+
 async def early_transcribe(engine, clip_id: int, d: Path, prog: dict) -> None:
     """Pass A: speech recognition of the pre-roll that is already buffered at trigger time."""
     clip_start = prog["clip_start"]
     split = time.time() - clip_start - 1.0        # media up to ~now is in the buffer
     if split < MIN_EARLY_S:
         return
-    engine.early_asr[clip_id] = {"pending": True}  # placeholder: post_cut knows an early pass is coming
-    end = time.time() + 5
-    while prog.get("fed_until", 0) < clip_start + split and time.time() < end:
-        await asyncio.sleep(0.05)
-    split = min(split, prog.get("fed_until", clip_start) - clip_start - 0.3)
-    if split < MIN_EARLY_S:
-        return
-    wav = d / "audio_pre.wav"
-    src = d / "source.ts"            # being written by the cut; holds everything fed so far
-    rc, err = await run_ffmpeg(["-i", str(src), "-ss", f"{max(0.0, prog.get('trim_in', 0.0)):.3f}", "-t", f"{split:.3f}",
-                                "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)])
-    if rc != 0:
-        raise RuntimeError(err)
-    tr, _ = await asyncio.to_thread(get_captioner, engine)
-    if engine.early_asr.get(clip_id, {}).get("pending") is not True:
-        wav.unlink(missing_ok=True)                # cut finished first / clip gone: skip, don't waste ASR time
-        return
-    fut = engine.asr_pool.submit(_tx, tr, str(wav), None, speech_prompts(engine, engine.store.clip(clip_id)))
-    engine.early_asr[clip_id] = {"split": split, "future": fut, "wav": wav, "t0": time.time()}
+    pending = {"pending": True}
+    engine.early_asr[clip_id] = pending
+    wav = fut = None
+    try:
+        end = time.time() + 5
+        while prog.get("fed_until", 0) < clip_start + split and time.time() < end:
+            await asyncio.sleep(0.05)
+        split = min(split, prog.get("fed_until", clip_start) - clip_start - 0.3)
+        if split < MIN_EARLY_S or engine.early_asr.get(clip_id) is not pending:
+            return
+        wav = d / "audio_pre.wav"
+        src = d / "source.ts"            # being written by the cut; holds everything fed so far
+        rc, err = await run_ffmpeg(["-i", str(src), "-ss", f"{max(0.0, prog.get('trim_in', 0.0)):.3f}", "-t", f"{split:.3f}",
+                                    "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)])
+        if rc != 0:
+            raise RuntimeError(err)
+        tr, _ = await asyncio.to_thread(get_captioner, engine)
+        if engine.early_asr.get(clip_id) is not pending:
+            return                       # cut finished first / clip gone: skip, don't waste ASR time
+        fut = engine.asr_pool.submit(_tx, tr, str(wav), None, speech_prompts(engine, engine.store.clip(clip_id)))
+        # Only the worker reads this file. The clip can be cancelled or fall back to full ASR meanwhile.
+        fut.add_done_callback(lambda _: _remove_split_wav(wav))
+        engine.early_asr[clip_id] = {"split": split, "future": fut, "t0": time.time()}
+    finally:
+        if engine.early_asr.get(clip_id) is pending:
+            engine.early_asr.pop(clip_id)
+        if wav is not None and fut is None:
+            _remove_split_wav(wav)
 
 
 def speech_prompts(engine, clip: dict | None) -> dict | None:
@@ -760,9 +804,13 @@ def split_transcribe(tr, wav_full, early: dict, d: Path, prompts: dict | None = 
             best, cut = w2["start"] - w1["end"], (w1["end"] + w2["start"]) / 2
     b_start = max(0.0, cut - 1.0)
     tail = d / "audio_tail.wav"
-    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{b_start:.3f}", "-i", str(wav_full),
-                    "-c:a", "pcm_s16le", str(tail)], check=True)
-    b = _tx(tr, str(tail), language=a["language"], prompts=prompts)
+    try:
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *INPUT_THREADS,
+                        "-ss", f"{b_start:.3f}", "-i", str(wav_full),
+                        "-c:a", "pcm_s16le", str(tail)], check=True, **BACKGROUND)
+        b = _tx(tr, str(tail), language=a["language"], prompts=prompts)
+    finally:
+        _remove_split_wav(tail)
     segs = []
     for s in a["segments"]:
         ws = [w for w in s.get("words", []) if w["start"] < cut]
@@ -773,11 +821,6 @@ def split_transcribe(tr, wav_full, early: dict, d: Path, prompts: dict | None = 
         ws = [w for w in ws if w["start"] >= cut]
         if ws:
             segs.append({"start": ws[0]["start"], "end": ws[-1]["end"], "text": "".join(w["word"] for w in ws).strip(), "words": ws})
-    for p in (tail, early["wav"]):
-        try:
-            p.unlink()
-        except OSError:
-            pass
     meta = {k: a.get(k) for k in ("language_share_en_es", "top_language", "top_language_probability", "no_speech_prob")}
     speech_s = round(sum(max(0.0, s["end"] - s["start"]) for s in segs), 2)
     from .captions.asr import classify_speech
@@ -1052,7 +1095,8 @@ async def apply_edit(engine, clip_id: int, *, layout: dict | None = None, trim: 
                 if rc != 0:
                     raise RuntimeError(f"{lang} render failed: {err}")
                 outs[f"final_{lang}.mp4"] = stage / f"final_{lang}.mp4"
-                fits[lang] = await asyncio.to_thread(subtitle_fit, d, new, lang)
+                hold = getattr(engine.settings, "title_secs", 2.8) if title else 0.0
+                fits[lang] = await asyncio.to_thread(subtitle_fit, d, new, lang, hold)
         except BaseException:
             shutil.rmtree(stage, ignore_errors=True)
             if before_sel:                            # nothing changed: the earlier decisions stand again
@@ -1162,5 +1206,5 @@ def recover_edit(engine, clip_id: int) -> str:
 def _duration(p: Path) -> float:
     import subprocess
     r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(p)],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, **BACKGROUND)
     return float(r.stdout.strip() or 0)

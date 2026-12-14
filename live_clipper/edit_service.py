@@ -1101,6 +1101,7 @@ def _thumbnail(d: Path, files: dict) -> str | None:
     if not src or not (d / src).is_file():
         return None
     from .proc import LOW_PRIO
+    from .render import INPUT_THREADS
 
     with contextlib.suppress(subprocess.SubprocessError, OSError):
         subprocess.run(
@@ -1110,6 +1111,7 @@ def _thumbnail(d: Path, files: dict) -> str | None:
                 "-loglevel",
                 "error",
                 "-y",
+                *INPUT_THREADS,
                 "-ss",
                 "1.0",
                 "-i",
@@ -1118,6 +1120,8 @@ def _thumbnail(d: Path, files: dict) -> str | None:
                 "1",
                 "-vf",
                 "scale=360:-2",
+                "-threads:v",
+                "1",
                 str(out),
             ],
             capture_output=True,

@@ -18,6 +18,9 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Optional
 
+from .proc import BACKGROUND
+from .render import INPUT_THREADS
+
 DEFAULTS = {"enabled": False, "rise_db": 12.0, "cooldown_s": 45.0}
 _MEAN = re.compile(rb"mean_volume:\s*(-?[\d.]+|-inf) dB")
 _MAX = re.compile(rb"max_volume:\s*(-?[\d.]+|-inf) dB")
@@ -67,8 +70,9 @@ async def measure(path: str) -> Level:
     """Mean/max loudness (dBFS) of a segment's first audio stream; has_audio False when it has none."""
     from .proc import LOW_PRIO, niced
     p = await asyncio.create_subprocess_exec(
-        *niced(["ffmpeg", "-hide_banner", "-nostdin", "-i", path, "-map", "0:a:0?", "-vn", "-af", "volumedetect",
-                "-f", "null", "-"], 10), stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+        *niced(["ffmpeg", "-hide_banner", "-nostdin", *INPUT_THREADS, "-i", path, "-map", "0:a:0?", "-vn",
+                "-af", "volumedetect", "-threads:a", "1", "-f", "null", "-"], 10),
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
         **LOW_PRIO)
     try:
         _, err = await asyncio.wait_for(p.communicate(), 20)
@@ -86,7 +90,7 @@ async def probe_playable(path: str) -> dict:
     """ffprobe a produced clip: playable = a video AND an audio stream, each with non-zero duration."""
     p = await asyncio.create_subprocess_exec(
         "ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,duration:format=duration",
-        "-of", "json", path, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        "-of", "json", path, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **BACKGROUND)
     try:
         out, err = await asyncio.wait_for(p.communicate(), 30)
     except asyncio.TimeoutError:

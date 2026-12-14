@@ -17,9 +17,12 @@ starts or continues capture. Returns {"state": live|offline|unavailable|error, "
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 from datetime import UTC, datetime
+
+from .proc import BACKGROUND
 
 
 def is_gta6(title: str | None, category: str | None = None, fmt=None) -> bool:
@@ -46,19 +49,29 @@ def topic_state(st: dict, category_counts: bool = True, fmt=None) -> str:
 async def streamlink_status(url: str, timeout: float = 40) -> dict:
     from .capture import _streamlink_cmd
     p = await asyncio.create_subprocess_exec(*_streamlink_cmd(), "--json", url, stdout=asyncio.subprocess.PIPE,
-                                             stderr=asyncio.subprocess.PIPE)
+                                             stderr=asyncio.subprocess.PIPE, **BACKGROUND)
     try:
         out, _ = await asyncio.wait_for(p.communicate(), timeout)
-    except TimeoutError:
-        p.kill()
+    except (TimeoutError, asyncio.CancelledError) as exc:
+        with contextlib.suppress(ProcessLookupError):
+            p.kill()
+        # wait_for cancelled the pipe readers. Drain both pipes and reap before retrying.
+        await asyncio.shield(p.communicate())
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         return {"state": "error", "detail": "status check timed out"}
     try:
-        d = json.loads(out or b"{}")
+        d = json.loads(out.strip() or b"{}")
     except ValueError:
+        d = None
+    error = d.get("error") if isinstance(d, dict) else None
+    if isinstance(error, str) and error:
+        off = "no playable streams" in error.lower()
+        return {"state": "offline" if off else "error", "detail": error[:200]}
+    if p.returncode:
+        return {"state": "error", "detail": f"status check exited ({p.returncode})"}
+    if not isinstance(d, dict) or error:
         return {"state": "error", "detail": "unreadable status response"}
-    if d.get("error"):
-        off = "no playable streams" in d["error"].lower()
-        return {"state": "offline" if off else "error", "detail": d["error"][:200]}
     m = d.get("metadata") or {}
     return {"state": "live" if d.get("streams") else "offline", "title": m.get("title") or "",
             "id": str(m.get("id") or ""),             # the platform's id of this broadcast (changes per stream)

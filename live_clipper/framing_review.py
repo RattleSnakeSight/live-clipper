@@ -9,9 +9,9 @@ written by every render), so a layout chosen afterwards counts only once a match
 a missing, malformed or other-version record proves nothing and holds a gaming clip.
 A clip is gaming when its preset asked for the camera split (layout.framing_posting) or the gameplay check
 found the game on screen. A person's deliberate choice of the whole frame (requested "fit") is respected;
-a talking clip (editorial kind "talk") is held until a person picks its layout (see reason); IRL is not held
-here. Any clip whose pinned split carries a presence reference (live_clipper.presence) is held when its video
-was rendered without the camera picture being found, without the check or by an older version of it. Such
+talk-format clips and individual videos rendered with a talk layout require a verified talk record even
+when the capture stamp is missing. A pinned split with a presence reference is held if the camera was
+missing, the check did not run or the check was outdated (live_clipper.presence). Such
 holds of an enrolled channel are repaired once automatically (live_clipper.layout_repair); a failed repair
 says so in the reason."""
 from __future__ import annotations
@@ -32,12 +32,18 @@ def gaming(clip: dict) -> bool:
 MISSING = "there is no record of how this finished video was made"
 
 
-def _record(clip: dict, lang: str):
+def _records(clip: dict, lang: str) -> dict:
+    manifest = (clip.get("files") or {}).get("final_layout")
+    records = manifest.get(lang) if isinstance(manifest, dict) else None
+    return records if isinstance(records, dict) else {}
+
+
+def _record(clip: dict, lang: str) -> dict | None:
     """The per-render record of the finished video of `lang` as it is now (None when missing)."""
-    files = clip.get("files") or {}
-    record = (files.get("final_layout") or {}).get(lang)
-    version = str((files.get("final_version") or {}).get(lang, ""))
-    return record.get(version) if isinstance(record, dict) else None
+    versions = (clip.get("files") or {}).get("final_version")
+    version = versions.get(lang) if isinstance(versions, dict) else None
+    snap = _records(clip, lang).get(str(version)) if version else None
+    return snap if isinstance(snap, dict) else None
 
 
 def _at_edge(box, e: float = 0.01) -> bool:
@@ -55,10 +61,8 @@ def _rendered(clip: dict, lang: str) -> dict | None:
     files = clip.get("files") or {}
     if not (files.get("final") or {}).get(lang):
         return None
-    version = str((files.get("final_version") or {}).get(lang, ""))
-    record = (files.get("final_layout") or {}).get(lang)
-    snap = record.get(version) if isinstance(record, dict) else None
-    if not isinstance(snap, dict) or not isinstance(snap.get("mode"), str):
+    snap = _record(clip, lang)
+    if not snap or not isinstance(snap.get("mode"), str):
         return {"requested": "auto", "mode": "fit", "framing_skipped": MISSING}
     return snap
 
@@ -69,17 +73,65 @@ STALE_HOLD = ("held for review: the pinned camera's avatar was found by an older
               "({why}); it is checked again automatically, or pick the layout on the clip's page to post it")
 REPAIR_FAILED = ("held for review: automatic repair could not confirm the camera: {why}; pick the layout on "
                  "the clip's page to post it")
-TALK_HOLD ="held for review: the talking-on-camera layout of this video is not verified ({why})"
+TALK_HOLD = "held for review: the talking-on-camera layout of this video is not verified ({why})"
 TALK_FORMATS = ("just-chatting",)  # built-in talk formats (editorial.content "talk")
 
 
-def talk(clip: dict) -> bool:
+def _talk_stamp(clip: dict) -> bool:
     """A talk-format clip, by its capture stamp or by any talk verdict it ever had (also an outdated one)."""
     t = clip.get("trigger") or {}
     ed = t.get("editorial")
     ed = ed if isinstance(ed, dict) else {}
     return (t.get("format_id") in TALK_FORMATS or ed.get("kind") == "talk"
             or "scene" in (ed.get("signals") or {}))
+
+
+def _talk_record(snap) -> bool:
+    return isinstance(snap, dict) and (
+        snap.get("mode") == "talk" or snap.get("requested") == "talk" or "talk_version" in snap
+    )
+
+
+def _talk_video(clip: dict, lang: str) -> bool:
+    """A current non-talk render supersedes an old talk choice. When the current record is missing,
+    a talk layout or an earlier talk render in this language can require review, never grant approval."""
+    snap = _record(clip, lang)
+    if _talk_record(snap):
+        return True
+    if snap and snap.get("mode") in ("fit", "crop", "split", "stack", "fill"):
+        return False
+    layout = clip.get("layout") or {}
+    return (_talk_record(layout) or _talk_record(layout.get("resolved"))
+            or any(_talk_record(r) for r in _records(clip, lang).values()))
+
+
+def talk(clip: dict) -> bool:
+    """Whether the clip or any of its finished videos needs the talk check."""
+    finals = (clip.get("files") or {}).get("final") or {}
+    return _talk_stamp(clip) or any(name and _talk_video(clip, lg) for lg, name in finals.items())
+
+
+def valid_destinations(boxes) -> bool:
+    """Fitted panels may touch edges, but a later overlay must never cover an earlier one.
+    Coordinates are fractions of the output frame. Source crops may legitimately overlap."""
+    if not isinstance(boxes, list) or len(boxes) < 2:
+        return False
+    placed = []
+    for box in boxes:
+        if not isinstance(box, list) or len(box) != 4:
+            return False
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1 for v in box):
+            return False
+        x, y, w, h = box
+        right, bottom = x + w, y + h
+        if w <= 0 or h <= 0 or right > 1.0001 or bottom > 1.0001:  # four-decimal layout rounding
+            return False
+        for x0, y0, x1, y1 in placed:
+            # A shared decimal edge can differ by a floating-point rounding error.
+            if min(x1, right) - max(x0, x) > 1e-12 and min(y1, bottom) - max(y0, y) > 1e-12:
+                return False
+        placed.append((x, y, right, bottom))
+    return True
 
 
 def reason(clip: dict | None, lang: str | None = None) -> str | None:
@@ -114,16 +166,17 @@ def _reason(clip: dict, langs: list) -> str | None:
             v = p.get("version")
             if not isinstance(v, int) or v < VERSION:
                 return STALE_HOLD.format(why=f"version {v if isinstance(v, int) else 1}, now {VERSION}")
-    if talk(clip):
+    stamped = _talk_stamp(clip)
+    finals = (clip.get("files") or {}).get("final") or {}
+    for lg in langs:
+        if not finals.get(lg) or not (stamped or _talk_video(clip, lg)):
+            continue
         from . import talk_layout
 
-        for lg in langs:
-            if ((clip.get("files") or {}).get("final") or {}).get(lg):
-                why = talk_layout.verified(_record(clip, lg))
-                if why:
-                    return TALK_HOLD.format(why=why)
-        return None
-    if not gaming(clip):
+        why = talk_layout.verified(_record(clip, lg))
+        if why:
+            return TALK_HOLD.format(why=why)
+    if stamped or not gaming(clip):
         return None
     for lg in langs:
         snap = _rendered(clip, lg)

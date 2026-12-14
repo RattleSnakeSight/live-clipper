@@ -85,6 +85,7 @@ def f_status_rules() -> dict:
 class _FakeStatusProc:
     def __init__(self, out, hang=False):
         self.out, self.hang = out, hang
+        self.returncode = None if hang else 0
 
     async def communicate(self):
         if self.hang:
@@ -92,7 +93,7 @@ class _FakeStatusProc:
         return self.out, b""
 
     def kill(self):
-        pass
+        self.hang, self.returncode = False, -9
 
 
 def f_streamlink_status() -> dict:

@@ -94,13 +94,14 @@ async def cut_clip(buffers: BufferManager, channel_id: int, clip_id: int, start:
     if isinstance(layout, dict) and layout.get("mode") == "auto" and not layout.get("resolved"):
         layout = resolved = render.preview_layout(layout)   # provisional; no frame probing on the ingest path
     graph = layout_filter(layout, out_h, fps=render.fps_cap(fps, (info or {}).get("fps")))
-    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "mpegts", "-i", "pipe:0",
+    args = ["-f", "mpegts", "-i", "pipe:0",
            "-ss", f"{trim_in:.3f}", "-t", f"{duration:.3f}",
            "-filter_complex", graph, "-map", "[v]", "-map", "0:a:0?",
            "-c:v", "libx264", "-preset", preset, "-crf", str(int(crf)), "-pix_fmt", "yuv420p", "-g", "60",
            "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-movflags", "+faststart", str(preview),
            "-ss", f"{trim_in:.3f}", "-t", f"{duration:.3f}", "-map", "0:a:0?", "-vn",
            "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)]
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *render.thread_limited_args(args)]
     from .proc import LOW_PRIO, niced
     proc = await asyncio.create_subprocess_exec(*niced(cmd, 5), stdin=asyncio.subprocess.PIPE,
                                                 stderr=asyncio.subprocess.PIPE, **LOW_PRIO)

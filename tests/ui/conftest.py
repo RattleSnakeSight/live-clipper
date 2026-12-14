@@ -62,7 +62,9 @@ class MockServer:
         self.start()
 
 
-@pytest.fixture(scope="session")
+# The sync browser owns an asyncio loop while it is open. Release it before a
+# non-browser module needs asyncio.run(), even when selected tests run out of order.
+@pytest.fixture(scope="module")
 def browser():
     if sync_playwright is None:
         pytest.skip("install the ui extra: pip install -e .[ui]")

@@ -15,8 +15,12 @@ import subprocess
 
 # Windows: never an MSYS/Cygwin `nice` found on PATH (it would rewrite path-like ffmpeg arguments)
 _NICE = shutil.which("nice") if os.name != "nt" else None
-LOW_PRIO: dict = ({"creationflags": subprocess.BELOW_NORMAL_PRIORITY_CLASS}
-                  if hasattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS") else {})
+# A windowless worker can still start a visible console for each helper. Set the flag
+# at each background launch, preserving pipes, priority and suspended job assignment.
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+BACKGROUND = {"creationflags": NO_WINDOW} if os.name == "nt" else {}
+LOW_PRIO = ({"creationflags": NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS}
+            if os.name == "nt" else {})
 
 
 def niced(cmd: list[str], n: int) -> list[str]:

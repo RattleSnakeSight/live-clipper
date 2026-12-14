@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import threading
 import time
 from pathlib import Path
+
+from ..proc import BACKGROUND
+from ..render import INPUT_THREADS
 
 log = logging.getLogger(__name__)
 LANGS = ("en", "es")
@@ -183,13 +187,18 @@ def classify_speech(probs: dict[str, float], lang: str, speech_s: float, duratio
     return "speech", f"{lang} speech, global probability {g:.2f}"
 
 
+def cpu_threads(requested: int) -> int:
+    """Leave room for overlapping renders when speech recognition or translation runs on the CPU."""
+    return max(1, min(requested, 4, (os.cpu_count() or 1) // 4))
+
+
 def load_audio(path) -> "np.ndarray":  # noqa: F821
     """Decode any media to 16 kHz mono float32 via ffmpeg (avoids PyAV version coupling)."""
     import subprocess
 
     import numpy as np
-    raw = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(path), "-vn", "-ac", "1",
-                          "-ar", "16000", "-f", "f32le", "-"], capture_output=True, check=True).stdout
+    raw = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", *INPUT_THREADS, "-i", str(path), "-vn", "-ac", "1",
+                          "-ar", "16000", "-f", "f32le", "-"], capture_output=True, check=True, **BACKGROUND).stdout
     return np.frombuffer(raw, dtype=np.float32)
 
 
@@ -198,10 +207,10 @@ class Transcriber:
                  download_root: str | Path = "data/models/whisper", beam_size: int = 2,
                  compute_type: str | None = None):
         self.model_name = model
-        self.threads = threads
         self.download_root = str(download_root)
         self.beam_size = beam_size
         self.device = self._resolve_device(device)
+        self.threads = cpu_threads(threads) if self.device == "cpu" else threads
         if self.device == "cpu" and compute_type == "float16":     # the precision that belongs to the graphics card
             compute_type = None
         self.compute_type = compute_type or ("float16" if self.device == "cuda" else "int8")

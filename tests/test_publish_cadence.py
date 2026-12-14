@@ -10,6 +10,7 @@ from publish_util import Clock, World, make_clip, no_keyring, sb, videos  # noqa
 
 from live_clipper import moments
 from live_clipper.publish.cadence import Cadence
+from live_clipper.publish.worker import HISTORY_MAX
 from live_clipper.publish.youtube import YouTubeAdapter
 from live_clipper.store import Store as ClipStore
 
@@ -76,6 +77,22 @@ def _native_claim(s, did):
 
 def _upload_limit():
     return httpx.Response(400, json={"error": {"errors": [{"reason": "uploadLimitExceeded"}]}})
+
+
+def test_local_waits_do_not_erase_the_last_proven_refusal(sb):
+    s, alpha = _youtube_limit_studio(sb, lambda _: _upload_limit())
+    row = s.send(s.clip(alpha))[0]
+    did = row["id"]
+    assert row["history"][-1]["refused_init"] == 1
+    # A different clip's pending claim can keep this one waiting for many worker passes.
+    for i in range(2 * HISTORY_MAX):
+        s.w.pub._set(did, "queued", f"waiting for another moment, pass {i}")
+    s.clock.t = row["next_attempt_at"]
+    s.w.drain(horizon=0)
+    retry = s.w.row(did)
+    assert (retry["attempts"], retry["reconcile"], _native_claim(s, did)) == (2, 0, (0, 0))
+    assert len(retry["history"]) == HISTORY_MAX
+    assert retry["history"][-1]["refused_init"] == 2
 
 
 def test_youtube_refused_init_releases_only_its_own_interval_and_retries_on_time(sb):

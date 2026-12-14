@@ -42,6 +42,19 @@ If startup reports a surviving worker without its supervisor, use `live-clipper 
 The worker keeps its own lock until it exits, so another worker cannot use the same data folder in the meantime.
 If that worker cannot respond to stop, restarting the computer releases its OS locks. Start again after signing in.
 
+## A console flashes when I sign in to Windows
+
+Run `live-clipper service repair` to check the existing Windows login task without changing it. If the
+check finds an older task that launches `python.exe`, run `live-clipper service repair --apply` to switch
+to the windowless launcher. This keeps the login schedule and checks the result without starting the app.
+Use the installation that created the task. If you set a custom data folder, include the same
+`--home <folder>` before `service` in both commands.
+
+The repair skips disabled tasks and refuses tasks it cannot verify. Avoid editing the task in Task
+Scheduler during repair. Live Clipper blocks overlapping changes from its own commands, but other
+programs can still edit the task. If verification fails, the change may already have taken effect.
+Inspect the Live Clipper task in Task Scheduler before trying again.
+
 ## ffmpeg or ffprobe is missing
 
 `doctor` says "not found: install ffmpeg". Install it and run `doctor` again:

@@ -32,6 +32,7 @@ layout dict:
 from __future__ import annotations
 
 import math
+import os
 import time
 
 DEFAULT_LAYOUT = {"mode": "fit", "zoom": 1.0, "dy": -0.06, "cx": 0.5,
@@ -44,6 +45,25 @@ SOURCE_16_9 = (1920, 1080)
 CARD_TOP, CARD_SIZE, CARD_LINE = 0.012, 0.032, 1.6   # fill headline cards: gap under the seam, font size, line height
 MINIMAP_KEYS = ("minimap", "minimap_at")
 MINIMAP_W, MINIMAP_GAP = 0.3, 0.015   # widest minimap (share of the width); gap to the camera and the seam
+
+# Before -i: a single decoder and one worker for each simple graph (including audio resampling).
+INPUT_THREADS = ("-threads", "1", "-filter_threads", "1")
+
+
+def thread_limited_args(args: list[str], *, boost: bool = False) -> list[str]:
+    """Budget one single-input preview, final or audio extraction. Leave the media arguments intact."""
+    if "-c:v" not in args:
+        return [*INPUT_THREADS, *args]
+    # Two renders can overlap each other and CPU transcription. FFmpeg and x264 size separate pools.
+    cpus = os.cpu_count() or 1
+    if boost:
+        decoder, filters, encoder = 2, 3, 6
+    else:
+        decoder, filters, encoder = 1, 2 if cpus >= 12 else 1, max(1, min(3, cpus // 4))
+    # Scope the encoder to the video output, never the preview's second (WAV) output.
+    video = args.index("-c:v")
+    return ["-threads", str(decoder), "-filter_threads", "1", "-filter_complex_threads", str(filters),
+            *args[:video], "-threads:v", str(encoder), *args[video:]]
 
 
 def minimap_box(raw: dict, W: int, H: int) -> tuple[int, int, int, int]:
@@ -130,7 +150,13 @@ def needs_detection(L, window: dict | None = None) -> bool:
     if not isinstance(L, dict) or L.get("mode") not in ("auto", "talk"):
         return False
     r = L.get("resolved")
-    return not r or (window is not None and r.get("window") != window)
+    if not isinstance(r, dict) or not r or (window is not None and r.get("window") != window):
+        return True
+    if L["mode"] == "talk":
+        from . import talk_layout
+
+        return r.get("mode") != "talk" or r.get("talk_version") != talk_layout.VERSION
+    return False
 
 
 def resolve_talk(L: dict, decision: dict, now: float | None = None, window: dict | None = None) -> dict:
@@ -305,9 +331,29 @@ def _esc(path: str) -> str:
     return path.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'").replace(",", "\\,")
 
 
+def talk_title_secs(raw: dict, seconds: float) -> float:
+    """Keep the opening headline in one place. Stop before a different panel arrangement."""
+    parts = raw.get("parts") or []
+    if not parts or seconds <= 0:
+        return 0.0
+    seam = parts[0].get("band")
+    if seam is not None:
+        # Reserve the upper 11% of the picture for up to three lines, leaving 9% for subtitles.
+        if not (isinstance(seam, (list, tuple)) and len(seam) == 2
+                and all(isinstance(v, (int, float)) for v in seam)
+                and 0.14 <= seam[0] < seam[1] <= 0.73 and seam[1] - seam[0] >= 0.20 - 1e-6):
+            return 0.0
+    for p in parts[1:]:
+        if p.get("band") != seam:
+            return min(seconds, p["start"])
+    return seconds
+
+
 def _talk_title_center(raw: dict, title_secs: float) -> float | None:
     if raw.get("mode") == "talk" and raw.get("parts"):
         part = raw["parts"][0]
+        if part.get("band") and talk_title_secs(raw, title_secs):
+            return part["band"][0] + 0.055
         middle = part.get("title_center")
         if (part.get("kind") == "group" and isinstance(middle, (int, float)) and 0.25 <= middle <= 0.6
                 and title_secs <= min(part.get("title_checked_s", 0), part.get("end", 0))):
@@ -349,6 +395,10 @@ def layout_filter(layout: dict | None, out_h: int, *, ass: str | None = None,
     H = _even(out_h)
     W = _even(H * 9 / 16)
     mode = L["mode"]
+    if mode == "talk" and title_file:
+        title_secs = talk_title_secs(raw, title_secs)
+        if title_secs <= 0:
+            title_file = None
     if mode == "fill" and not (private or framing_decided(layout)):   # never a raw fill layout in a final
         raw, L, layout = {}, {**DEFAULT_LAYOUT}, {"mode": "fit"}
         mode = "fit"
@@ -476,7 +526,7 @@ def layout_filter(layout: dict | None, out_h: int, *, ass: str | None = None,
         fontfile = f":fontfile='{_esc(font)}'" if font else ""
         scale = PINNED_HOOK_SIZE if _below_camera(layout) else HOOK_SIZE
         if _talk_title_center(raw, title_secs) is not None:
-            scale = 0.025  # three lines and their border in a gap at least 13% of the frame tall
+            scale = 0.022 if raw["parts"][0].get("band") else 0.025
         size = int(H * scale)
         g += (f";{tail}drawtext=textfile={title_file}:expansion=none{fontfile}:fontsize={size}:fontcolor=white:"
               f"line_spacing={size // 4}:"

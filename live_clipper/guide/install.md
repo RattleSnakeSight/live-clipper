@@ -122,6 +122,7 @@ display, use `live-clipper start --no-browser` and open the printed link yoursel
 | `live-clipper doctor` | Check that this computer can run Live Clipper. |
 | `live-clipper update` | Install the newest version and keep your data. `--check` only checks. |
 | `live-clipper service install` | Start Live Clipper when you log in. `uninstall` and `status` too. |
+| `live-clipper service repair` | Check a Windows login task for a console flash. See [Troubleshooting](troubleshooting.md) before applying a repair. |
 | `live-clipper skill install` | Install the agent skill. |
 | `live-clipper agent pair` | Pair the key helper (Claude Code and Codex only). |
 | `live-clipper uninstall` | Stop the app and remove start at login. `--purge-data` also deletes your data. |

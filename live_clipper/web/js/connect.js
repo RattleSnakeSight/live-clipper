@@ -97,7 +97,7 @@ export async function intentSwitch(current, known = {}) {
   // Posting is counted per platform, once, whichever way it is connected now: its own account on this page, or the
   // Metricool sender naming it while running and verified. A network the sender only used to post is not counted.
   const posting = () => {
-    if (!dests) return null;
+    if (!dests) return h('span', { class: 'pill neutral' }, 'Destination status unavailable');
     const real = dests.filter((d) => !d.test);
     const platforms = [...new Set(real.map((d) => d.provider))];
     const via = new Set(social && social.state === 'connected' ? social.networks : []);
@@ -107,17 +107,21 @@ export async function intentSwitch(current, known = {}) {
     return h('span', { class: `pill ${n ? 'pos' : 'neutral'}` },
       n ? `${n} of ${platforms.length} platforms connected${unknown ? `, ${unknown}` : ''}` : unknown || 'Nothing connected yet');
   };
-  const count = (rows, ok) => {
-    if (!rows) return null;
-    const n = rows.filter(ok).length;
-    return h('span', { class: `pill ${n ? 'pos' : 'neutral'}` }, n ? `${n} of ${rows.length} connected` : 'Nothing connected yet');
+  const watching = () => {
+    if (!sources) return h('span', { class: 'pill neutral' }, 'Source status unavailable');
+    // A saved connection may have stopped working since it was set up.
+    const problems = sources.filter((s) => s.live_status?.detail).length;
+    const n = sources.filter((s) => s.connected && !s.live_status?.detail).length;
+    if (problems) return h('span', { class: 'pill warn' },
+      `${n} of ${sources.length} connected · ${problems} need${problems === 1 ? 's' : ''} attention`);
+    return h('span', { class: `pill ${n ? 'pos' : 'neutral'}` }, n ? `${n} of ${sources.length} connected` : 'Nothing connected yet');
   };
   const item = (id, href, page, title, sub, pill) => h('a', { href, class: 'intent', 'aria-current': current === id ? 'page' : null,
     help: `Open the ${page} page.` }, h('strong', {}, title), h('span', { class: 'small' }, `${page}: ${sub}`), pill);
   return h('nav', { class: 'intents', 'aria-label': 'Account pages' },
-    item('watch', '#/sources', 'Sources', 'Watch a stream', 'Twitch, Kick and YouTube Live. Works without an account; connecting one gives faster live detection and chat.',
-      count(sources, (s) => s.connected)),
-    item('post', '#/destinations', 'Destinations', 'Post my clips', 'YouTube Shorts, TikTok and Instagram Reels. Optional: without it, clips are kept as files.',
+    item('watch', '#/sources', 'Sources', 'Watch a stream', 'Twitch, Kick and YouTube Live. Connect for faster live checks and chat options.',
+      watching()),
+    item('post', '#/destinations', 'Destinations', 'Post my clips', 'YouTube Shorts, TikTok and Instagram Reels. Skip this to keep clips as files.',
       posting()));
 }
 

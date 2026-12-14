@@ -206,8 +206,17 @@ class Publisher:
                 h[-1]["refused_init"] = refused_init
             if "last_error" in fields:
                 fields["last_error"] = self.secrets.redact(fields["last_error"])[:500]
-            self.store.update("deliveries", did, status=status, history=h[-HISTORY_MAX:], **fields)
-            d.update(fields, status=status, history=h[-HISTORY_MAX:])
+            if len(h) > HISTORY_MAX:
+                # Local waits can fill the log between upload attempts. Preserve a proved
+                # refusal only while it remains the latest provider result. Never infer it
+                # from a text error or carry it past an intervening uncertain upload.
+                prior = next((e for e in reversed(h) if e.get("from") in PROVIDER_BUSY), {})
+                recent = h[-HISTORY_MAX:]
+                if prior.get("refused_init") and prior not in recent:
+                    recent[0] = prior
+                h = recent
+            self.store.update("deliveries", did, status=status, history=h, **fields)
+            d.update(fields, status=status, history=h)
             if self.cadence:
                 self.cadence.settle(d)
         self._emit(d, detail)

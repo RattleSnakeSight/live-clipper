@@ -30,7 +30,7 @@ export async function render(main, params) {
   const box = h('div', { id: 'channel-list', class: 'panel' });
   main.append(titleRow('Channels', 'Every channel the app watches. Start or stop one at any time.',
     h('a', { class: 'btn primary', href: '#/channels/new', help: 'Paste a streamer link to start watching a channel.' }, 'Add channel')),
-  await routingPanel(), box);
+  box, await routingPanel());
 
   async function load() {
     const rows = list(await get('/channels'), 'channels');
@@ -54,9 +54,8 @@ async function routingPanel() {
     return section;
   }
   const sw = switchField({ id: 'routing-on', checked: r.on, label: 'Use the game in the live category',
-    help: "For each new clip, use the format of the game in the stream's official live category, also after the "
-      + 'streamer switches mid-stream. If the game is not ticked below, or cannot be checked, the clip waits for '
-      + 'you instead of being posted.' });
+    help: 'Use the format for the current game, even if the streamer switches games. If the game is not selected '
+      + 'below or cannot be checked, the clip waits for your review.' });
   const games = choiceGroup({ type: 'checkbox', legend: 'Games', value: r.ids,
     help: 'Only ticked games are used. Each has its own titles, hashtags and checks.',
     options: r.games.map((g) => ({ value: g.id, label: g.name })) });
@@ -98,7 +97,8 @@ export function chatLine(chat) {
   if (!chat || !chat.state || ['stopped', 'idle', 'off'].includes(chat.state)) return null;
   const ago = chat.last_message_at ? Math.max(0, Math.round((Date.now() / 1000 - chat.last_message_at) / 60)) : null;
   const when = ago === null ? '' : ago < 1 ? 'last message just now' : `last message ${ago} min ago`;
-  const text = chat.state === 'healthy' && !chat.action_needed ? `Chat: receiving${when ? `, ${when}` : ''}`
+  const text = chat.state === 'unavailable' ? `Chat unavailable${chat.detail ? ` · ${chat.detail}` : ''}`
+    : chat.state === 'healthy' && !chat.action_needed ? `Chat: receiving${when ? `, ${when}` : ''}`
     : `Chat: ${chat.detail || chat.state}${when && chat.state === 'healthy' ? ` (${when})` : ''}`;
   return h('div', { class: 'small', dataset: { chat: chat.state } }, text,
     chat.action_needed ? h('div', { class: 'small muted' }, chat.action_needed) : null);
@@ -130,7 +130,8 @@ function row(c, refresh) {
       chatLine(c.chat)),
     pill(CHANNEL_STATES, c.state),
     h('div', { class: 'row' }, arm,
-      h('a', { class: 'btn small ghost', href: `#/channels/${c.id}`, help: `Change ${name}'s format, destinations or turn it off.` }, 'Edit'),
+      h('a', { class: 'btn small ghost', href: `#/channels/${c.id}`, dataset: { key: `edit-${c.id}` },
+        help: `Change ${name}'s format, destinations or turn it off.` }, 'Edit'),
       remove));
 }
 

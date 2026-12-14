@@ -8,20 +8,80 @@ import os
 import plistlib
 import subprocess
 import sys
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from xml.sax.saxutils import escape
+
+from .proc import BACKGROUND
 
 LABEL = "live-clipper"
 TASK_NAME = "Live Clipper"
 
 
-def launch_command() -> list[str]:
-    exe = Path(sys.executable)
-    if os.name == "nt" and (exe.parent / "pythonw.exe").exists():
-        exe = exe.parent / "pythonw.exe"  # no console window flash at login
+class LoginTaskError(OSError):
+    """A login task operation could not proceed, with a message safe to show."""
+
+
+class MissingWindowlessPython(LoginTaskError):
+    """No GUI interpreter is available to start the login task without a console."""
+
+
+def _create_task_guard():
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
+    kernel.CreateMutexW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    ctypes.set_last_error(0)
+    handle = kernel.CreateMutexW(None, False, r"Global\LiveClipper.LoginTask")
+    return handle, ctypes.get_last_error(), kernel.CloseHandle
+
+
+@contextmanager
+def windows_task_guard():
+    """One machine-wide task name across sessions, installations and data folders.
+
+    Only the creator proceeds. No waiting or ownership transfer, even on the same thread.
+    Windows drops the named object when the last handle closes, including on process exit.
+    """
+    handle, error, close = _create_task_guard()
+    if not handle:
+        raise LoginTaskError("Cannot lock the Windows login task. Check permissions and try again.")
+    try:
+        if error == 183:  # ERROR_ALREADY_EXISTS
+            raise LoginTaskError("Another Live Clipper login task change is in progress. Try again later.")
+        yield
+    finally:
+        close(handle)
+
+
+def startup_args() -> list[str]:
     home = os.environ.get("LIVE_CLIPPER_HOME")
     home_args = ["--home", home] if home else []
-    return [str(exe), "-P", "-m", "live_clipper", *home_args, "start", "--no-browser"]
+    return ["-P", "-m", "live_clipper", *home_args, "start", "--no-browser"]
+
+
+def launch_command() -> list[str]:
+    exe = Path(sys.executable)
+    args = startup_args()
+    if os.name != "nt":
+        return [str(exe), *args]
+    gui = exe.with_name("pythonw.exe")
+    if gui.is_file():
+        return [str(gui), *args]
+    # Task Scheduler launches the action directly. Flags on schtasks only hide registration.
+    # A virtual environment may omit pythonw even though the base installation has it.
+    base_gui = Path(sys.base_prefix) / "pythonw.exe"
+    if base_gui.is_file():
+        helper = Path(__file__).resolve().with_name("_login.py")
+        return [str(base_gui), "-I", "-S", str(helper), str(exe), *args]
+    raise MissingWindowlessPython(
+        "Start at login requires pythonw.exe. Repair the Windows Python installation and try again, "
+        "or leave start at login off and start Live Clipper manually."
+    )
 
 
 def _systemd_quote(arg: str) -> str:
@@ -85,19 +145,18 @@ def _launchd_path() -> Path:
 
 
 def _run(*args: str) -> int:
-    return subprocess.run(args, capture_output=True).returncode
+    return subprocess.run(args, capture_output=True, **BACKGROUND).returncode
 
 
 def install() -> None:
     cmd = launch_command()
     if os.name == "nt":
         user = f"{os.environ.get('USERDOMAIN', '')}\\{getpass.getuser()}".lstrip("\\")
-        xml = Path(os.environ.get("TEMP", ".")) / "live-clipper-task.xml"
-        xml.write_text(render_task_xml(cmd, user), encoding="utf-16")
-        try:
-            subprocess.run(["schtasks", "/Create", "/TN", TASK_NAME, "/XML", str(xml), "/F"], check=True)
-        finally:
-            xml.unlink(missing_ok=True)
+        with windows_task_guard(), tempfile.TemporaryDirectory() as tmp:
+            xml = Path(tmp) / "live-clipper-task.xml"
+            xml.write_text(render_task_xml(cmd, user), encoding="utf-16")
+            subprocess.run(["schtasks", "/Create", "/TN", TASK_NAME, "/XML", str(xml), "/F"],
+                           check=True, **BACKGROUND)
     elif sys.platform == "darwin":
         path = _launchd_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -114,7 +173,8 @@ def install() -> None:
 
 def uninstall() -> None:
     if os.name == "nt":
-        _run("schtasks", "/Delete", "/TN", TASK_NAME, "/F")
+        with windows_task_guard():
+            _run("schtasks", "/Delete", "/TN", TASK_NAME, "/F")
     elif sys.platform == "darwin":
         _run("launchctl", "bootout", f"gui/{os.getuid()}", str(_launchd_path()))
         _launchd_path().unlink(missing_ok=True)

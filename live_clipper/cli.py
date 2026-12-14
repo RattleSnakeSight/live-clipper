@@ -9,6 +9,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import webbrowser
@@ -18,7 +19,8 @@ import httpx
 
 from . import __version__, autostart, skillinstall
 from .instance_lock import InstanceLockError
-from .paths import get_paths
+from .paths import SUBDIRS, Paths, get_paths
+from .proc import BACKGROUND
 from .supervisor import read_lock, spawn_kwargs
 
 DEFAULT_PORT = 8765
@@ -207,9 +209,8 @@ def cmd_logs(args) -> int:
 def cmd_doctor(args) -> int:
     paths = get_paths()
     try:
-        probe = paths.root / ".write-test"
-        probe.write_text("ok")
-        probe.unlink()
+        with tempfile.NamedTemporaryFile(dir=paths.root) as probe:
+            probe.write(b"ok")
         writable = True
     except OSError:
         writable = False
@@ -242,7 +243,7 @@ def _ffmpeg_filters_check() -> tuple[str, bool, str]:
         return name, False, "ffmpeg not found"
     try:
         cmd = [exe, "-hide_banner", "-filters"]
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=30).stdout
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=30, **BACKGROUND).stdout
     except (OSError, subprocess.SubprocessError) as exc:
         return name, False, f"could not run ffmpeg: {exc}"
     have = {line.split()[1] for line in out.splitlines() if len(line.split()) > 2}
@@ -306,19 +307,54 @@ def cmd_update(args) -> int:
     return rc
 
 
+def _purge_target() -> Path | None:
+    """Inspect an existing installation without creating evidence of ownership in a user-selected folder."""
+    root = get_paths(create=False).root
+    try:
+        if not root.is_absolute() or ".." in root.parts or root.parent == root:
+            return None
+        real = root.resolve(strict=True)
+        home = Path.home().resolve()
+        if real == home or real in home.parents or os.path.ismount(real):
+            return None
+        if real != root.parent.resolve(strict=True) / root.name:
+            return None
+        children = list(real.iterdir())
+        names = {child.name for child in children}
+        if not set(SUBDIRS) <= names <= {*SUBDIRS, "models", "sandbox"}:
+            return None
+        for child in children:
+            if not child.is_dir() or child.resolve(strict=True) != child or os.path.ismount(child):
+                return None
+        db = Paths(real).db_file
+        if db.is_file() and not db.is_symlink():
+            return real
+    except (OSError, RuntimeError):
+        pass  # missing, inaccessible or a link loop
+    return None
+
+
 def cmd_uninstall(args) -> int:
+    root = _purge_target() if args.purge_data else None
+    if args.purge_data and root is None:
+        print("Refusing to delete data. Check the data folder and its contents. "
+              "Use uninstall without --purge-data to keep the folder.")
+        return 1
     if cmd_stop():
         return 1
     if autostart.is_installed():
         autostart.uninstall()
         print("Removed start-at-login.")
-    if args.purge_data:
-        root = get_paths(create=False).root
-        if root == Path.home() or root.parent == root:
-            print(f"Refusing to delete {root}: it is not a dedicated data folder.")
-            return 1
+    if root is not None:
         if args.yes or input(f"Delete ALL Live Clipper data in {root}? [y/N] ").strip().lower() == "y":
-            shutil.rmtree(root, ignore_errors=True)
+            if _purge_target() != root:
+                print("The data folder changed. Refusing to delete it.")
+                return 1
+            try:
+                shutil.rmtree(root)
+            except OSError:
+                print("Could not finish deleting the data folder. Some files may remain.")
+                return 1
             print("Data deleted.")
         else:
             print("Data kept.")
@@ -329,7 +365,11 @@ def cmd_uninstall(args) -> int:
 
 
 def cmd_service(args) -> int:
-    if args.action == "install":
+    if args.action == "repair":
+        from . import login_repair
+
+        print(login_repair.repair(apply=args.apply))
+    elif args.action == "install":
         autostart.install()
         print("Live Clipper will start at login.")
     elif args.action == "uninstall":
@@ -407,7 +447,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     s.set_defaults(func=cmd_uninstall)
     s = sub.add_parser("service", help="start at login")
-    s.add_argument("action", choices=["install", "uninstall", "status"])
+    actions = s.add_subparsers(dest="action", required=True)
+    for action in ("install", "uninstall", "status"):
+        actions.add_parser(action)
+    repair = actions.add_parser("repair", allow_abbrev=False,
+                                help="check an existing Windows login task for a console launch")
+    repair.add_argument("--apply", action="store_true", help="switch a verified task to pythonw.exe")
     s.set_defaults(func=cmd_service)
     s = sub.add_parser("skill", help="install the agent skill or print its path")
     s.add_argument("action", choices=["install", "path"])
@@ -431,6 +476,6 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["LIVE_CLIPPER_HOME"] = args.home
     try:
         return args.func(args)
-    except InstanceLockError as exc:
+    except (InstanceLockError, autostart.LoginTaskError) as exc:
         print(str(exc), file=sys.stderr)
         return 1

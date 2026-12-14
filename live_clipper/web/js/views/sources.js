@@ -15,7 +15,7 @@ export async function render(main, params) {
   const box = h('div', { id: 'source-list', class: 'stack' });
   const captureNote = h('p', { class: 'small', style: 'margin-top: 4px' });
   const intents = h('div', {});
-  main.append(titleRow('Sources', 'Watch a stream: connections to the streaming sites. Each one shows what it turns on.'),
+  main.append(titleRow('Sources', 'You can watch streams without an account. See what each connection adds below.'),
     intents,
     h('div', { class: 'note', role: 'note', style: 'margin-bottom: var(--gap)' },
       h('p', {}, 'Connecting lets Live Clipper see when a stream is live and read its chat. It does not give you the right to record, '
@@ -66,11 +66,12 @@ export async function render(main, params) {
   return () => { clearTimeout(timer); stop(); };
 }
 
-function row(label, available, how, detail) {
+function row(label, available, how, detail, problem = false) {
   return h('li', {},
     h('div', { class: 'grow' }, h('div', { class: 'title' }, label), h('div', {}, how || ''),
       detail ? h('div', { class: 'small muted' }, detail) : null),
-    h('span', { class: `pill ${available ? 'pos' : 'neutral'}` }, available ? 'Available' : 'Not available'));
+    problem ? h('span', { class: 'pill warn' }, 'Needs attention')
+      : h('span', { class: `pill ${available ? 'pos' : 'neutral'}` }, available ? 'Available' : 'Not available'));
 }
 
 // One way to connect: the portal steps, only the fields this way needs, the address to register, one action.
@@ -156,7 +157,7 @@ function card(s, refresh, sharedNote, open) {
   const about = s.about || {};
   const routes = s.routes || [];
   const enables = h('ul', { class: 'rows', 'aria-label': `What the ${name} connection enables` },
-    row('Live status', true, live.available ? `Official API: ${live.how}` : sentence(live.how), live.auth || ''),
+    row('Live status', true, live.available ? `Official API: ${live.how}` : sentence(live.how), live.auth || '', live.detail),
     row('Chat', chat.available, chat.how, chat.detail),
     row('Capture', true, cap.tool, cap.note === sharedNote ? '' : cap.note));
   const pend = s.pending && s.pending.kind === 'device' ? s.pending : null;

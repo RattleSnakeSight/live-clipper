@@ -49,15 +49,17 @@ export function initBell() {
     const focused = panel.contains(document.activeElement);
     const parts = [h('h2', { id: 'review-title', tabindex: '-1' }, 'Notifications')];
     if (failed) {
-      const retry = h('button', { type: 'button', class: 'btn small' }, 'Try again');
+      const retry = h('button', { type: 'button', class: 'btn small', help: 'Check for notifications again.' }, 'Try again');
       retry.addEventListener('click', () => refresh());
-      parts.push(h('p', { role: 'alert' }, items ? 'Could not refresh this list; it shows what was last loaded.'
+      parts.push(h('p', { role: 'alert' }, items ? 'Could not refresh. These are the last notifications we could load.'
         : 'Could not load this list.'), retry);
     }
     if (items && items.length) {
       parts.push(h('ul', { class: 'bell-list' }, items.map(entry)));
-    } else if (items) {
+    } else if (!failed && items) {
       parts.push(h('p', {}, 'Nothing needs your attention.'));
+    } else if (!failed) {
+      parts.push(h('p', { role: 'status' }, 'Checking for notifications…'));
     }
     clear(panel, ...parts);
     if (focused) panel.querySelector('h2')?.focus();    // never drop a keyboard user out of the panel

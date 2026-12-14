@@ -25,7 +25,10 @@ The setup cannot be skipped: the other pages open once it is finished. To change
 
 - *Where should clips and recordings be stored?* Default: the media folder inside the app's data folder. The
   app refuses a drive root or your home folder, and makes a `LiveClipper` subfolder if the folder you pick
-  already holds other files. Restart Live Clipper when ready to use the new folder for capture, editing and cleanup.
+  already holds other files. If that subfolder also contains files the app cannot identify, choose an empty
+  folder. Use a regular folder without links or junctions for recording. Restart Live Clipper when ready to
+  use the new folder for capture, editing and cleanup.
+  Older recordings without a capture marker in custom storage stay in place and may still use disk space.
   Existing files stay in place. To work on media in the old folder again, select it and restart.
   Settings shows the active folder and the folder selected for the next start.
 - *How much disk space may Live Clipper use (GB)?* Default: a quarter of the free space, at least 5 and at
