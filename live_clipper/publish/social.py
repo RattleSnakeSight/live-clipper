@@ -12,6 +12,11 @@ says and what it has confirmed:
 - confirmed publications: the counts in the heartbeat's `published`, which the sender computes only from receipts whose
   planner entry was read back as PUBLISHED with a public URL on the right host. A claim row in the shared claims
   table, a scheduled post, a native or test receipt is never counted. Unconfirmed: the sender's claims still pending.
+- one minute for a clip (optional, the sender opts in): `coScheduleLeadMinutes`, a whole number from 5 to 60, says
+  how many minutes after a new clip is queued the sender schedules it. While the sender is connected and at least
+  one of its networks is not cooling down, the app starts that clip's own first automatic English YouTube upload in
+  the same whole UTC minute, counted from when the delivery was created (Publisher._together_at), so both go out
+  together. Without the field, or with any other value, nothing waits.
 Ownership is kept apart from liveness. The networks the sender's file names (`owns`, else `networks`; a list), verified
 or not, are recorded in app_state `social.owned` the first time they are seen, and from then on the app does not send
 them (Publisher.block_reason) whatever the file says later: stale, broken, wrong types or gone. Verification and
@@ -43,6 +48,8 @@ SENDER = "metricool"
 FRESH_S = 900.0
 SKEW_S = 60.0
 HEARTBEAT = "social-sender.json"
+TOGETHER = "coScheduleLeadMinutes"                     # optional heartbeat field: see Social.together
+TOGETHER_MINUTES = (5, 60)                             # the only leads accepted: a bad file cannot hold uploads long
 OWNED = "social.owned"                                 # app_state: networks a verified sender registered
 NEEDS = [
     "A Metricool account with your brand and your Instagram and TikTok accounts connected to it.",
@@ -229,6 +236,22 @@ class Social:
                 else:
                     self._write_failed = False
             return want
+
+    def together(self) -> tuple[float, set[str]]:
+        """(lead in seconds, networks): a connected sender that opted in (`coScheduleLeadMinutes`) schedules a new
+        clip that long after it is queued, on these networks, which it posts now and which are not cooling down.
+        (0.0, empty) for any other state: another route, a stale, unverified, unreadable or missing heartbeat, no
+        field, a value that is not a whole number of minutes from 5 to 60, or every network cooling down."""
+        with self._lock:
+            snap = self.read()
+            hb = snap[1]
+            lead = hb.get(TOGETHER) if hb else None
+            if (self.preference() != "metricool" or not self._alive(hb) or isinstance(lead, bool)
+                    or not isinstance(lead, int) or not TOGETHER_MINUTES[0] <= lead <= TOGETHER_MINUTES[1]):
+                return 0.0, set()
+            now, owned = sorted(self._posting(hb)), sorted(self.owned(snap))
+            live = {n for n in now if n in owned} - set(_cooldowns(hb, now, owned))
+            return (lead * 60.0, live) if live else (0.0, set())
 
     def set_route(self, route: str) -> None:
         """Change preference and release ownership together; a failed transaction releases nothing.

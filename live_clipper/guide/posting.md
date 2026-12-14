@@ -334,6 +334,16 @@ at the top of Destinations keeps four things apart:
   off, also when the sender is offline or not verified, its report is old or cannot be read, or the report is gone.
   The panel then says the sender is not reporting. A network never has two senders. Only choosing "Directly,
   or not at all" hands them back.
+- *One minute for a clip (optional)*: a sender can report how many minutes after a new clip is queued it
+  schedules that clip (5 to 60). While that sender is connected and can post the clip on Instagram or TikTok,
+  the app starts the clip's own automatic English YouTube upload in the same minute, so the clip goes out
+  everywhere together; the delivery says it is waiting for that minute. The wait is counted from when the
+  clip was queued: what the sender reported, up to the next whole minute, so under one minute more, and
+  nothing else adds to it. The upload and the platform's own processing then take their usual time. It
+  does not apply to a clip you post by hand, to manual mode, to a retry, to the test destination or to
+  other languages, and your daily limit and the two hours between moments of one streamer are checked
+  after it as always, which can still make that clip wait longer. A sender that does not report this
+  changes nothing.
 - *Confirmed posts*: only posts the sender read back from Metricool's planner as published with a link to
   the post itself on Instagram or TikTok (a link to the site or a profile does not count). Scheduled,
   uncertain, direct and test posts never count there.
