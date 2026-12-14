@@ -149,7 +149,8 @@ class PublishService:
         self.secrets = Secrets(ctx.secrets)
         self.pub = Publisher(self.store, ctx.settings, self.secrets, sandbox_dir=ctx.paths.root / "sandbox",
                              notify=ctx.notify, emit=lambda p: ctx.bus.publish("publish.delivery", p),
-                             cadence=Cadence(ctx.db), social_owned=lambda: self.social.owned())
+                             cadence=Cadence(ctx.db), social_owned=lambda: self.social.owned(),
+                             together=lambda: self.social.together())
         for prov in PROVIDERS:
             if not self.store.q1("SELECT id FROM publish_destinations WHERE provider=?", prov):
                 self.pub.add_destination(prov, requirements_for(prov)["label"])

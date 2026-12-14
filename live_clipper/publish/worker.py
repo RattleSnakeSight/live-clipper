@@ -16,6 +16,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import random
 import re
 import time
@@ -54,6 +55,7 @@ FRAMING = ("held: the camera split of this gaming clip could not be confirmed, s
 FRAMING_FIRST = ("Pick this clip's layout first: its camera split could not be confirmed. Open the clip, choose "
                  "the layout, then press Post.")
 MANUAL_HOLD = "waiting for the user to press Post for this delivery"
+TOGETHER = "waiting to go out in the same minute as this clip's posts on the other platforms"
 REPAIRED = "the automatic layout repair confirmed the camera split; queued with the repaired video"
 REJECTED = "the operator rejected this clip"
 NO_REPOST = "this clip is protected from reposting (publish.no_repost_clips)"
@@ -110,11 +112,13 @@ class Publisher:
                  clock: Callable[[], float] = time.time, max_attempts: int = 6, sandbox_dir=None,
                  notify: Callable[[str, str], None] | None = None,
                  emit: Callable[[dict], None] | None = None, cadence=None,
-                 social_owned: Callable[[], set] | None = None):
+                 social_owned: Callable[[], set] | None = None,
+                 together: Callable[[], tuple[float, set]] | None = None):
         self.store, self.settings, self.secrets, self.clock = store, settings, secrets, clock
         drain.track("uploads", lambda: len(self._inflight))
         self.cadence = cadence                # publish.cadence.Cadence: streamer spacing and one post per moment
         self.social_owned = social_owned or (lambda: set())    # networks a connected outside sender posts
+        self.together = together or (lambda: (0.0, set()))     # publish.social.Social.together: the sender's opt-in
         self.sandbox_dir = sandbox_dir
         self.factories = {**default_factories(), **(adapters or {})}
         self.max_attempts = max_attempts
@@ -961,6 +965,10 @@ class Publisher:
                 self._set(did, "disallowed", why, next_attempt_at=0)
                 return None
             now = self.clock()
+            wait = self._together_at(d, dest, clip)
+            if wait > now:                            # the quota and the streamer rules are checked after it, then
+                self._set(did, "queued", TOGETHER, next_attempt_at=wait)
+                return None
             limit = quota.daily_limit(dest) if dest["provider"] != TEST else 0
             if limit and quota.used(self.store, dest, now) >= limit:
                 at = quota.next_reset(dest, now)
@@ -980,6 +988,22 @@ class Publisher:
             self._set(did, "uploading", f"upload attempt {attempts}", attempts=attempts, reconcile=1, last_error="",
                       media_version=1, claimed_at=now)
             return {**d, "attempts": attempts, "status": "uploading", "media_version": 1}
+
+    def _together_at(self, d: dict, dest: dict, clip: dict | None) -> float:
+        """When this upload may start so that it goes out in the same minute as the clip's posts through a
+        connected outside sender that asked for it (`together`): the first whole UTC minute a lead after the
+        delivery was created. Counted from the creation, never from now: repeated looks, a restart or an older
+        delivery cannot move or extend it, and a delivery older than the lead does not wait at all. 0.0 (no wait)
+        for anything but a first automatic English YouTube upload while the app posts automatically (not a retry,
+        a reconciliation, a manual delivery or one a person pressed Post on), and when the sender does not post
+        this clip (none of its live networks is among the clip's destinations)."""
+        if (dest["provider"] != "youtube" or d["language"] != "en" or d["attempts"] or d["reconcile"]
+                or d["post_approved"] or d["mode"] != "auto" or self.mode != "auto"):
+            return 0.0
+        lead, networks = self.together()
+        if lead <= 0 or not any(self.platform_reason(clip, {"provider": n}) is None for n in sorted(networks)):
+            return 0.0
+        return math.ceil((d["created_at"] + lead) / 60) * 60.0
 
     def _after_posted(self, d: dict, dest: dict) -> None:
         if dest["provider"] == TEST:
