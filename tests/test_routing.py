@@ -585,3 +585,40 @@ def test_the_chess_view_gives_way_to_a_rule_a_change_on_the_clip_and_a_channels_
     changed = sel.resolve(plain, store.clip(a["id"]))
     assert changed["values"]["output.preset_id"] == "default"
     assert changed["trail"]["output.preset_id"]["set_by"] == "override"
+
+
+def test_a_title_that_lists_several_segments_is_a_schedule_and_names_no_game():
+    for title in ("REACTS -> CHESS -> FANMAIL -> GTA 6", "talk then GTA 6", "chat → GTA VI", "chat => GTA 6"):
+        assert decide({**LIVE, "title": title}) == {"by": "category", "format_id": "fortnite",
+                                                    "category": "Fortnite"}, title
+    for title in ("playing GTA 6 later", "GTA 6 w/ friends", "GTA 6 / Fortnite", "GTA 6 | !socials",
+                  "fanmail + GTA 6", "GTA 6 • ranked"):                                    # one claim: held
+        assert "point to different games" in decide({**LIVE, "title": title})["held"], title
+
+
+def test_the_irl_category_goes_to_just_chatting_with_the_shipped_formats(tmp_path):
+    _s, store, _sel, _ = setup(tmp_path)
+    docs = {fid: formats.get_format(store.db, fid) for fid in routing.GAMES}
+    for cat in ("IRL", "irl", "Just Chatting"):
+        got = decide({**LIVE, "category": cat}, chosen=list(routing.GAMES), docs=docs)
+        assert got == {"by": "category", "format_id": "just-chatting", "category": cat}, cat
+    assert decide({**LIVE, "category": "IRL Games"}, chosen=list(routing.GAMES), docs=docs)["held"]
+    jc = formats.get_format_model(store.db, "just-chatting")
+    assert formats.category_matches("IRL", jc) and not formats.category_matches("Chess", jc)
+
+
+def test_an_unedited_older_shipped_format_is_brought_up_to_date_and_an_edited_one_is_kept(tmp_path):
+    import json
+
+    _s, store, _sel, _ = setup(tmp_path)
+    db = store.db
+    new = formats.get_format(db, "just-chatting")
+    old = {**new, "version": 1, "match": {**new["match"], "category_regex": formats.SHIPPED_BEFORE[
+        "just-chatting"][0][2]}}
+    db.execute("UPDATE select_formats SET data_json=? WHERE id='just-chatting'", (json.dumps(old),))
+    formats.seed(db)
+    assert formats.get_format(db, "just-chatting") == new
+    edited = {**old, "name": "My chat format"}
+    db.execute("UPDATE select_formats SET data_json=? WHERE id='just-chatting'", (json.dumps(edited),))
+    formats.seed(db)
+    assert formats.get_format(db, "just-chatting") == edited

@@ -87,6 +87,9 @@ space gets critically low, recordings pause and resume once there is room. It cl
    successful post, on any platform. The post itself stays. If you ticked "Delete for good at once", they are
    deleted instead and the trash is emptied.
 4. If you ticked that cleanup: clips that were never posted, 24 hours after they were made.
+   With "delete the oldest at the cap" ticked, clips that only the selection rules rejected (no decision of
+   yours, never sent anywhere) are deleted oldest first as the cap comes near, so about 2 GB stays free for
+   live recordings. Their history stays, and they are not marked as rejected by you.
 5. If space is still short, trash is emptied early, then original recordings of posted clips (or whole
    posted clips first, depending on your answer), oldest first.
 
@@ -95,6 +98,11 @@ that is waiting to be posted, held for your Post click or still being uploaded i
 only to the test destination counts as not posted, because nothing was posted anywhere. If the cap is full of
 unposted clips, post or reject some, tick that cleanup, or raise the cap. The Status page lists what would be
 cleaned next.
+
+When a connected sender for Instagram and TikTok reports that a platform refused a post for its daily limit and
+will try once more, the clip's finished video stays until a day after that platform's waiting time ends, even
+past the retention period. Its original recording may still go. These videos share a reserve of 2 GB at most
+inside your cap (the newest waiting times first); the storage view shows how much it holds.
 
 You can also free space yourself. **Reject** on a clip deletes its video files at once. **Clean up now** in
 Settings runs your cleanup rules at once: it deletes every rejected clip, every posted clip whose keep time is

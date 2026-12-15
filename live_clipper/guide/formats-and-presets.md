@@ -13,7 +13,8 @@ and words for speech recognition.
 With category routing on (Channels), every channel follows what the streamer is playing now, also
 after a switch mid-stream: each clip gets the format of the live category at the moment it was captured. A
 moment that spans a switch is kept for you to review, and so is a clip whose game is not one of the ticked
-ones or cannot be told. A held Chess clip is drawn with the Just Chatting preset, which keeps the board whole
+ones or cannot be told. A stream title that lists several parts of the stream ("talk -> chess -> a game")
+is read as a schedule, so a game named in it does not count against the live category. A held Chess clip is drawn with the Just Chatting preset, which keeps the board whole
 beside the people; it still waits for your review. While routing is on, no single format is the active one: the Formats list marks each
 format it uses as Automatic and each one you unticked as Left out. The Active mark and the Make active button
 return when you turn routing off.
@@ -89,12 +90,17 @@ start. Previews are 720x1280.
 
 ### Just Chatting
 
-The format uses the stream's Just Chatting category. The preset checks the picture as the clip changes.
+The format uses the stream's Just Chatting or IRL category. The preset checks the picture as the clip changes.
 It makes a vertical video with captions and a headline for up to five seconds.
 
 - When someone talks to the camera, the view follows them. Two speakers can appear together or stacked.
 - When a small camera sits over a video, the app tries to show the speaker above the video. Detected
   reactions wait for review. Check that you have permission to share what appears on screen.
+- A video that waits for review this way shows the panel **Video to check before posting** on the clip's
+  page, with the parts and the reason. Watch them in that video, then choose **Mark as checked**: the clip
+  then goes through the usual posting rules. The check counts for that video only; a new render or an edit asks again. A layout
+  that is incomplete or invalid cannot be checked this way. While the check waits, the finished video is kept
+  for three days even when the clip would otherwise be cleaned up; its original recording may still go.
 - When the app finds a chessboard, it tries to keep all eight rows and columns visible below the speakers.
   The space between them is for the headline and captions.
 

@@ -1,7 +1,7 @@
 {
   "id": "just-chatting",
   "name": "Just Chatting",
-  "version": 1,
+  "version": 2,
   "description": "Optional selection format: people talking on camera in the official Just Chatting category.",
   "labels": {
     "game": "Just Chatting",
@@ -11,7 +11,7 @@
   "match": {
     "platforms": [],
     "title_regex": "(?!x)x",
-    "category_regex": "(?i)^\\s*just\\s+chatting\\s*$",
+    "category_regex": "(?i)^\\s*(?:just\\s+chatting|irl)\\s*$",
     "category_evidence": true,
     "gate_on_title": false
   },

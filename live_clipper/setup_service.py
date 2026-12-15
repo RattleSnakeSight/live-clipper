@@ -245,6 +245,8 @@ def build_questions(hw: dict, default_dir: str) -> list[dict]:
           _opts(("expire_posted", "Delete posted clips after the retention period"),
                 ("clean_when_full", "Delete oldest posted clips when the disk cap is reached, even inside the retention period"),
                 ("expire_unposted", "Delete clips that were never posted, 24 hours after they were made"),
+                ("shed_below_threshold", "Before the disk cap, also delete held clips whose chat spike was below "
+                 "the auto-post threshold, oldest first (needs the disk-cap cleanup)"),
                 ("skip_trash", "Delete for good at once, instead of keeping deleted clips in the trash for a week"))),
         q("processing.asr_device", "Where should speech recognition run?", gpu_note, "select",
           d["processing.asr_device"],

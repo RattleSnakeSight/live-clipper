@@ -726,8 +726,15 @@ def _now() -> float:
     return time.time()
 
 
+# Built-in formats a later version changed: (version, dotted key, the value that version shipped). A stored
+# row that is exactly the current shipped format with those older values is that older shipped format, never
+# edited, and is brought up to date; a row that differs in anything else is the customer's and is kept.
+SHIPPED_BEFORE = {"just-chatting": [(1, "match.category_regex", "(?i)^\\s*just\\s+chatting\\s*$")]}
+
+
 def seed(db) -> list[str]:
-    """Insert built-in formats that are not in the database yet. Never overwrites a stored (edited) format."""
+    """Insert built-in formats that are not in the database yet, and bring an unedited older shipped one up
+    to date (SHIPPED_BEFORE). Never overwrites a stored (edited) format."""
     added = []
     for fid in builtin_ids():
         doc = _dump(_builtin_model(fid))
@@ -736,6 +743,15 @@ def seed(db) -> list[str]:
                          "VALUES (?, ?, 1, ?, ?)", (fid, json.dumps(doc), _now(), _now()))
         if cur.rowcount:
             added.append(fid)
+            continue
+        for version, key, value in SHIPPED_BEFORE.get(fid, []):
+            old = copy.deepcopy(doc)
+            old["version"], (head, tail) = version, key.split(".", 1)
+            old[head][tail] = value
+            r = _row(db, fid)
+            if r is not None and r["builtin"] and json.loads(r["data_json"]) == old:
+                db.execute("UPDATE select_formats SET data_json=?, updated_at=? WHERE id=?",
+                           (json.dumps(doc), _now(), fid))
     return added
 
 

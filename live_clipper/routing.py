@@ -7,7 +7,8 @@ channel, each new capture is routed by the official live category: exactly one o
 match it.
 Anything unclear is held for a person with its reason, never judged by the default format: no category, a
 category that could not be checked, no format chosen, a match only with a format that is not chosen, several
-matches, or a stream title naming another chosen game. A format saved on a channel wins only when the
+matches, or a stream title naming another chosen game (a title listing several segments is a schedule and
+names nothing; see SEGMENTS). A format saved on a channel wins only when the
 channel locks it (settings.format_locked: a per-channel exception); otherwise every channel follows its live
 category, also when the streamer switches mid-stream. The decision is stamped on the clip at capture
 (trigger.routing) and never worked out again later; routing off changes nothing.
@@ -62,6 +63,16 @@ def write(db, on: bool, ids: list[str], now: float) -> None:
         raise ValueError("tick at least one game before turning this on")
     db.execute("INSERT OR REPLACE INTO settings_kv VALUES (?, ?, ?)",
                (KEY, json.dumps({"on": bool(on), "ids": ids, "known": sorted(GAMES)}), now))
+
+
+# A title that lists the stream's parts in order ("REACTS -> CHESS -> FANMAIL") is a schedule, not a claim
+# about this moment: a game named in it does not contradict the live category. Only an order counts (arrows
+# or "then"); a bar or a slash usually ends a title ("FORTNITE | !socials"), so a game named there counts.
+SEGMENTS = re.compile(r"->|→|=>|\s+then\s+", re.IGNORECASE)
+
+
+def _schedule(title: str) -> bool:
+    return len([p for p in SEGMENTS.split(title) if p.strip()]) >= 2
 
 
 def _matches(regex: str | None, text: str) -> bool:
@@ -125,7 +136,7 @@ def decide(on: bool, chosen: list[str], channel_format: str | None, topic: dict,
         return held(f"{formats[fid].get('name') or fid} does not accept the live category as evidence")
     rival = [f for f in known
              if f != fid and _matches((formats[f].get("match") or {}).get("title_regex"), title)]
-    if rival:
+    if rival and not _schedule(title):
         return held(f"the live category '{cat}' and the stream title point to different games")
     return {"by": "category", "format_id": fid, "category": cat}
 

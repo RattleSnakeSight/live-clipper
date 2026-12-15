@@ -161,7 +161,11 @@ async function storageBlock() {
           : `Kept until you clean up${atLimit ? ' or the disk limit is reached' : ''}`)),
         h('dt', {}, 'Clips not posted'),
         h('dd', {}, fmtBytes(st.protected_bytes),
-          rules.includes('expire_unposted') ? h('span', { class: 'small muted rule' }, 'Kept 24 hours') : null)),
+          rules.includes('expire_unposted') ? h('span', { class: 'small muted rule' }, 'Kept 24 hours') : null),
+        // finished videos a connected sender will post again after a platform's daily limit (shown while any)
+        st.retry_reserved_bytes ? [h('dt', {}, 'Waiting for a retry'),
+          h('dd', {}, `${fmtBytes(st.retry_reserved_bytes)} of up to ${fmtBytes(st.retry_reserve_bytes)}`,
+            h('span', { class: 'small muted rule' }, `Finished videos a platform refused for its daily limit, kept until ${st.retry_keep_hours} hours after its waiting time ends`))] : null),
       auto ? h('p', { class: 'small muted', id: 'cleanup-automatic' },
         `Automatic cleanup looks every ${auto.every_s === 60 ? 'minute' : `${auto.every_s} seconds`}. `
         + `Last look: ${auto.checked_at ? fmtTime(auto.checked_at) : 'not yet since Live Clipper started'}. `

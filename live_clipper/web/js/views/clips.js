@@ -200,6 +200,54 @@ function deliveryActions(d, refresh, rejected = false) {
 
 // Subtitles the second listen could not confirm: what was found, what to do, and the explicit check. Opening the
 // page changes nothing; the check names the version shown here, so a changed clip must be looked at again.
+// A talking clip's video whose layout needs a person (another person's video, an overlay, people around the
+// board...): it is posted by no route until someone looks at that exact video and marks it as checked
+// (POST /api/clips/{id}/talk-review/checked). A new render asks again.
+function talkCheck(clip) {
+  const langs = Object.entries(clip.talk_review || {});
+  if (!langs.length) return null;
+  // the finished video of that language (the version the check is for), not the preview
+  const play = (at, lang) => {
+    const v = document.querySelector('#clip-editor .stage video');
+    const url = (clip.media?.final || {})[lang];
+    if (!v || !url) return;
+    const go = () => { v.currentTime = Math.max(0, at); v.play().catch(() => {}); };
+    if (!v.src.endsWith(url)) {
+      v.hidden = false;
+      v.src = url;
+      v.addEventListener('loadedmetadata', go, { once: true });
+    } else go();
+  };
+  const open = langs.filter(([, r]) => r.pending);
+  if (!open.length) return h('p', { class: 'note' }, 'Video marked as checked. The usual posting rules apply.');
+  const out = h('p', { class: 'small', role: 'status' });
+  const blocks = open.map(([lang, r]) => {
+    const button = h('button', { type: 'button', class: 'btn', help: 'Say that you watched this video. It then goes through the usual posting rules; this button posts nothing itself.' },
+      langs.length > 1 ? `Mark as checked (${LANG_NAMES[lang] || lang})` : 'Mark as checked');
+    button.addEventListener('click', busy(button, async () => {
+      out.textContent = '';
+      try {
+        await post(`/clips/${clip.id}/talk-review/checked`, { lang, token: r.token });
+        toast('Video marked as checked.');
+        window.dispatchEvent(new HashChangeEvent('hashchange'));
+      } catch (e) {
+        out.textContent = e instanceof ApiError ? e.message : String(e);
+      }
+    }));
+    return [h('ul', {}, r.parts.map((p) => h('li', {}, `${Number(p.start).toFixed(1)}–${Number(p.end).toFixed(1)} s: ${(p.flags || []).join('; ')}. `,
+      h('button', { type: 'button', class: 'btn small ghost', help: 'Play the clip from the start of this part.', onclick: () => play(Number(p.start), lang) },
+        `Play from ${Number(p.start).toFixed(1)} s`)))), button];
+  });
+  return h('section', { class: 'panel', id: 'talk-check', 'aria-labelledby': 'tc-title' },
+    h('h2', { id: 'tc-title' }, 'Video to check before posting'),
+    h('p', {}, 'Part of this video needs a person to look before it is posted, for example because it shows another '
+      + 'person\'s video. This clip is not posted, by any route, until you check it.'),
+    blocks,
+    h('p', { class: 'small' }, 'After the check the usual posting rules apply: with Automatic posting it may be posted; '
+      + 'anything already waiting for you still needs Post. A new render of this clip asks again.'),
+    out);
+}
+
 function subtitleCheck(clip) {
   const r = clip.subtitle_review || {};
   if (!(r.findings || []).length) return null;
@@ -482,6 +530,7 @@ async function renderClip(main, id) {
       h('div', { class: 'stack' }, h('div', { class: 'stage' }, video, noVideo),
         clip.error ? h('p', { class: 'note bad' }, clip.error) : null,
         subtitleCheck(clip),
+        talkCheck(clip),
         h('section', { class: 'panel', 'aria-labelledby': 'rv-title' }, h('h2', { id: 'rv-title' }, 'Decision'),
           decision,
           reviewActions, reviewOut),

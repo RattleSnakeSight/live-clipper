@@ -20,10 +20,11 @@ def judge(topic=OFFICIAL, action=1015.0, scene=SOLO, speech=SPEECH, chat=CHAT, v
     return editorial.decide(clip, vis, speech, chat, now=2000.0, fmt=JC, scene=scene)
 
 
-def test_only_the_official_just_chatting_category_matches_and_the_title_never_does():
-    for cat in ("Just Chatting", "just chatting", " Just  Chatting "):
+def test_only_the_official_just_chatting_or_irl_category_matches_and_the_title_never_does():
+    for cat in ("Just Chatting", "just chatting", " Just  Chatting ", "IRL", "irl", " IRL "):
         assert formats.category_matches(cat, JC), cat
-    for cat in ("Talk Shows & Podcasts", "IRL", "Fortnite", "Just Chatting 2", "ASMR", ""):
+    for cat in ("Talk Shows & Podcasts", "IRL Games", "IRL Stream", "Fortnite", "Just Chatting 2", "ASMR",
+                ""):
         assert not formats.category_matches(cat, JC), cat
     assert not formats.title_matches("just chatting with chat", JC)
     post = JC.posting.caption_template + " ".join(JC.posting.hashtags)
@@ -67,7 +68,8 @@ def test_a_confident_talking_scene_with_real_speech_qualifies():
 @pytest.mark.parametrize("topic", [
     {**OFFICIAL, "state": JC.topic_states.title},           # the title alone
     {**OFFICIAL, "source": "probe"},                        # not the official status
-    {**OFFICIAL, "category": "IRL"},                        # another category
+    {**OFFICIAL, "category": "IRL Games"},                  # another category
+    {**OFFICIAL, "category": "IRL", "source": "probe"},     # IRL, but not from the official status
     {**OFFICIAL, "category": None},
     {**OFFICIAL, "observed_at": None},
     {},
@@ -75,6 +77,12 @@ def test_a_confident_talking_scene_with_real_speech_qualifies():
 def test_without_the_matching_official_category_it_waits(topic):
     v = judge(topic=topic)
     assert v["state"] == "unknown" and "official live category" in v["reason"]
+
+
+def test_the_official_irl_category_identifies_it_like_just_chatting():
+    irl = {**OFFICIAL, "category": "IRL"}
+    assert editorial.official_category(irl, JC) and editorial.official_category(OFFICIAL, JC)
+    assert judge(topic=irl)["state"] == judge()["state"]
 
 
 def test_what_it_cannot_judge_waits_for_a_person():

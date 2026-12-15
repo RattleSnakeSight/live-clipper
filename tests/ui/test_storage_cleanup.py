@@ -274,3 +274,25 @@ def test_clean_up_now_with_nothing_to_delete_says_so_and_still_shows_the_disk_as
     expect(page.get_by_role("dialog")).to_have_count(0)         # nothing to confirm, so no question
     expect(used(page)).to_contain_text("36 GB of")
     assert not page.js_errors
+
+
+@pytest.mark.parametrize("reserved", [0, 300 * MB])
+def test_retry_videos_are_shown_with_their_limit_only_while_any(tmp_path, make_page, reserved):
+    (tmp_path / "state.json").write_text(json.dumps({**DONE, "retry_reserved": reserved}))
+    srv = MockServer(tmp_path / "state.json", seed=False)
+    srv.start()
+    try:
+        page = make_page()
+        page.goto(srv.url + "/#/settings")
+        box = page.locator("#settings-storage")
+        expect(box).to_contain_text("Clips not posted")
+        row = box.get_by_text("Waiting for a retry")
+        if reserved:
+            expect(row).to_be_visible()
+            expect(box).to_contain_text("300 MB of up to 2.0 GB")
+            expect(box).to_contain_text("kept until 24 hours after its waiting time ends")
+        else:
+            expect(row).to_have_count(0)
+        assert not page.js_errors
+    finally:
+        srv.stop()

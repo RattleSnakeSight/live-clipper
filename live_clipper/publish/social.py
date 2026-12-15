@@ -158,6 +158,61 @@ def clip_receipts(hb: dict | None, cid: int) -> list[dict]:
     return out
 
 
+RETRY_MAX_S = 3 * 86400   # a cooldown said to end later than this is not believed (the sender's is 24 h)
+
+
+def _retry_until(r, cid: int, net: str, now: float) -> float | None:
+    """The cooldown end of one receipt if it is a post a platform refused for a time-limited quota that the sender
+    will try once more: accepted, planner status exactly ERROR, no public link, `quotaRetry` "waiting" (for the
+    cooldown) or "ready" (for the new upload), for this clip and network, with a believable end. Else None."""
+    if not isinstance(r, dict) or r.get("network") != net or str(r.get("clipId")) != str(cid):
+        return None
+    if r.get("state") != "accepted" or r.get("plannerStatus") != "ERROR" or r.get("publicUrl"):
+        return None
+    until = _epoch(r.get("cooldownUntil")) if r.get("quotaRetry") in ("waiting", "ready") else None
+    return until if until is not None and until <= now + RETRY_MAX_S else None
+
+
+def retry_of(hb: dict | None, cid: int, now: float) -> float | None:
+    """The latest cooldown end among this clip's receipts that wait for a quota retry (_retry_until), read now from
+    its own receipt files only; None: no retry waits. Read-only; no folder or file gives None."""
+    folder = (hb or {}).get("receipts")
+    if not isinstance(folder, str) or not Path(folder).is_absolute():
+        return None
+    found = []
+    for net in NETWORKS:
+        try:
+            r = json.loads((Path(folder) / f"clip-{int(cid)}.{net}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        found.append(_retry_until(r, int(cid), net, now))
+    return max((u for u in found if u is not None), default=None)
+
+
+def retries(hb: dict | None, now: float) -> dict[int, float]:
+    """{clip id: cooldown end} for every receipt that waits for a quota retry (_retry_until): one read of the
+    folder. Read-only; files that cannot be read or do not match their own name are left out."""
+    folder = (hb or {}).get("receipts")
+    if not isinstance(folder, str) or not Path(folder).is_absolute():
+        return {}
+    out: dict[int, float] = {}
+    try:
+        files = list(Path(folder).glob("clip-*.*.json"))
+    except OSError:
+        return {}
+    for f in files:
+        parts = f.name.split(".")
+        if len(parts) != 3 or not parts[0].startswith("clip-") or not parts[0][5:].isdigit() or parts[1] not in NETWORKS:
+            continue
+        try:
+            until = _retry_until(json.loads(f.read_text(encoding="utf-8")), int(parts[0][5:]), parts[1], now)
+        except (OSError, ValueError):
+            continue
+        if until is not None:
+            out[int(parts[0][5:])] = max(until, out.get(int(parts[0][5:]), 0.0))
+    return out
+
+
 class Social:
     def __init__(self, ctx, lock=None):
         self.ctx = ctx
