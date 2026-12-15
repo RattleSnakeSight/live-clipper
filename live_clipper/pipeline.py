@@ -95,9 +95,12 @@ class Selection:
         return channel_key(ch), ctx
 
     def resolve(self, channel_id: int, clip: dict | None = None, *, kind: str | None = None,
-                topic: dict | None = None, language: str | None = None, format_id: str | None = None) -> dict:
-        """format_id: the format a new capture was routed to (live_clipper.routing), at capture only."""
+                topic: dict | None = None, language: str | None = None, format_id: str | None = None,
+                view: str | None = None) -> dict:
+        """format_id, view: the format a new capture was routed to and, for a held one, the preset of its
+        picture (live_clipper.routing), at capture only; a clip carries both in its stamp."""
         t = (clip or {}).get("trigger") or {}
+        view = view or (t.get("routing") or {}).get("preset_id")
         key, chan = self.context(channel_id, topic if topic is not None else t.get("topic"))
         ctx = chan
         if clip and t.get("format_id"):  # the format in effect at capture, not the channel's current one
@@ -110,7 +113,7 @@ class Selection:
             # a deleted format: the clip's falls back to the channel's, the channel's to the active one
             for c in (ctx, chan):
                 try:
-                    return formats.resolve_effective(self.db, key, c, facts)
+                    return formats.resolve_effective(self.db, key, c, facts, view=view)
                 except formats.NotFound:
                     log.warning("channel %s: unknown format %r", channel_id, c.get("format_id"))
             return formats.resolve_effective(self.db, key, {**chan, "format_id": None}, facts)

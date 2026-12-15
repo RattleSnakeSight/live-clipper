@@ -217,8 +217,16 @@ the render fails and the clip is not posted.
   seam at 0.032 of the height (20 characters stay inside the 150 px side margins), not over the camera. Caption
   lines that start while it shows keep the caption style's own safe place, over the lower part of the gameplay
   picture, instead of running into it.
+- **The window follows a drawn avatar.** When the pinned split has a presence reference, the avatar is looked
+  for in every analysis frame of the cut and the window, at the size above, goes where it goes: still while the
+  avatar is inside it, eased after it when it would be cut off, and cut to it when it is found elsewhere after
+  a gap (`avatar_follow`, recorded as `follow` in the render record). An avatar that is out of sight for more
+  than a few seconds, or that cannot be told from another place in the picture, holds the clip for a person as
+  the presence check did. `"follow": false` in the layout keeps the still window and the plain check. A pinned
+  split without a reference is unchanged.
 - Evidence: `tests/test_split_layout.py`; the parity test expects exactly this rewrite of the original's split
-  graph and headline position for `split_explicit` and `final_es_split_captions`.
+  graph and headline position for `split_explicit` and `final_es_split_captions`. Following:
+  `tests/test_avatar_follow.py`.
 
 ### Platform and packaging differences
 
@@ -260,6 +268,11 @@ shipped preset, every output is unchanged.
   sees a GPU, else CPU) and `asr.compute_type` (default float16 on CUDA, int8 on CPU). The model downloads into
   `<data dir>/models/whisper`. `GET /api/status` → `services.edit.asr` reports whether faster-whisper is installed
   and whether the model is downloaded.
+- An avatar suggestion (`avatar_find`): in a gaming clip that already waits for its layout, the app looks for one
+  drawn figure that stays on screen and moves a little, and stores it with the clip as a suggestion. Nothing is
+  framed or posted from it. A person answers once for the channel on the clip's page (`POST
+  /api/clips/{id}/avatar`, picture: `GET /api/clips/{id}/avatar/preview`); a confirmed area becomes that
+  channel's pinned split with a presence reference. Evidence: `tests/test_avatar_find.py`.
 
 ### Not ported here
 

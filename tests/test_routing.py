@@ -347,3 +347,241 @@ def test_a_routed_just_chatting_capture_starts_with_its_presets_talk_layout(tmp_
     clip = store.clip(ids[0])
     assert clip["trigger"]["format_id"] == "just-chatting" and clip["preset_id"] == "just-chatting"
     assert clip["layout"]["mode"] == "talk"  # the preset's layout, not the channel default "auto"
+
+
+
+def _saved(db, value, raw=False):
+    import json
+
+    text = value if raw else json.dumps(value)
+    db.execute("INSERT OR REPLACE INTO settings_kv VALUES (?, ?, 0)", (routing.KEY, text))
+
+
+def test_a_saved_choice_names_the_games_it_was_offered_so_a_game_added_later_is_on(tmp_path, monkeypatch):
+    import json
+
+    _s, store, _sel, _ = setup(tmp_path)
+    db = store.db
+    routing.write(db, True, ["gta-vi", "fortnite"], 0)
+    text = db.execute("SELECT value_json FROM settings_kv WHERE key=?", (routing.KEY,)).fetchone()[0]
+    row = json.loads(text)
+    assert row["ids"] == ["fortnite", "gta-vi"]  # unchanged: a version up to 0.5.3 reads the same choice
+    assert row["known"] == sorted(routing.GAMES)
+    assert routing.read(db) == (True, ["fortnite", "gta-vi"])
+    monkeypatch.setattr(routing, "GAMES", (*routing.GAMES, "new-game"))  # a later version's new built-in
+    assert routing.read(db) == (True, ["fortnite", "gta-vi", "new-game"])  # on without a tick; four stay out
+    routing.write(db, True, ["fortnite"], 0)  # saved again there: new-game was offered and left unticked
+    assert routing.read(db) == (True, ["fortnite"])
+
+
+def test_a_choice_saved_by_an_older_version_keeps_its_unticked_games_and_gains_only_later_ones(
+    tmp_path, monkeypatch
+):
+    _s, store, _sel, _ = setup(tmp_path)
+    db = store.db
+    _saved(db, {"on": True, "ids": ["fortnite", "gta-vi"]})  # as saved up to 0.5.3: the ticked games only
+    assert routing.read(db) == (True, ["fortnite", "gta-vi"])
+    _saved(db, {"on": False, "ids": ["fortnite"]})
+    assert routing.read(db) == (False, ["fortnite"])
+    # an upgrade that skips versions: the six games of that time are fixed, so only a newer one is added
+    monkeypatch.setattr(routing, "GAMES", (*routing.GAMES, "new-game"))
+    _saved(db, {"on": True, "ids": ["fortnite", "gta-vi"]})
+    assert routing.read(db) == (True, ["fortnite", "gta-vi", "new-game"])
+
+
+@pytest.mark.parametrize("later", [False, True])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "not an object",
+        ["fortnite"],
+        None,
+        {"on": True},
+        {"on": True, "ids": []},
+        {"on": True, "ids": "fortnite"},
+        {"on": True, "ids": ["fortnite", None]},
+        {"on": True, "ids": ["fortnite"], "known": "all"},
+        {"on": True, "ids": ["fortnite"], "known": [None]},
+        {"on": True, "ids": ["no-such-game"]},
+        {"on": "yes", "ids": ["fortnite"]},
+        {"on": 1, "ids": ["fortnite"]},
+    ],
+)
+def test_damaged_or_empty_saved_data_never_turns_routing_on(tmp_path, monkeypatch, value, later):
+    _s, store, _sel, _ = setup(tmp_path)
+    if later:  # also not through a game that a later version adds
+        monkeypatch.setattr(routing, "GAMES", (*routing.GAMES, "new-game"))
+    _saved(store.db, value)
+    assert routing.read(store.db)[0] is False
+
+
+@pytest.mark.parametrize("text", ["", "{not json", "null"])  # the column itself cannot be NULL
+def test_a_saved_value_that_is_not_json_reads_as_off_without_an_error(tmp_path, text):
+    _s, store, _sel, _ = setup(tmp_path)
+    _saved(store.db, text, raw=True)
+    assert routing.read(store.db) == (False, [])
+
+
+@pytest.mark.parametrize(
+    "extra", [{}, {"off": []}, {"off": [None]}, {"off": ["just-chatting"]}, {"known": []}]
+)
+def test_a_game_of_the_first_six_that_is_not_ticked_stays_out_whatever_else_the_row_says(tmp_path, extra):
+    _s, store, _sel, _ = setup(tmp_path)
+    _saved(store.db, {"on": True, "ids": ["fortnite"], **extra})
+    assert routing.read(store.db) == (True, ["fortnite"])
+
+
+def test_a_later_status_answer_never_rewrites_a_capture_that_routing_held(tmp_path):
+    import time
+
+    from live_clipper.engine import Engine
+
+    _s, store, sel, _ = setup(tmp_path)
+    eng = types_ns(store=store, selection=sel, LATE_EVIDENCE_S=Engine.LATE_EVIDENCE_S)
+    ch = store.add_channel("custom", "rtmp://x/d", "rtmp://x/d", display_name="streamer_alpha")
+    blind = {"state": "unverified", "kind": "lookup_failed", "capture_epoch": 1, "why": "the lookup failed"}
+    held = clip(
+        store,
+        ch,
+        topic=dict(blind),
+        format_id="unrouted",
+        routing={
+            "by": "category",
+            "format_id": "unrouted",
+            "category": "",
+            "held": "the live category could not be checked (the lookup failed)",
+        },
+    )
+    plain = clip(store, ch, topic=dict(blind))  # routing off at capture: no stamp, as before
+    own = clip(store, ch, topic=dict(blind), routing={"by": "channel", "format_id": "gta-vi"})
+    # the next answer, seen through the monitor's own format: this stream is not its game
+    answer = {
+        "state": "live_off_topic",
+        "title": "chess with chat",
+        "category": "Chess",
+        "observed_at": time.time() + 5,
+    }
+    m = types_ns(
+        id=ch, fmt=formats.active(), gated=False, topic_evidence=lambda: answer, capture_epoch=lambda: 1
+    )
+    assert Engine.late_topic_evidence(eng, m) == 2
+    kept = store.clip(held)["trigger"]
+    assert kept["topic"] == blind and "could not be checked" in kept["routing"]["held"]  # untouched
+    for cid in (plain, own):  # a clip judged by the monitor's own format takes the answer, as before
+        topic = store.clip(cid)["trigger"]["topic"]
+        assert topic["state"] == "live_off_topic" and topic["kind"] == "late" and topic["category"] == "Chess"
+
+
+def test_a_held_chess_capture_gets_the_board_layout_and_nothing_else_about_it_changes(tmp_path):
+    import asyncio
+    import time
+
+    from live_clipper.engine import Engine
+    from live_clipper.events import Trigger
+
+    # the stamp: the exact category only, in any case; the hold and its neutral format are as before
+    chess = decide({**LIVE, "category": "Chess"})
+    assert chess["held"] == "no chosen format matches the live category 'Chess'"
+    assert chess["format_id"] == routing.HELD and chess["preset_id"] == "just-chatting"
+    assert decide({**LIVE, "category": " chess "})["preset_id"] == "just-chatting"
+    for other in ("Chess 2", "Chess Variants", "Checkers", "Just Chatting", ""):
+        assert "preset_id" not in decide({**LIVE, "category": other}), other
+    assert "preset_id" not in decide()  # a routed capture: its format chooses the preset
+
+    s, store, sel, _ = setup(tmp_path)
+    eng = Engine(s, store, None)
+    eng.edit.presets.seed()  # as at every start: the shipped presets, the talk one included
+    ch = store.add_channel("custom", "rtmp://x/e", "rtmp://x/e", display_name="streamer_beta")
+    ids = []
+
+    async def go():
+        eng.arm(ch)
+        m = eng.monitors[ch]
+
+        async def no_cut(*a):
+            return None
+
+        eng._process = no_cut
+        at = time.time() - 4
+        for category in ("Chess", "Checkers"):
+            live = {"state": "live", "title": "with chat", "category": category, "source": "official"}
+            m.note_status(live, 60, 60)
+            ids.append(eng.on_trigger(m, Trigger(channel_id=ch, reason="r", kind="chat_spike", burst_start=at,
+                                                 action_time=at, delay=4.0, detected_at=at + 4)))
+            at += 300
+        await asyncio.sleep(0)
+        await eng.stop()
+
+    asyncio.run(go())
+    board, other = (store.clip(i) for i in ids)
+    for c in (board, other):  # both held on the neutral format: no game words or hashtags, never unattended
+        stamp = c["trigger"]
+        assert stamp["format_id"] == "unrouted" and "no chosen format matches" in stamp["routing"]["held"]
+        gate = sel.gate(c["id"], "en")
+        assert gate["decision"] == "held"
+        assert gate["reasons"][0].startswith("held for review: no chosen format matches")
+    assert board["preset_id"] == "just-chatting" and board["layout"]["mode"] == "talk"  # the board whole
+    assert other["preset_id"] == "default" and other["layout"]["mode"] != "talk"
+
+
+def test_the_chess_view_gives_way_to_a_rule_a_change_on_the_clip_and_a_channels_own_layout(tmp_path):
+    import asyncio
+    import time
+
+    from live_clipper.engine import Engine
+    from live_clipper.events import Trigger
+
+    s, store, sel, _ = setup(tmp_path)
+    eng = Engine(s, store, None)
+    eng.edit.presets.seed()
+    plain = store.add_channel("custom", "rtmp://x/f", "rtmp://x/f", display_name="streamer_alpha")
+    ruled = store.add_channel("custom", "rtmp://x/g", "rtmp://x/g", display_name="streamer_beta")
+    pinned = store.add_channel("custom", "rtmp://x/h", "rtmp://x/h", display_name="streamer_gamma")
+    # an avatar streamer playing chess: a rule gives that streamer's clips their own preset, and it stays
+    formats.create_rule(store.db, {"id": "own-look", "name": "Own look", "actions": {"preset_id": "default"},
+                                   "streamers": {"channels": ["streamer_beta"]}})
+    camera = {"mode": "split", "facecam": [0.7, 0.6, 0.25, 0.3]}  # this channel pins its camera area
+    store.merge_json("channels", pinned, "settings", {"layout": camera})
+    later = store.add_channel("custom", "rtmp://x/i", "rtmp://x/i", display_name="streamer_delta")
+    got = {}
+
+    async def go():
+        async def no_cut(*a):
+            return None
+
+        eng._process = no_cut
+        at = time.time() - 4
+        live = {"state": "live", "title": "with chat", "category": "Chess", "source": "official"}
+        for ch in (plain, ruled, pinned):
+            eng.arm(ch)
+            m = eng.monitors[ch]
+            m.note_status(live, 60, 60)
+            got[ch] = eng.on_trigger(m, Trigger(channel_id=ch, reason="r", kind="chat_spike", burst_start=at,
+                                                action_time=at, delay=4.0, detected_at=at + 4))
+        eng.arm(later)                               # its camera area is saved while it is being watched
+        eng.monitors[later].note_status(live, 60, 60)
+        store.merge_json("channels", later, "settings", {"layout": camera})
+        got[later] = eng.on_trigger(eng.monitors[later], Trigger(
+            channel_id=later, reason="r", kind="chat_spike", burst_start=at, action_time=at, delay=4.0,
+            detected_at=at + 4))
+        await asyncio.sleep(0)
+        await eng.stop()
+
+    asyncio.run(go())
+    a, b, c = (store.clip(got[ch]) for ch in (plain, ruled, pinned))
+    for clip_ in (a, b, c):  # all three are held the same way
+        assert "no chosen format matches" in clip_["trigger"]["routing"]["held"]
+    assert a["preset_id"] == "just-chatting" and a["layout"]["mode"] == "talk"
+    assert b["preset_id"] == "default" and b["layout"]["mode"] != "talk"  # the rule decides
+    assert c["preset_id"] == "default" and c["layout"]["mode"] == "split"  # the channel's own layout decides
+    assert "preset_id" not in c["trigger"]["routing"] and c["layout"]["facecam"] == camera["facecam"]
+    assert store.clip(got[later])["layout"]["facecam"] == camera["facecam"]   # used without watching again
+    # worked out again later (the repair of a held layout does that): the same answer as at capture
+    for clip_ in (a, b, c):
+        again = sel.preset_id(sel.resolve(clip_["channel_id"], clip_)["values"], eng.edit.presets)
+        assert again == clip_["preset_id"]
+    # a change made on the clip itself wins over the view
+    store.merge_json("clips", a["id"], "trigger", {"override": {"output.preset_id": "default"}})
+    changed = sel.resolve(plain, store.clip(a["id"]))
+    assert changed["values"]["output.preset_id"] == "default"
+    assert changed["trail"]["output.preset_id"]["set_by"] == "override"

@@ -151,13 +151,20 @@ class FieldError extends Error {
 
 const SINGULAR = { formats: 'format', presets: 'preset' };
 
-export async function renderList(container, kind, { listId, intro }) {
+// routing (formats only): fetches the saved choice {on, ids, games} (GET /formats/routing). While it is on, the
+// live category chooses each clip's format: the list marks every format it uses the same way and the ones left
+// out, and the active format's mark and button, which mean something only while it is off, are not shown. When
+// the choice cannot be loaded neither is shown, and the list says so. intro may be a function of that choice.
+export async function renderList(container, kind, { listId, intro, routing }) {
   const box = h('section', { id: listId, class: 'panel', 'aria-labelledby': `${listId}-title` });
   const msg = h('div', { role: 'status', 'aria-live': 'polite' });
   container.append(box);
   const one = SINGULAR[kind];
 
   async function load() {
+    let auto;                                   // undefined: no routing for this list; null: could not be loaded
+    if (routing) { try { auto = await routing(); } catch { auto = null; } }
+    const on = Boolean(auto && auto.on);
     const rows = list(await get(`/${kind}`), kind);
     const importBtn = h('button', { type: 'button', class: 'btn small', help: `Add a ${one} from a .json file on this computer.` }, 'Import file');
     importBtn.addEventListener('click', async () => {
@@ -182,7 +189,10 @@ export async function renderList(container, kind, { listId, intro }) {
     });
     clear(box,
       h('header', {}, h('h2', { id: `${listId}-title` }, human(kind)), h('div', { class: 'end row' }, importBtn)),
-      intro ? h('p', { class: 'muted', style: 'margin-bottom: 8px' }, intro) : null, msg,
+      intro ? h('p', { class: 'muted', style: 'margin-bottom: 8px' }, typeof intro === 'function' ? intro(auto) : intro) : null,
+      auto === null ? h('p', { class: 'note bad', role: 'alert' }, 'Could not check how formats are chosen for new clips, so this list does not show which ones are in use. ',
+        actionBtn('Try again', 'Load this list again.', load)) : null,
+      msg,
       h('ul', { class: 'rows' }, rows.map((d) => {
         const actions = [
           h('a', { class: 'btn small', href: `#/${kind}/${encodeURIComponent(d.id)}`, help: `Change the fields of ${d.name || d.id}.` }, 'Edit'),
@@ -195,7 +205,7 @@ export async function renderList(container, kind, { listId, intro }) {
             const full = await get(`/${kind}/${encodeURIComponent(d.id)}/export`);
             download(`${d.id}.json`, `${JSON.stringify(full, null, 2)}\n`);
           }),
-          kind === 'formats' && !d.active ? actionBtn('Make active', 'Use this format for channels that do not pick one.', async () => {
+          kind === 'formats' && auto && !on && !d.active ? actionBtn('Make active', 'Use this format for channels that do not pick one.', async () => {
             await post(`/formats/${encodeURIComponent(d.id)}/activate`);
             clear(msg, h('p', { class: 'note info' }, `"${d.name || d.id}" is now the active format.`));
             await load();
@@ -215,7 +225,10 @@ export async function renderList(container, kind, { listId, intro }) {
         ];
         return h('li', {}, h('div', { class: 'grow' }, h('div', { style: 'font-weight:600' }, d.name || d.id,
           d.builtin ? h('span', { class: 'pill neutral', style: 'margin-left: 8px' }, 'Built-in') : null,
-          d.active ? h('span', { class: 'pill pos', style: 'margin-left: 8px' }, 'Active') : null),
+          on && auto.games.some((g) => g.id === d.id) ? (auto.ids.includes(d.id)
+            ? h('span', { class: 'pill pos', style: 'margin-left: 8px' }, 'Automatic')
+            : h('span', { class: 'pill neutral', style: 'margin-left: 8px' }, 'Left out')) : null,
+          d.active && (auto === undefined || (auto && !on)) ? h('span', { class: 'pill pos', style: 'margin-left: 8px' }, 'Active') : null),
         d.description ? h('div', { class: 'small muted' }, d.description) : null), h('div', { class: 'row' }, actions));
       })));
   }

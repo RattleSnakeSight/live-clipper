@@ -72,6 +72,27 @@ class SelectService:
             log.exception("stored active format is invalid; using the built-in default")
             formats.set_active(None)
 
+    def _routed(self, context: dict, pin: str | None, locked: bool) -> tuple[str | None, dict | None]:
+        """(format id, routing stamp) of a capture made now with this live category and title, decided as
+        Engine.route does: the stamp is None with routing off, and the format is then the channel's own."""
+        import time
+
+        from . import routing
+
+        db = self.ctx.db
+        on, chosen = routing.read(db)
+        if not on:
+            return pin or None, None
+        rows = db.execute("SELECT id, data_json FROM select_formats")
+        docs = {r[0]: json.loads(r[1] or "{}") for r in rows}
+        now = time.time()
+        topic = {"category": context.get("category"), "title": context.get("title"), "observed_at": now,
+                 "source": "official"}  # the preview's category stands for a fresh official answer
+        trusted = self.ctx.settings.get("monitor.topic_category_evidence")
+        route = routing.decide(True, chosen, pin if locked else None, topic, "unverified", docs, now=now,
+                               category_trusted=trusted is None or bool(trusted))
+        return route["format_id"], route
+
     def _changed(self, what: str, ident: str | None) -> None:
         self._sync_active()
         self.ctx.bus.publish("select.formats_changed", {"what": what, "id": ident})
@@ -141,11 +162,26 @@ class SelectService:
         @r.post("/formats/preview-effective")
         @guarded
         async def preview_effective(request: Request):
+            """A format_id in the body is a what-if and is used as given. Without one the answer is what a
+            capture made now would get: with routing on, the format of the live category in the context (or
+            held on the neutral format, with the reason) and the stamp under "routing"; a channel's own
+            format (channel_format) first when the channel locks it (format_locked); channel_layout says
+            the channel has a layout of its own. With routing off: the channel's own format, else the active
+            one."""
             body = await _body(request) or {}
             if not isinstance(body, dict):
                 raise formats.FormatError("body must be an object {channel, context, clip, format_id}")
-            return formats.resolve_effective(self.ctx.db, body.get("channel"), body.get("context") or {},
-                                             body.get("clip") or {}, body.get("format_id"))
+            context = body.get("context") if isinstance(body.get("context"), dict) else {}
+            fid, route = body.get("format_id"), None
+            if not fid:
+                pin = body.get("channel_format")
+                fid, route = self._routed(context, pin if isinstance(pin, str) else None,
+                                          body.get("format_locked") is True)
+                if route and body.get("channel_layout") is True:
+                    route.pop("preset_id", None)  # the channel's own layout is its picture (Engine.route)
+            res = formats.resolve_effective(self.ctx.db, body.get("channel"), context,
+                                            body.get("clip") or {}, fid, (route or {}).get("preset_id"))
+            return res if route is None else {**res, "routing": route}
 
         @r.get("/formats/schema")
         async def format_schema():

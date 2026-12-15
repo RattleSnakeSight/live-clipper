@@ -28,6 +28,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
 import live_clipper
+from live_clipper import avatar_find as AV
 from live_clipper import formats as F
 from live_clipper import presets as P
 from live_clipper.agent_setup import AGENTS, TARGETS, spec_view
@@ -193,6 +194,10 @@ def _seed_clips() -> tuple[dict, dict]:
         files = {"duration": 28.0 + i, "trim_in": 18.0, "source": "source.ts", "preview": "preview.mp4"}
         if status == "ready":
             files["final"] = {"en": "final_en.mp4"}
+        if i == 6:                                      # a drawn figure was found in this clip (avatar_find)
+            files["avatar"] = {"version": AV.VERSION, "box": [0.15, 0.63, 0.13, 0.37], "seen": [28, 30],
+                               "moved": 0.4, "for": {"source": "source.ts", "size": 1, "trim_in": 18.0,
+                                                     "duration": 28.0 + i}}
         base = f"/api/clips/{i}/media"
         clips[i] = {"id": i, "channel_id": (i % 3) + 1, "dedupe_key": f"k{i}", "created_at": NOW - i * 900,
                     "updated_at": NOW - i * 800, "status": status, "kind": "chat_spike",
@@ -267,7 +272,7 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
     if seed:
         F.create_rule(sql, SEED_RULE)
     select = SelectService()
-    select.ctx = SimpleNamespace(db=sql, bus=SimpleNamespace(publish=lambda *a: None))
+    select.ctx = SimpleNamespace(db=sql, bus=SimpleNamespace(publish=lambda *a: None), settings={})
     select._sync_active = lambda: None  # the selection core's active format is process-global; leave it alone
 
     db: dict = {
@@ -778,12 +783,49 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
 
     from live_clipper import subtitle_review as SR
 
+    # the streamer's avatar: the app's own state rules (live_clipper.avatar_find) over the mock's records. A
+    # look finds nothing here, and the picture is a 1 x 1 image.
+    def avatar_channel(c: dict) -> dict:
+        return {"id": c["channel_id"], "settings": store.setdefault("avatar", {}).setdefault(str(c["channel_id"]), {})}
+
+    @app.get("/api/clips/{cid}/avatar/preview")
+    def avatar_preview(cid: int, box: str | None = None):
+        usable(clip(cid))
+        if box and AV.area([float(v) for v in box.split(",")]) is None:
+            raise HTTPException(400, "box must lie inside the picture")
+        return Response(b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,"
+                        b"\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;", media_type="image/gif")
+
+    @app.post("/api/clips/{cid}/avatar")
+    def answer_avatar(cid: int, body: dict = Body(...)):
+        c = clip(cid)
+        ch = avatar_channel(c)
+        av, what = AV.view(c, ch), body.get("answer")
+        if av["token"] != body.get("token"):
+            raise HTTPException(409, "this changed since the page was loaded; load the clip again and answer "
+                                     "what it shows now")
+        out = {"ok": True}
+        if what == "look":
+            usable(c)
+            out["found"] = False
+        elif what == "confirm":
+            usable(c)
+            box = AV.area(body["box"]) if body.get("box") is not None else av.get("box")
+            if box is None:
+                raise HTTPException(400, "box must lie inside the picture")
+            ch["settings"].update(AV.confirmed(cid, box, {"refs": []})(ch["settings"]))
+            out["rendering"] = av["state"] == "proposed"
+        else:
+            ch["settings"].update(AV.rejected(cid)({}) if what == "reject" else AV.undone(ch["settings"]))
+        save()
+        return {**out, "avatar": AV.view(c, ch)}
+
     @app.get("/api/clips/{cid}")
     def get_clip(cid: int):
         c = clip(cid)
         base = presets.get(c["preset_id"]) or P.shipped()
         return {**c, "srt": {lg: SRT for lg, x in c["captions"].items() if x.get("srt")},
-                "values": P.merge(base, c.get("overrides")),
+                "values": P.merge(base, c.get("overrides")), "avatar": AV.view(c, avatar_channel(c)),
                 "subtitle_review": {"pending": SR.pending(c), "token": SR.token(c), "findings": SR.shown(c),
                                     "has_video": bool(c["files"].get("final"))}, "posting": posting(c)}
 

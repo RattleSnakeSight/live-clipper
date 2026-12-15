@@ -280,6 +280,7 @@ class MonitorService:
             "format_name": pin.name if pin else None,
             "format_mismatch": live_cat if live_cat and not category_matches(live_cat, pin) else "",
             "format_locked": (ch.get("settings") or {}).get("format_locked") is True,
+            "own_layout": bool((ch.get("settings") or {}).get("layout")),   # as Engine.on_trigger reads it
             "routing_on": routing.read(self.store.db)[0],
             "publish_platforms": ch["publish_platforms"],
             "enabled": bool(ch["armed"]),

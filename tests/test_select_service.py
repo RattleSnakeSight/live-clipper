@@ -134,3 +134,53 @@ def test_routing_by_the_streams_game_is_on_until_turned_off_and_only_takes_suppo
     ok = client.put("/api/formats/routing", json={"on": True, "ids": ids})
     assert ok.status_code == 200 and ok.json()["on"] is True
     assert ok.json()["ids"] == ["fortnite", "marvel-rivals"]  # each game once
+
+
+def test_the_preview_answers_with_the_format_a_new_clip_would_get(client):
+    def run(**body):
+        return client.post("/api/formats/preview-effective", json=body).json()
+
+    live = {"platform": "twitch", "category": "Fortnite", "title": "late night wins"}
+    got = run(context=live)  # routing is on (never saved): the live category decides, not the active format
+    assert got["format_id"] == "fortnite"
+    assert got["routing"] == {"by": "category", "format_id": "fortnite", "category": "Fortnite"}
+    assert got["values"]["posting.hashtags"] == ["#Fortnite", "#GamingClips"]
+    # the same channel: its saved format decides only when it is locked
+    locked = run(context=live, channel_format="gta-vi", format_locked=True)
+    assert locked["format_id"] == "gta-vi" and locked["routing"] == {"by": "channel", "format_id": "gta-vi"}
+    assert run(context=live, channel_format="gta-vi")["format_id"] == "fortnite"
+    assert run(context=live, channel_format="gta-vi", format_locked="yes")["format_id"] == "fortnite"
+    # a format picked in the preview itself is a what-if: used as given, with no routing answer
+    picked = run(context=live, format_id="marvel-rivals", channel_format="gta-vi", format_locked=True)
+    assert picked["format_id"] == "marvel-rivals" and "routing" not in picked
+    # nothing to go by, an unknown game, a game that is left out, two games at once: held on the neutral
+    # format with the reason, never judged by the active format
+    client.put("/api/formats/routing", json={"on": True, "ids": ["gta-vi", "fortnite", "just-chatting"]})
+    for context, why in (
+        ({"platform": "twitch"}, "no live category"),
+        ({**live, "category": "Chess"}, "no chosen format matches the live category 'Chess'"),
+        ({**live, "category": "Marvel Rivals"}, "is Marvel Rivals, which is not chosen for routing"),
+        ({**live, "title": "GTA 6 trailer reaction"}, "point to different games"),
+    ):
+        held = run(context=context)
+        assert held["format_id"] == "unrouted" and why in held["routing"]["held"], context
+        assert held["values"]["posting.hashtags"] == []
+    # a held Chess capture: only its picture changes, and the listed settings say the same as the stamp
+    board = {**live, "category": "Chess", "channels": ["streamer_beta"]}
+    chess = run(context=board)
+    assert chess["format_id"] == "unrouted" and chess["routing"]["preset_id"] == "just-chatting"
+    assert chess["values"]["output.preset_id"] == "just-chatting"
+    own = run(context=board, channel_layout=True)  # the channel has a layout of its own: that is its picture
+    assert "preset_id" not in own["routing"] and own["values"]["output.preset_id"] is None
+    rule = {"id": "own-look", "name": "Own look", "streamers": {"channels": ["streamer_beta"]},
+            "actions": {"preset_id": "default"}}
+    assert client.post("/api/rules", json=rule).status_code == 201
+    ruled = run(channel="streamer_beta", context=board)  # a rule for this streamer still decides
+    assert ruled["values"]["output.preset_id"] == "default"
+    assert ruled["trail"]["output.preset_id"]["set_by"] == "rule"
+    # routing off: as before, the channel's format, else the active one
+    client.put("/api/formats/routing", json={"on": False, "ids": []})
+    off = run(context=live)
+    assert off["format_id"] == formats.DEFAULT_ID and "routing" not in off
+    assert run(context=live, channel_format="fortnite")["format_id"] == "fortnite"
+    assert run(context="oops", channel_format=7)["format_id"] == formats.DEFAULT_ID  # junk is ignored

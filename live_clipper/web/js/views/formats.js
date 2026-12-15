@@ -26,8 +26,12 @@ const lines = (v) => String(v || '').split(/[\n,]/).map((x) => x.trim()).filter(
 export async function render(main, params) {
   if (params[0]) return renderEditor(main, 'formats', params[0], 'formats');
   main.append(titleRow('Formats and rules', 'A format decides which moments become clips. Rules change that for some clips only.'));
-  await renderList(main, 'formats', { listId: 'format-list',
-    intro: 'Duplicate the built-in format to make your own, or import one from a file. The active format applies to channels that do not pick one.' });
+  // the choice on the Channels page: while it is on, the live category chooses each clip's format, not the active one
+  const own = 'Duplicate a built-in format to make your own, or import one from a file.';
+  await renderList(main, 'formats', { listId: 'format-list', routing: () => get('/formats/routing'),
+    intro: (auto) => (auto && auto.on
+      ? `Each new clip gets its format automatically from the stream's live category, whether that is a game or Just Chatting. The formats marked Automatic are the ones in use; tick or untick them on the Channels page. A clip whose category matches none of them waits for your review. ${own}`
+      : auto ? `${own} The active format applies to channels that do not pick one.` : own) });
   const lower = h('div', { class: 'grid-main', style: 'margin-top: var(--gap)' });
   main.append(lower);
   const left = h('div', { class: 'stack' });
@@ -295,14 +299,27 @@ function describeRule(r) {
 
 // --- preview ---------------------------------------------------------------------------------------------
 
+// Which format the preview answered with and why (the routing stamp of live_clipper.routing, when routing decided).
+function chosenLine(r) {
+  const how = r.routing || {};
+  if (how.held) {
+    return `Held for review: ${how.held}. A held clip uses the neutral format and is not posted until you check it. `
+      + (how.preset_id ? `Its picture uses the ${how.preset_id} preset, which keeps a board whole. ` : '');
+  }
+  if (how.by === 'channel') return `Format: ${r.format_id}, locked on the channel. `;
+  if (how.by === 'category') return `Format: ${r.format_id}, chosen from the live category "${how.category}". `;
+  return `Format: ${r.format_id}. `;
+}
+
 async function renderPreview(main) {
   const [channels, formats] = await Promise.all([
     get('/channels').then((d) => list(d, 'channels')).catch(() => []),
     get('/formats').then((d) => list(d, 'formats')).catch(() => [])]);
   const ch = selectField({ label: 'Channel', value: '', help: 'Use this channel\'s platform, format and streamer name.',
     options: [{ value: '', label: 'No channel' }, ...channels.map((c) => ({ value: c.id, label: channelName(c) }))] });
-  const fmt = selectField({ label: 'Format', value: '', help: 'The format to start from.',
-    options: [{ value: '', label: 'The channel\'s format, else the active one' }, ...formats.map((f) => ({ value: f.id, label: f.name || f.id }))] });
+  const fmt = selectField({ label: 'Format', value: '',
+    help: 'Leave the first choice to see the format a new clip would get: from the category below or a format locked on the channel when formats are chosen automatically, else the channel\'s format or the active one. Pick a format to try it instead.',
+    options: [{ value: '', label: 'As a new clip would get it' }, ...formats.map((f) => ({ value: f.id, label: f.name || f.id }))] });
   const platform = selectField({ label: 'Platform', value: 'twitch', help: 'Pretend the clip comes from this platform.',
     options: Object.entries(PLATFORMS).map(([v, l]) => ({ value: v, label: l })) });
   const category = textField({ label: 'Category or game', help: 'Pretend the stream has this category.' });
@@ -332,7 +349,9 @@ async function renderPreview(main) {
         clip.override = (cl.trigger && cl.trigger.override) || {};
       }
       const r = await post('/formats/preview-effective', {
-        channel: c ? channelKey(c) : null, format_id: fmt.input.value || (c && c.format_id) || null, clip,
+        channel: c ? channelKey(c) : null, format_id: fmt.input.value || null, clip,
+        channel_format: (c && c.format_id) || null, format_locked: Boolean(c && c.format_locked),
+        channel_layout: Boolean(c && c.own_layout),
         context: { platform: platform.input.value, category: category.input.value.trim(), title: title.input.value.trim(),
           channels: c ? [channelKey(c)] : [] } });
       const rows = Object.entries(r.trail || {})
@@ -340,7 +359,7 @@ async function renderPreview(main) {
         .sort(([a], [b]) => a.localeCompare(b));
       const matched = (r.matched_rules || []).map((m) => m.name);
       clear(out,
-        h('p', { class: 'small', style: 'margin-top: 12px' }, `Format: ${r.format_id}. `,
+        h('p', { class: 'small', style: 'margin-top: 12px' }, chosenLine(r),
           matched.length ? `Matching rules: ${matched.join(', ')}.` : 'No rule matches.'),
         rows.length ? h('div', { class: 'table-wrap', style: 'margin-top: 8px; max-height: 480px; overflow: auto' }, h('table', {},
           h('caption', { class: 'sr-only' }, 'Effective settings and the layer that set each one'),

@@ -185,6 +185,7 @@ def build(
 
     for f in framing or []:  # framing_review: a gaming clip that would post the whole frame, or a talk clip
         talk = str(f.get("why") or "").startswith(TALK_HOLD.split("(")[0])
+        avatar = not talk and bool(f.get("avatar"))  # avatar_find: a suggestion to confirm or reject
         out.append(
             {
                 "key": f"framing:{f['clip_id']}",
@@ -192,10 +193,13 @@ def build(
                 "kind": "hold",
                 "subject": f.get("title") or f"Clip {f['clip_id']}",
                 "what": ("Held before posting: the layout of this clip of people talking on camera is not "
-                         "verified." if talk else "Held before posting: the camera split could not be "
+                         "verified." if talk else "Held before posting: no camera was found, but something "
+                         "that looks like the streamer's avatar was. Confirm or reject it on the clip's page."
+                         if avatar else "Held before posting: the camera split could not be "
                          "confirmed, so it would post with the whole frame."),
                 "why": _trim(f.get("why")) or "No camera split was found.",
-                "action": {"label": "Open the clip" if talk else "Pick the layout",
+                "action": {"label": ("Open the clip" if talk else "Check the avatar" if avatar
+                                     else "Pick the layout"),
                            "link": f"#/clips/{f['clip_id']}"},
                 "at": f.get("created_at"),
             }

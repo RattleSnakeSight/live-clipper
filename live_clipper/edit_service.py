@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Body, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import ValidationError
 
 from . import drain
@@ -420,6 +420,9 @@ class EditEngine:
 MEDIA_TYPES = {".mp4": "video/mp4", ".jpg": "image/jpeg"}
 
 
+STALE = "this changed since the page was loaded; load the clip again and answer what it shows now"
+AREA_HELP = ("box must be left, top, width and height as shares of the picture (0 to 1), at least 0.04 wide "
+             "and high, inside the picture")
 DRAINING = "the app is finishing its work for an update; try again in a few minutes"
 
 
@@ -428,6 +431,7 @@ class EditService:
 
     def __init__(self):
         self.engine: EditEngine | None = None
+        self._still: tuple = ()                      # (what it shows, JPEG): the last avatar preview made
         self.ctx = None   # set by start(); a test or tool may attach an engine without one
         self.router = self._router()
 
@@ -717,7 +721,13 @@ class EditService:
                 why = c and not SR.gone(c) and framing_review.reason(c)
                 if why and _a_person_can_unblock(c):
                     caps = (c.get("captions") or {}).get(c.get("source_lang") or "en") or {}
+                    av = None
+                    if (c.get("files") or {}).get("avatar"):   # a suggestion waits for an answer on its page
+                        from . import avatar_find
+
+                        av = avatar_find.view(c, e.store.channel(c["channel_id"]))
                     framing_held.append({"clip_id": c["id"], "why": why, "created_at": c.get("created_at"),
+                                         "avatar": bool(av and av["state"] == "proposed"),
                                          "title": caps.get("title") or c.get("title") or f"Clip {c['id']}"})
             items = AT.build(subtitle_items(bell=True), rows, dests, route, summary, now, channels,
                              framing_held)
@@ -793,6 +803,10 @@ class EditService:
                 if isinstance(x, dict) and x.get("srt") and (d / x["srt"]).is_file()
             }
             v["values"] = self._e().values_for(c)
+            from . import avatar_find
+
+            ch = self._e().store.channel(c["channel_id"]) if c.get("channel_id") else None
+            v["avatar"] = avatar_find.view(c, ch)
             return v
 
         @r.get("/api/clips/{cid}/trail")
@@ -886,6 +900,116 @@ class EditService:
             if p is None:
                 raise HTTPException(404, f"no current framing {size} for this clip")
             return FileResponse(p, media_type="video/mp4", headers={"Cache-Control": "no-store"})
+
+        @r.get("/api/clips/{cid}/avatar/preview")
+        async def avatar_preview(cid: int, box: str | None = None):
+            """A picture of this clip framed with an avatar area on top, as confirming it frames the clip:
+            the suggested area, or `box` = left,top,width,height (shares of the picture) to try another."""
+            from . import avatar_find
+
+            e = self._e()
+            c = self._usable(cid)
+            av = avatar_find.view(c, e.store.channel(c["channel_id"]) if c.get("channel_id") else None)
+            try:
+                given = avatar_find.area([float(v) for v in box.split(",")]) if box else None
+            except ValueError:
+                given = None
+            if box and given is None:
+                raise HTTPException(400, AREA_HELP)
+            f = c["files"] or {}
+            src = e.clip_dir(cid) / str(f.get("source") or "")
+            if not av or av["state"] not in ("none", "proposed") or not (given or av.get("box")):
+                raise HTTPException(404, "no avatar area to show for this clip")
+            if not f.get("source") or not src.is_file():
+                raise HTTPException(409, "this clip's original is not on this computer")
+            layout = avatar_find.split(given or av["box"], c["layout"])
+            middle = float(f.get("trim_in") or 0) + float(f.get("duration") or 1) / 2
+            key = (cid, json.dumps(layout, sort_keys=True), round(middle, 3), src.stat().st_size)
+            if self._still[:1] != (key,):            # the last picture made is kept: a reload makes nothing
+                async with e.media_slot():
+                    jpg = await asyncio.to_thread(avatar_find.still, src, middle, layout)
+                if jpg is None:
+                    raise HTTPException(500, "the picture could not be made from this clip's original")
+                self._still = (key, jpg)
+            return Response(self._still[1], media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+        @r.post("/api/clips/{cid}/avatar")
+        async def answer_avatar(cid: int, body: dict = Body(...)):
+            """The streamer's avatar, for a channel whose camera is a drawn figure: {"answer": "look" |
+            "confirm" | "reject" | "undo", "token": the token of the clip's `avatar` as last read}.
+            look searches this clip for one figure that stays on screen and moves a little, and stores what
+            it finds as a suggestion; nothing is changed by it. confirm (the suggestion, or "box": [left,
+            top, width, height] in shares of the picture, given by hand) saves the area with a reference
+            picture of the avatar as the layout of the clip's channel: its new clips are framed with the
+            avatar on top when the app finds it in them and wait for a person when it does not, and this
+            clip, when it waits for its layout, is rendered once more the same way. reject changes no clip
+            and ends the suggestions for the channel. undo takes the channel's answer back, from any of its
+            clips; videos already made stay as they are. 409: the state changed since the token was read."""
+            from . import avatar_find, facecam, layout_repair, presence, render
+
+            e = self._e()
+            c = self._clip(cid)
+            what, token = (body or {}).get("answer"), (body or {}).get("token")
+            if what not in ("look", "confirm", "reject", "undo"):
+                raise HTTPException(400, "answer must be look, confirm, reject or undo")
+            av = avatar_find.view(c, e.store.channel(c["channel_id"]) if c.get("channel_id") else None)
+            if av is None:
+                raise HTTPException(404, "this clip's channel takes no avatar: it has a layout of its own")
+            if av["token"] != token:
+                raise HTTPException(409, STALE)
+            allowed = {"none": ("look", "confirm"), "proposed": ("look", "confirm", "reject")}
+            if what not in allowed.get(av["state"], ("undo",)):
+                raise HTTPException(409, f"this channel's avatar is {av['state']}: {what} does not apply")
+            given = (body or {}).get("box")
+            box = avatar_find.area(given) if given is not None else av.get("box")
+            if what == "confirm" and box is None:
+                raise HTTPException(400, AREA_HELP)
+            out = {"ok": True}
+            if what in ("look", "confirm"):          # these read the clip's original
+                c = self._usable(cid)
+                f = c["files"] or {}
+                src = e.clip_dir(cid) / str(f.get("source") or "")
+                if not f.get("source") or not src.is_file():
+                    raise HTTPException(409, "this clip's original is not on this computer")
+                if not avatar_find.ready(c):
+                    raise HTTPException(409, "another edit of this clip is running, or it is not finished")
+                cut = (src, float(f.get("trim_in") or 0), float(f.get("duration") or 1))
+                window = render.window_key(f["source"], src.stat().st_size, *cut[1:])
+                made_for = ((f.get("avatar") or {}).get("for") or {}) if av["state"] == "proposed" else window
+                if drain.active():
+                    raise HTTPException(409, DRAINING)
+                if what == "confirm" and given is None and made_for != window:
+                    # suggested for other bytes of this source: dropped, so the page offers a new look
+                    e.store.merge_json("clips", cid, "files", {"avatar": None})
+                    raise HTTPException(409, STALE)
+            if what == "look":
+                async with e.media_slot():
+                    info = await asyncio.to_thread(facecam.probe, src)
+                    found = await asyncio.to_thread(avatar_find.propose_clip, *cut, info)
+                if drain.active():
+                    raise HTTPException(409, DRAINING)
+                new = avatar_find.suggest(e.store, cid, token, found, window)
+                out["found"] = bool(found)
+            else:
+                change = avatar_find.undone if what == "undo" else avatar_find.rejected(cid)
+                if what == "confirm":
+                    try:
+                        async with e.media_slot():
+                            sig = await asyncio.to_thread(presence.capture, *cut, box)
+                    except ValueError as err:
+                        raise HTTPException(400, str(err)) from None
+                    if drain.active():
+                        raise HTTPException(409, DRAINING)
+                    change = avatar_find.confirmed(cid, box, sig)
+                # checked again in one transaction, after the waiting: the state, and for a confirmation the
+                # clip itself (a trim, an edit or a cleanup since the page was read installs nothing)
+                new = avatar_find.decide(e.store, cid, token, change, reads_clip=what == "confirm")
+            if new is None:
+                raise HTTPException(409, STALE)
+            if what == "confirm":                    # this clip too, when it waits for its layout
+                finals = sorted((self._clip(cid)["files"] or {}).get("final") or {})
+                out["rendering"] = any([layout_repair.maybe_start(e, cid, lg) for lg in finals])
+            return {**out, "avatar": new}
 
         @r.post("/api/clips/{cid}/render")
         async def render_clip(cid: int, body: dict = Body(default={})):
