@@ -113,6 +113,11 @@ class Layout(_M):
             "Split with a camera area only: a reference picture of the camera, taken from a clip by the app. "
             "Each clip is then checked for it and waits for you when it is not seen. Leave it as the app "
             "wrote it; remove it to stop the check."))
+    follow: bool | None = Field(
+        None, description=(
+            "Split with a camera area and a reference picture only: the top panel follows the camera's "
+            "picture when it moves out of the area. On unless you set this to false, which keeps the panel "
+            "on the area."))
     minimap: list[float] | None = Field(
         None, min_length=4, max_length=4, description=(
             "Where the game's minimap sits in the stream frame: left, top, width, height, each from 0 to 1. "

@@ -1,9 +1,10 @@
 """Routing a new capture to the game format its live category names (on unless the user turned it off; future
 captures only).
 
-With routing on (the setting KEY: {"on", "ids"}, saved and read as one value; a fresh install starts on with
-every built-in game format) and no format locked on the channel, each new capture is routed by the official
-live category: exactly one of the chosen formats must match it.
+With routing on (the setting KEY, saved and read as one value; a fresh install starts on with every built-in
+game format, and a game a later version adds is on until the user unticks it) and no format locked on the
+channel, each new capture is routed by the official live category: exactly one of the chosen formats must
+match it.
 Anything unclear is held for a person with its reason, never judged by the default format: no category, a
 category that could not be checked, no format chosen, a match only with a format that is not chosen, several
 matches, or a stream title naming another chosen game. A format saved on a channel wins only when the
@@ -15,28 +16,41 @@ from __future__ import annotations
 
 import re
 
-KEY = "formats.routing"  # {"on": bool, "ids": [...]} in one row: a save never leaves a half-changed choice
+KEY = "formats.routing"  # {"on", "ids", "known"} in one row: a save never leaves a half-changed choice
 GAMES = ("gta-vi", "fortnite", "marvel-rivals", "rainbow-six-siege", "league-of-legends",
          "just-chatting")  # routable formats
+# The games every saved choice was offered (a row saved up to 0.5.3 does not say which games it knew): one of
+# these that is not ticked was unticked by the user, whatever else the row says. Never add to this list.
+LEGACY = ("gta-vi", "fortnite", "marvel-rivals", "rainbow-six-siege", "league-of-legends", "just-chatting")
 HELD = "unrouted"  # the neutral built-in format of a held capture: no game words, titles or hashtags
+# A held capture whose live category is exactly this (any case) is drawn with this editing preset, whose
+# layout keeps a board whole beside the people. Only the picture, and only as the neutral format's own
+# choice: a rule, a change on the clip or a channel's own layout still decides. It stays held.
+BOARD_VIEW = {"chess": "just-chatting"}
 DEFAULT_IDS = GAMES  # a fresh install: every built-in format (League stays review-only by its own gate)
 
 
 def read(db) -> tuple[bool, list[str]]:
     """The routing choice as one snapshot: (on, chosen ids). Never saved (a fresh install): on, with every
     built-in format, so every channel follows its live content. A saved choice, also "off", is the user's and
-    is kept; anything malformed reads as off."""
+    is kept: the ticked games ("ids"), plus any game this version has that the row was never offered
+    ("known": the games offered when it was saved), so a game added later is on until the user unticks it.
+    Anything malformed reads as off, and a row without a ticked game never turns routing on."""
     import json
 
     row = db.execute("SELECT value_json FROM settings_kv WHERE key=?", (KEY,)).fetchone()
     if row is None:
         return True, list(DEFAULT_IDS)
     try:
-        v = json.loads(row[0]) if row else {}
+        v = json.loads(row[0])
     except ValueError:
-        v = {}
-    ids = [i for i in (v.get("ids") or []) if i in GAMES] if isinstance(v, dict) else []
-    return bool(isinstance(v, dict) and v.get("on") is True and ids), ids
+        v = None
+    ticked, known = (v.get("ids"), v.get("known", [])) if isinstance(v, dict) else (None, None)
+    if not all(isinstance(x, list) and all(isinstance(i, str) for i in x) for x in (ticked, known)):
+        return False, []
+    offered = {*LEGACY, *known}
+    ids = sorted(g for g in GAMES if g in ticked or g not in offered)
+    return v.get("on") is True and any(g in GAMES for g in ticked), ids
 
 
 def write(db, on: bool, ids: list[str], now: float) -> None:
@@ -47,7 +61,7 @@ def write(db, on: bool, ids: list[str], now: float) -> None:
     if on and not ids:
         raise ValueError("tick at least one game before turning this on")
     db.execute("INSERT OR REPLACE INTO settings_kv VALUES (?, ?, ?)",
-               (KEY, json.dumps({"on": bool(on), "ids": ids}), now))
+               (KEY, json.dumps({"on": bool(on), "ids": ids, "known": sorted(GAMES)}), now))
 
 
 def _matches(regex: str | None, text: str) -> bool:
@@ -61,7 +75,8 @@ def decide(on: bool, chosen: list[str], channel_format: str | None, topic: dict,
            formats: dict[str, dict], *, now: float, category_trusted: bool = True) -> dict | None:
     """The routing stamp for a new capture: None when routing is off (today's behaviour); {"by": "channel",
     "format_id"} for a channel's own format; {"by": "category", "format_id", "category"} for a routed one;
-    {"by": "category", "held": reason, "format_id": HELD, ...} when it must be held for a person.
+    {"by": "category", "held": reason, "format_id": HELD, ...} when it must be held for a person (plus
+    "preset_id" for a category in BOARD_VIEW).
     formats: id -> format document (name, match.category_regex, match.title_regex,
     match.category_evidence). topic: the capture-time evidence, which must be a fresh answer (observed_at)
     from the platform's official status (source "official"), whichever watch gave it."""
@@ -99,7 +114,10 @@ def decide(on: bool, chosen: list[str], channel_format: str | None, topic: dict,
         if hits:
             name = formats[hits[0]].get("name") or hits[0]
             return held(f"the live category '{cat}' is {name}, which is not chosen for routing")
-        return held(f"no chosen format matches the live category '{cat}'")
+        stamp = held(f"no chosen format matches the live category '{cat}'")
+        if view := BOARD_VIEW.get(cat.strip().casefold()):
+            stamp["preset_id"] = view
+        return stamp
     if len(hits) > 1:
         return held(f"several formats match the live category '{cat}'")
     fid = chosen_hits[0]

@@ -812,7 +812,8 @@ class Engine:
 
     def late_topic_evidence(self, m: Monitor) -> int:
         """A clip triggered while its source had NO answer yet receives the evidence of the SAME source's next live
-        answer, within LATE_EVIDENCE_S, with no broadcast boundary in between, never overwriting an answer."""
+        answer, within LATE_EVIDENCE_S, with no broadcast boundary in between, never overwriting an answer and
+        never touching a capture that category routing held (it stays held for a person)."""
         ev = m.topic_evidence()
         ts = m.fmt.topic_states
         if ev.get("state") not in (ts.title, ts.category, ts.off_topic) or getattr(m, "gated", False):
@@ -830,6 +831,8 @@ class Engine:
                 continue
             if topic.get("kind") not in ("no_lookup_yet", "lookup_failed") or topic.get("capture_epoch") != epoch:
                 continue
+            if (trig.get("routing") or {}).get("by") == "category":
+                continue  # held by routing: the stamp decides; this answer is only the monitor format's view
             late = round(at - float(c["created_at"]), 1)
             self.store.merge_json("clips", c["id"], "trigger", {"topic": {
                 "state": ev["state"], "title": ev.get("title", ""), "category": ev.get("category", ""),
@@ -860,6 +863,8 @@ class Engine:
                            now=time.time(), category_trusted=trusted)
         if r is not None and pin and not locked:
             r["unlocked_format"] = pin   # saved on the channel but not locked: the live category decided
+        if r is not None and (ch.get("settings") or {}).get("layout"):
+            r.pop("preset_id", None)     # the channel's own layout (a pinned camera) is its picture
         return r
 
     def _sent_or_queued(self, clip_id: int) -> bool:
@@ -879,7 +884,8 @@ class Engine:
         from . import moments
         ev = m.topic_evidence()
         route = self.route(m, ev)
-        res = self.selection.resolve(m.id, kind=trig.kind, topic=ev, format_id=(route or {}).get("format_id"))
+        res = self.selection.resolve(m.id, kind=trig.kind, topic=ev, format_id=(route or {}).get("format_id"),
+                                     view=(route or {}).get("preset_id"))
         plat = m.ch.get("platform") or ""
         if plat not in ("twitch", "kick") and not m.gated and not m._official_task and "why" in ev:
             ev["why"] = f"no public title/category lookup exists for {plat or 'this kind of'} sources"
@@ -939,7 +945,9 @@ class Engine:
             stamp["routing"] = {**route, "held": f"the live content changed during this moment (clip "
                                 f"{boundary['id']} was {was}, now {route.get('format_id')})"}
         key = moments.dedupe_key(m.id, trig.kind, trig.action_time)
-        own = (m.ch.get("settings") or {}).get("layout")  # the channel's own, not CHANNEL_DEFAULTS: none -> the preset's
+        # the channel's own as saved now (a confirmed avatar applies without re-arming), not CHANNEL_DEFAULTS:
+        # none -> the preset's
+        own = ((self.store.channel(m.id) or m.ch).get("settings") or {}).get("layout")
         clip_id = self.edit.create_clip(
             m.id, start, end, trig.action_time, kind=trig.kind, trigger={**trig.to_dict(), **stamp},
             layout=own, preset_id=self.selection.preset_id(v, self.edit.presets),

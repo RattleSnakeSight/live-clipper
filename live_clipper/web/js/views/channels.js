@@ -172,10 +172,10 @@ async function renderForm(main, id) {
   syncPoll();
   const pending = c.gate_change_pending ? h('p', { class: 'small' }, pendingWatch(c)) : null;
   const formatOptions = formats || [];
-  let formatHelp = 'Decides which moments become clips. Edit formats under Formats and rules.';
+  let formatHelp = 'Decides which moments become clips. With none, clips take the format of the stream\'s live category when formats are chosen automatically, else the active format. Edit formats under Formats and rules.';
   if (formats === null) formatHelp = 'Could not load the format list. Reopen this form to try again.';
   const fmt = h('select', { id: 'ch-format', help: 'Decides which moments become clips for this channel.', 'aria-describedby': 'ch-format-help' },
-    h('option', { value: '' }, 'The active format'), formatOptions.map((f) => h('option', { value: f.id }, f.name || f.id)));
+    h('option', { value: '' }, 'No format of its own'), formatOptions.map((f) => h('option', { value: f.id }, f.name || f.id)));
   // A missing catalog entry must not turn an unrelated edit into a format change.
   if (c.format_id && !formatOptions.some((f) => f.id === c.format_id)) {
     if (formats !== null) formatHelp = `The saved format ${c.format_id} is no longer listed. Keep it or choose another format.`;
@@ -216,7 +216,7 @@ async function renderForm(main, id) {
     try {
       const saved = id ? await put(`/channels/${encodeURIComponent(id)}`, body) : await post('/channels', body);
       if (id && saved.format_id !== body.format_id) {
-        formErr.textContent = `Format was not saved. The channel uses ${saved.format_id || 'the active format'}. Try saving again.`;
+        formErr.textContent = `Format was not saved. The channel uses ${saved.format_id || 'no format of its own'}. Try saving again.`;
         fmt.focus();
         return;
       }

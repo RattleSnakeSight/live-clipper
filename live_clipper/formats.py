@@ -1056,12 +1056,17 @@ def resolve(format_doc: dict, rules: list, channel: Any = None, context: dict | 
 
 
 def resolve_effective(db, channel: Any = None, context: dict | None = None, clip: dict | None = None,
-                      format_id: str | None = None) -> dict:
+                      format_id: str | None = None, view: str | None = None) -> dict:
     """Effective values for one moment plus the explanation trail. The format is context["format_id"], else
-    `format_id`, else the active format."""
+    `format_id`, else the active format. view: the editing preset for a held capture's picture
+    (routing.BOARD_VIEW), taken as the format's own choice when the format names none, so a rule or a change
+    on the clip still decides."""
     context = context or {}
     fid = format_id or context.get("format_id") or active_id(db)
-    return resolve(get_format(db, fid), list_rules(db), channel, context, clip, format_id=fid)
+    doc = get_format(db, fid)
+    if view and not (doc.get("output") or {}).get("preset_id"):
+        doc = {**doc, "output": {**(doc.get("output") or {}), "preset_id": view}}
+    return resolve(doc, list_rules(db), channel, context, clip, format_id=fid)
 
 
 def effective_format(result: dict) -> SelectionFormat:

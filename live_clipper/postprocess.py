@@ -259,9 +259,10 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
         args = None if decide or presence_due else build(lay)
         async with (mt.media_slot() if mt else contextlib.nullcontext()):    # bounded encodes; wait at critical disk
             if presence_due:                       # a pinned split: is its camera picture in this clip?
-                from . import presence
+                from . import avatar_follow, presence
 
-                chk = await asyncio.to_thread(presence.check_clip, src_path, float(f.get("trim_in") or 0),
+                look = presence.check_clip if lay.get("follow") is False else avatar_follow.check_clip
+                chk = await asyncio.to_thread(look, src_path, float(f.get("trim_in") or 0),
                                               float(f.get("duration") or 1), info, lay)
                 lay = {**lay, "presence_check": {**chk, "window": win}}
                 clip["layout"] = lay
@@ -294,6 +295,20 @@ async def render_video(engine, clip: dict, out: Path, *, height: int, lang: str 
                     lay = render.resolve(lay, det, window=win)
                     if why:                        # the preset asked for framing: say why it is not used
                         lay["resolved"]["framing_skipped"] = why
+                    from . import avatar_find
+
+                    if avatar_find.wanted(engine.store, clip, lay):   # no camera: a drawn avatar instead?
+                        try:
+                            found = await asyncio.to_thread(avatar_find.propose_clip, src_path,
+                                                            float(f.get("trim_in") or 0),
+                                                            float(f.get("duration") or 1), info)
+                        except Exception:  # noqa: BLE001 - a suggestion for a person: the render goes on
+                            log.exception("clip %s: looking for an avatar failed", clip["id"])
+                            found = None
+                        avatar_find.looked(engine.store, clip["channel_id"])
+                        if found:
+                            engine.store.merge_json("clips", clip["id"], "files",
+                                                    {"avatar": {**found, "for": win}})
                 clip["layout"] = lay               # the caller persists it (edits stage it with the rest)
                 if not clip.get("_staged"):
                     cur = engine.store.clip(clip["id"]) or {}

@@ -80,8 +80,33 @@ streamer's posts and one post per moment on each account.
 
 Some streams show something the app cannot recognise as the streamer's camera, for example an animated avatar
 (a VTuber) instead of a webcam. The app does not guess: a gaming clip whose camera was not found, or whose
-guessed camera floats inside the game picture (often a character portrait of the game), waits for you. To frame
-such a channel the same way every time, pin the camera area in a preset:
+guessed camera floats inside the game picture (often a character portrait of the game), waits for you.
+
+In such a clip the app also looks for a drawn avatar by itself: one figure that stays on screen, keeps its
+colours and moves a little. When it finds one, the clip's entry under Waiting on you says Check the avatar, and
+the clip's page shows the panel Streamer's avatar with a picture of the clip framed with that figure on top. It
+is only a suggestion. A game character or a camera the app did not recognise can look the same, and nothing is
+framed or posted from it until you answer:
+
+- Yes, this is the streamer: the area is saved for the channel with a reference picture of the avatar. New
+  clips of that channel are framed with the avatar on top and follow it like a camera when the app finds the
+  avatar in them, and wait for you when it does not. The clip you answered on is made again the same way,
+  unless a post of it was already sent or it is on your no-repost list.
+- No, not the streamer: no clip changes, and the app stops suggesting avatars for that channel.
+- Change the area: when the picture cuts off the head or shows too much, enter the area yourself as left,
+  top, width and height (each from 0 to 1), choose Show this area, then confirm.
+
+One answer counts for the whole channel. You can take it back on the page of any clip of that channel, with
+Undo for this channel or Suggest again: new clips are then framed as they were before, and videos already
+made stay as they are. On a clip without a suggestion the same panel has Look for an avatar, and when nothing
+is found you can give the area by hand. An avatar that only swaps pictures and never moves is not found by the
+app, and when two figures look like one the app suggests neither. The app looks by itself only in clips that
+already wait for their layout, so it holds no clip that would otherwise be posted, and in at most eight clips
+of a channel: after that, use Look for an avatar on a clip. A channel that already has a layout of its own
+gets no suggestions.
+
+To frame several channels the same way, or to set it up without a clip to start from, pin the camera area in
+a preset:
 
 1. Duplicate a preset. Under Layout choose Split and enter the camera area as left, top, width and height, each
    from 0 to 1. Make it a little larger than the avatar so its movements stay inside.
@@ -106,11 +131,15 @@ picture of the avatar:
    API page lists it; your agent can do it for you). Add `"at": [seconds, ...]` to use only those moments of
    the clip. The app refuses a clip where the avatar is missing for a while.
 
-From then on the app looks for the avatar in a few moments of each clip before it renders the split. When it
-is not seen in most of them, the clip waits for you with the reason "the pinned camera's avatar was not seen
-in this clip". Choosing a layout on the clip's page renders it as you chose, without the check. Take the
-reference again after the avatar changes its look or the camera area changes; remove the Presence entry from
-the preset's layout to stop the check.
+From then on the app looks for the avatar all through each clip before it renders the split, and the top
+panel follows it like a camera: it stays still while the avatar is inside the picture it shows, moves after
+the avatar when it would be cut off, and cuts to the avatar when it turns up somewhere else after a scene
+change. When the avatar is not found, is out of sight for more than a few seconds, or cannot be told from
+something else in the picture, the clip waits for you with the reason "the pinned camera's avatar was not
+seen in this clip". Choosing a layout on the clip's page renders it as you chose, without the check. To keep
+the top panel on the pinned area and only check that the avatar is there, set Follow to false in the
+preset's layout. Take the reference again after the avatar changes its look or the camera area changes;
+remove the Presence entry from the preset's layout to stop the check.
 
 When a gaming clip of such a channel still finishes without a confirmed camera split (for example a clip cut
 before the reference was taken, or one checked by an older version of the check), the app renders it once

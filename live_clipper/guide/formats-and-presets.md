@@ -6,13 +6,18 @@ layout, captions and length.
 Live Clipper comes with GTA VI and the Default vertical clip preset. You can also choose Just Chatting,
 Fortnite, Marvel Rivals, Rainbow Six Siege and League of Legends. League of Legends is review only. Its
 clips always wait for you, because a stream's category can still say League after the streamer switched games.
-An optional format does nothing until you pick it for a channel or tick it for category routing; each
-has its own game name, matching, title wording, hashtags and words for speech recognition.
+Category routing uses each of them unless you untick it on the Channels page, and a game that a later
+version adds is used too until you untick it; each has its own game name, matching, title wording, hashtags
+and words for speech recognition.
 
-With category routing on (Formats and rules), every channel follows what the streamer is playing now, also
+With category routing on (Channels), every channel follows what the streamer is playing now, also
 after a switch mid-stream: each clip gets the format of the live category at the moment it was captured. A
-moment that spans a switch is kept for you to review. A format you saved on a channel is used only when you
-turn on Always use this format for that channel. A clip keeps the format it was captured with, even if the
+moment that spans a switch is kept for you to review, and so is a clip whose game is not one of the ticked
+ones or cannot be told. A held Chess clip is drawn with the Just Chatting preset, which keeps the board whole
+beside the people; it still waits for your review. While routing is on, no single format is the active one: the Formats list marks each
+format it uses as Automatic and each one you unticked as Left out. The Active mark and the Make active button
+return when you turn routing off.
+A format you saved on a channel is used only when you turn on Always use this format for that channel. A clip keeps the format it was captured with, even if the
 channel's format changes later. You can edit them,
 copy them, import one from a file or export yours to share. Rules can then change a format or preset for a
 particular streamer, platform, game or title. A setting you change on a single clip always wins. Which channels use a format, and the watch modes, are on
@@ -137,8 +142,9 @@ The GTA VI format is the starting point for any game or topic. To clip something
 2. Press **Edit** on the copy. Give it a name, and change at least these parts: Labels (the name used in
    titles), Match (the title and category patterns that mean "this stream is on topic") and Keywords (game
    terms streamers say).
-3. Press **Make active** to use it for every channel that does not pick a format, or pick it for one channel
-   only on that channel's page.
+3. Pick it on a channel's page and turn on **Always use this format** there. With category routing off you
+   can instead press **Make active** to use it for every channel that does not pick a format; the button is
+   not shown while routing is on.
 
 A channel set to "Only when the title matches" records only while its title matches the format it uses.
 

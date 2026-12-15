@@ -448,6 +448,7 @@ async function renderClip(main, id) {
       updateDecision();
     }
     framing.refresh().catch(() => {});           // the framing panel follows the same look (removal, edits, auto previews)
+    avatar.refresh();
     const [rows, steps] = await Promise.all([get(`/publish/deliveries?clip_id=${enc}`).then((d) => list(d, 'deliveries')),
       get(`/clips/${enc}/trail`).catch(() => null)]);
     if (mine !== turn) return;
@@ -472,6 +473,7 @@ async function renderClip(main, id) {
 
   const statusSlot = h('span', {}, pill(CLIP_STATES, status));
   const framing = framingPanel(clip, enc, removed);
+  const avatar = avatarPanel(clip, enc, chName, removed, () => loadHistory());
   updateDecision();
   main.append(
     titleRow(clipName(clip, chName), h('p', {}, `${clipTitle(clip)} · ${fmtTime(clip.created_at)} · ${fmtDuration(len)} · `, statusSlot),
@@ -484,6 +486,7 @@ async function renderClip(main, id) {
           decision,
           reviewActions, reviewOut),
         framing.el,
+        avatar.el,
         h('section', { class: 'panel', 'aria-labelledby': 'dh-title' }, h('h2', { id: 'dh-title' }, 'Where it was posted'), history),
         h('section', { class: 'panel', id: 'clip-trail', 'aria-labelledby': 'wh-title' }, h('h2', { id: 'wh-title' }, 'What happened'), trail)),
       editor));
@@ -592,6 +595,99 @@ function framingPanel(clip, enc, removed) {
   }
   refresh().catch(() => {});
   return { el, refresh, stop: () => clearTimeout(timer) };
+}
+
+// The streamer's avatar: a drawn figure instead of a camera (GET /api/clips/{id} `avatar`, POST
+// /api/clips/{id}/avatar, GET /api/clips/{id}/avatar/preview). The app only suggests; a person answers once
+// for the channel, from any of its clips. Every answer names the state this page shows (`token`), so an
+// answer to an older page changes nothing.
+function avatarPanel(clip, enc, chName, removed, reload) {
+  const el = h('section', { class: 'panel', id: 'clip-avatar', 'aria-labelledby': 'av-title', hidden: true });
+  const out = h('p', { class: 'error', role: 'alert' });
+  const who = chName || 'this channel';
+  let drawn = null;                                // what the panel was last drawn for
+  let note = '';
+  let tried = null;                                // an area the person asked to see: [left, top, width, height]
+  const send = async (answer, extra = {}) => {
+    out.textContent = '';
+    try {
+      const r = await post(`/clips/${enc}/avatar`, { answer, token: clip.avatar.token, ...extra });
+      note = answer === 'look' && !r.found ? 'No avatar was found in this clip. Try another clip of this streamer, or give the area yourself below.'
+        : answer === 'confirm' ? (r.rendering ? 'Saved. This clip is being made again with the avatar on top.' : 'Saved for new clips. This clip keeps its video.') : '';
+      clip.avatar = r.avatar;
+      tried = null;
+    } catch (e) {
+      out.textContent = e.message;
+    }
+    draw();
+    await reload().catch(() => {});
+  };
+  const button = (label, help, fn, cls = 'btn small') => {
+    const b = h('button', { type: 'button', class: cls, help }, label);
+    b.addEventListener('click', busy(b, fn));
+    return b;
+  };
+  const show = (...parts) => el.replaceChildren(...parts.filter(Boolean));   // replaceChildren would print a null
+  function draw() {
+    const av = clip.avatar;
+    const gone = removed();
+    const key = JSON.stringify([av || null, gone, note, tried]);
+    if (key === drawn) return;                     // the same state: the picture is not asked for again
+    drawn = key;
+    const answered = av && (av.state === 'confirmed' || av.state === 'rejected');
+    el.hidden = !av || (gone && !answered);        // looking and confirming need the clip's files; undoing does not
+    if (el.hidden) return;
+    const title = h('h2', { id: 'av-title' }, 'Streamer\'s avatar');
+    const said = note ? h('p', { class: 'small', role: 'status' }, note) : null;
+    if (answered) {
+      const from = av.clip_id ? h('a', { href: `#/clips/${av.clip_id}`, help: 'Open the clip the answer was given on.' }, `clip ${av.clip_id}`) : 'another clip';
+      show(title, said,
+        av.state === 'confirmed'
+          ? h('p', {}, `The avatar of ${who} was confirmed on `, from, '. New clips are framed with it on top when the app finds it in them, and wait for you when it does not.')
+          : h('p', {}, `Avatar suggestions are off for ${who}: on `, from, ' the suggested figure was marked as not the streamer.'),
+        h('div', { class: 'row' }, av.state === 'confirmed'
+          ? button('Undo for this channel', 'New clips of this channel go back to the layout they had before. Videos already made stay as they are.', () => send('undo'), 'btn small ghost')
+          : button('Suggest again', 'Let the app suggest an avatar for this channel again.', () => send('undo'), 'btn small ghost')),
+        out);
+      return;
+    }
+    const box = tried || av.box || null;
+    const names = ['Left', 'Top', 'Width', 'Height'];
+    const fields = names.map((label, i) => textField({ label, type: 'number', min: 0, max: 1, step: '0.01', value: box ? box[i] : '',
+      help: 'From 0 to 1.' }));
+    fields.forEach((f) => { f.el.style.flex = '1 1 90px'; f.el.style.margin = '0'; });   // four beside each other, two on a phone
+    const given = () => fields.map((f) => Number(f.input.value));
+    const complete = () => fields.every((f) => f.input.value !== '');
+    const changed = () => complete() && (!av.box || given().some((v, i) => v !== av.box[i]));
+    const picture = box ? h('img', { alt: 'This clip framed with the avatar area on top', src: `/api/clips/${enc}/avatar/preview${tried ? `?box=${tried.join(',')}` : ''}`,
+      style: 'display: block; max-width: 100%; max-height: 60vh; margin: 8px auto; border-radius: 8px; background: #000' }) : null;
+    if (picture) picture.addEventListener('error', () => { out.textContent = 'The picture could not be made for this area. Check that it lies inside the picture.'; });
+    const tryIt = button('Show this area', 'Show this clip framed with the area you entered. Nothing is saved.', async () => {
+      if (!complete()) { out.textContent = 'Enter left, top, width and height first.'; return; }
+      out.textContent = '';
+      tried = given();
+      draw();
+    }, 'btn small ghost');
+    const yes = button(av.state === 'proposed' ? 'Yes, this is the streamer' : 'Use this area',
+      `Frame new clips of ${who} with this area on top. The app checks each clip for the avatar and holds the clip when it is not there. This clip is made again the same way if it was waiting for its layout.`,
+      () => (complete() ? send('confirm', changed() ? { box: given() } : {}) : Promise.resolve(void (out.textContent = 'Enter left, top, width and height first.'))));
+    const by = h('details', { open: av.state === 'none' && Boolean(tried || note) },   // after a look that found nothing
+      h('summary', { help: 'Enter the area that holds the avatar yourself, and see this clip framed with it before you confirm.' },
+        av.state === 'proposed' ? 'Change the area' : 'Give the area yourself'),
+      h('p', { class: 'small' }, 'The area that holds the whole avatar, head included, in shares of the picture: 0 is the left or top edge, 1 the right or bottom edge.'),
+      h('div', { class: 'row', style: 'align-items: flex-start' }, fields.map((f) => f.el)),
+      h('div', { class: 'row' }, tryIt, av.state === 'none' ? yes : null));
+    show(title, said,
+      av.state === 'proposed'
+        ? h('p', {}, `This part of the picture stays on screen and moves a little, like a drawn avatar (seen in ${av.seen[0]} of ${av.seen[1]} looks at this clip). It can also be a game character or a camera the app did not recognise, so it is only a suggestion. The picture shows this clip framed with it on top.`)
+        : h('p', {}, 'If this streamer shows a drawn avatar instead of a camera, the app can look for it in this clip. Nothing changes until you confirm.'),
+      picture,
+      h('div', { class: 'row' },
+        av.state === 'proposed' ? yes : button('Look for an avatar', 'Search this clip for a drawn figure that stays on screen. This can take a minute and changes nothing.', () => send('look')),
+        av.state === 'proposed' ? button('No, not the streamer', `Keep this clip as it is and stop suggesting avatars for ${who}. You can turn suggestions on again here.`, () => send('reject'), 'btn small ghost') : null),
+      by, out);
+  }
+  return { el, refresh: draw };
 }
 
 function postNewButton(clip, dest, refresh) {

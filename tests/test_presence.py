@@ -13,8 +13,8 @@ import numpy as np
 import pytest
 from test_edit_service import api  # noqa: F401
 
+from live_clipper import avatar_follow, postprocess, presence, render
 from live_clipper import framing_review as FR
-from live_clipper import postprocess, presence, render
 from tests.edit_util import needs_ffmpeg
 
 BOX = [0.135, 0.68, 0.17, 0.32]
@@ -110,8 +110,14 @@ def test_the_render_record_and_the_hold():
     assert render.needs_presence(pinned, win) and not render.needs_presence(SPLIT, win)
     why = "seen in 1 of 8 sampled moments"
     failed = {**pinned, "presence_check": {"matched": 1, "of": 8, "ok": False, "reason": why, "window": win,
-                                           "version": presence.VERSION}}
+                                           "version": presence.VERSION, "follow": avatar_follow.VERSION}}
     assert not render.needs_presence(failed, win) and render.needs_presence(failed, {**win, "trim_in": 1.0})
+    still = {**failed, "presence_check": {k: v for k, v in failed["presence_check"].items() if k != "follow"}}
+    assert render.needs_presence(still, win)       # checked for the still window only: looked at again
+    assert not render.needs_presence({**still, "follow": False}, win)   # unless the still window is asked for
+    assert render.needs_presence({**failed, "follow": False}, win)      # and the other way round
+    newer = {**failed, "presence_check": {**failed["presence_check"], "follow": avatar_follow.VERSION + 1}}
+    assert render.needs_presence(newer, win)                            # followed by another version
     assert "(seen in 1 of 8 sampled moments)" in FR.reason(clip(render.snapshot(failed), failed), "en")
     seen = {**pinned, "presence_check": {"matched": 7, "of": 8, "ok": True, "reason": None, "window": win,
                                          "version": presence.VERSION}}

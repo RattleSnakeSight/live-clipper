@@ -2,6 +2,8 @@
 (framing_review.repairable: no split was found, or the presence check it passed is out of date) is rendered
 once more from its saved source with its preset's pinned split, when the channel is enrolled: the preset pins
 the camera area with a presence reference (live_clipper.presence) and the channel has no layout of its own.
+The clip a person confirmed the channel's avatar on (live_clipper.avatar_find) is rendered the same way with
+the channel's layout; no other clip of that channel is.
 The presence check runs in that render (postprocess.render_video).
 
 Passed: the language goes through selection and the hand-off again, as after any render
@@ -56,11 +58,15 @@ def enrolling(layout: dict | None) -> dict | None:
 
 def pinned(engine, clip: dict) -> dict | None:
     """The preset's pinned split with its presence reference when the clip's channel is enrolled."""
-    from . import render
+    from . import avatar_find, render
 
     ch = engine.store.channel(clip["channel_id"]) or {}
-    if not render.is_legacy_default((ch.get("settings") or {}).get("layout")):
-        return None                                  # the channel's own layout frames its clips
+    own, ans = (ch.get("settings") or {}).get("layout"), (ch.get("settings") or {}).get("avatar") or {}
+    if not render.is_legacy_default(own):
+        # the channel's own layout frames its new clips; only the clip its avatar was confirmed on is
+        # rendered with it once more, unless that clip's video must stay as it is
+        mine = ans.get("state") == "confirmed" and ans.get("clip_id") == clip["id"]
+        return enrolling(own) if mine and not avatar_find.kept_as_it_is(engine, clip["id"]) else None
 
     def enrolled(preset_id=None):
         return enrolling(engine.for_clip(clip, preset_id).settings.values.get("layout"))
@@ -175,7 +181,7 @@ async def _run(engine, cid: int, lang: str) -> None:
                 _save(engine, cid, lang, attempt=1, made=None, at=round(time.time(), 3), result="pending",
                       why=None, handed=False, resumed=False, **{"for": _fv(clip, lang)})
                 store.log(f"clip {cid}: {lang} camera split not confirmed; repairing it once with the "
-                          "preset's pinned split", clip_id=cid)
+                          "pinned split", clip_id=cid)
                 rec = _rec(store.clip(cid), lang)
             old = clip.get("layout")
             store.update("clips", cid, layout=pinned(engine, clip))

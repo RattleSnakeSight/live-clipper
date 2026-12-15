@@ -136,12 +136,42 @@ def window_key(source: str, size: int, trim_in: float, duration: float) -> dict:
 
 
 def needs_presence(L, window: dict | None = None) -> bool:
-    """A pinned split with a presence reference (live_clipper.presence) not yet checked on this window."""
-    from . import presence
+    """A pinned split with a presence reference (live_clipper.presence) not yet checked on this window, or
+    checked the other way (followed or still, live_clipper.avatar_follow)."""
+    from . import avatar_follow, presence
 
     done = L.get("presence_check") or {} if isinstance(L, dict) else {}
+    how = None if isinstance(L, dict) and L.get("follow") is False else avatar_follow.VERSION
     return (isinstance(L, dict) and L.get("mode") == "split" and bool(L.get("presence"))
-            and (done.get("window") != window or done.get("version") != presence.VERSION))
+            and (done.get("window") != window or done.get("version") != presence.VERSION
+                 or done.get("follow") != how))
+
+
+def followed(L) -> dict | None:
+    """The check of a pinned split whose top panel follows its avatar (live_clipper.avatar_follow): it passed,
+    it has a path, and the layout does not ask for the still window ("follow": false)."""
+    from . import avatar_follow
+
+    chk = L.get("presence_check") if isinstance(L, dict) and pinned_split(L) and L.get("presence") else None
+    if not isinstance(chk, dict) or L.get("follow") is False or not chk.get("ok"):
+        return None
+    return chk if chk.get("follow") == avatar_follow.VERSION and chk.get("path") and chk.get("size") else None
+
+
+def follow_position(keys: list) -> tuple[str, str]:
+    """crop x and y (frame shares, as functions of the clip's time) along a followed window's path: straight
+    lines between its points, the first held before it and the last after it."""
+    keys = ([[0.0, *keys[0][1:]]] if keys[0][0] > 0 else []) + [list(k) for k in keys]
+
+    def along(i: int) -> str:
+        e = f"{keys[-1][i]:.4f}"
+        for a, b in reversed(list(zip(keys, keys[1:], strict=False))):
+            flat = abs(b[i] - a[i]) < 1e-4 or b[0] <= a[0]
+            seg = f"{a[i]:.4f}" if flat else f"{a[i]:.4f}+({b[i] - a[i]:.4f})*(t-{a[0]:.3f})/{b[0] - a[0]:.3f}"
+            e = f"if(lt(t,{b[0]:.3f}),{seg},{e})"
+        return e
+
+    return along(1), along(2)
 
 
 def needs_detection(L, window: dict | None = None) -> bool:
@@ -249,6 +279,8 @@ def snapshot(L) -> dict:
         snap["minimap"] = e["minimap"]
     elif mode == "split" and pinned_split(L):
         snap["render_window"] = render_window(e["facecam"], snap["facecam_frac"], e.get("source"))
+        if chk := followed(L):                      # what the top panel showed instead: the window along this path
+            snap["follow"] = {"version": chk.get("follow"), "size": chk["size"], "path": chk["path"]}
     if mode == "split" and (L or {}).get("mode") == "split" and L.get("presence"):   # live_clipper.presence
         chk = L.get("presence_check") or {"reason": "the check did not run"}
         snap["presence"] = {"matched": chk.get("matched", 0), "of": chk.get("of", 0), "ok": bool(chk.get("ok")),
@@ -445,7 +477,12 @@ def layout_filter(layout: dict | None, out_h: int, *, ass: str | None = None,
         src = raw.get("source") or []
         if pinned_split(layout):                    # the whole camera area, padded only if the frame cannot hold it
             wx, wy, ww, wh = render_window(raw["facecam"], float(raw.get("facecam_frac", SPLIT_FRAC)), src)
-            top = (f"[fc]crop=iw*{ww}:ih*{wh}:iw*{wx}:ih*{wy},"
+            place = f"iw*{wx}:ih*{wy}"
+            if chk := followed(layout):             # the window goes where the avatar goes
+                ww, wh = chk["size"]
+                px, py = follow_position(chk["path"])
+                place = f"x='iw*({px})':y='ih*({py})'"
+            top = (f"[fc]crop=iw*{ww}:ih*{wh}:{place},"
                    f"scale={W}:{fh}:force_original_aspect_ratio=decrease:flags=lanczos,"
                    f"pad={W}:{fh}:(ow-iw)/2:(oh-ih)/2[top];")
         else:
