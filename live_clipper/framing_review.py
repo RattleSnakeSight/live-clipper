@@ -175,7 +175,10 @@ def _reason(clip: dict, langs: list) -> str | None:
 
         why = talk_layout.verified(_record(clip, lg))
         if why:
-            return TALK_HOLD.format(why=why)
+            from . import talk_review
+
+            if not talk_review.checked(clip, lg):    # a person checked exactly this video: it may go
+                return TALK_HOLD.format(why=why)
     if stamped or not gaming(clip):
         return None
     for lg in langs:

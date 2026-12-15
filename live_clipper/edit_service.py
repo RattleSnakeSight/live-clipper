@@ -792,6 +792,29 @@ class EditService:
             e.emit("clip", {"id": cid})
             return {"checked": True}
 
+        @r.post("/api/clips/{cid}/talk-review/checked")
+        def talk_review_checked(cid: int, body: dict = Body(default={})):
+            """A person checked the talking-layout video they saw (body: lang, token from the clip page). The
+            clip then goes back through the usual selection rules; nothing is posted by this, and held
+            deliveries still wait for Post."""
+            from . import talk_review as TR
+
+            e = self._e()
+            self._usable(cid)
+            d = e.clip_dir(cid)
+            lang = str((body or {}).get("lang") or "")
+
+            def files_ok(clip):
+                name = ((clip.get("files") or {}).get("final") or {}).get(lang)
+                return bool(name) and (d / name).is_file()
+
+            if why := TR.mark_checked(e.store, cid, lang, str((body or {}).get("token") or ""), files_ok):
+                raise HTTPException(409, why)
+            if e.publisher:
+                e.publisher.on_language_ready(cid, lang)
+            e.emit("clip", {"id": cid})
+            return {"checked": True}
+
         @r.get("/api/clips/{cid}")
         def get_clip(cid: int):
             c = self._clip(cid)
@@ -803,6 +826,9 @@ class EditService:
                 if isinstance(x, dict) and x.get("srt") and (d / x["srt"]).is_file()
             }
             v["values"] = self._e().values_for(c)
+            from . import talk_review
+
+            v["talk_review"] = talk_review.view(cid, c)
             from . import avatar_find
 
             ch = self._e().store.channel(c["channel_id"]) if c.get("channel_id") else None

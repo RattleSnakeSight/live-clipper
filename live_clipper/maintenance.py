@@ -105,7 +105,19 @@ APP_SUBDIRS = ("clips", "tmp", "trash")
 TEMP_DIRS = ("clips", "tmp")  # the only places temp files are swept: the app's own subfolders of the storage dir
 TRASH_KEEP_DEFAULT_H = 168
 UNPOSTED_KEEP_H = 24      # rule expire_unposted: how long a clip that was never posted stays after it was made
+RETRY_KEEP_H = 24         # a clip waiting for an outside sender's quota retry stays this long after the cooldown
+RETRY_RESERVE_GB = 2      # default storage.retry_reserve_gb: the finished videos such clips may keep, inside the cap
+REVIEW_KEEP_H = 72        # a talking clip's new video that waits for a person's check stays this long after it was made
+REVIEW_REASON = "its finished video waits for a person's check (talk layout); its files are kept for now"
+RETRY_CACHE_S = 30        # the receipts folder is read at most this often, not once per clip
+RETRY_REASON = "an outside sender will post this clip again after a platform's daily limit; its files are kept"
+FINAL_ONLY = (RETRY_REASON, REVIEW_REASON)   # holds that need only the finished video: the original may go
 UNPOSTED_REASON = "never posted, made more than"
+AUTO_REJECTED_REASON = "rejected by the selection rules, never posted; freeing room before the disk cap"
+BELOW_THRESHOLD_REASON = ("held only because its chat spike was below the auto-post threshold, never posted; "
+                          "freeing room before the disk cap")
+BELOW_THRESHOLD = re.compile(r"chat spike [0-9.]+x is below this auto-post rule's threshold \([0-9.]+x\)")
+ROOM_BEFORE_CAP = 2 * 1024**3   # with clean_when_full, keep this much (at most a tenth of the cap) free for live work
 CYCLE_S = 60
 TOTAL_STALE_S = 5 * CYCLE_S  # admission trusts a folder total this old at most; older: no new clip
 ORIGINAL_NAME = "source.ts"
@@ -269,6 +281,8 @@ class Maintenance:
         self._plans: dict[str, dict] = {}              # previews that may still be confirmed, in memory only
         self._used: dict[str, float] = {}              # confirmations already taken, to say so on a repeat
         self.checked_at: float | None = None           # the timer's last pass (since this start)
+        self._retry_cache: tuple | None = None         # (read at, {clip: cooldown end}, clips kept, bytes kept)
+        self._review_cache: tuple | None = None        # (read at, clips with a check grace, clips kept)
 
     # --- config ---
     def config(self) -> dict:
@@ -373,6 +387,62 @@ class Maintenance:
         c = Store(self.ctx.db).clip(int(clip_id)) or {}
         return (((c.get("trigger") or {}).get("review") or {}).get("gameplay") or {}).get("state") == "rejected"
 
+    def _auto_rejected(self, clip_id) -> bool:
+        """Only the selection rules ever decided about this clip, and they rejected it in every language."""
+        return self._untouched(clip_id, lambda d: d.get("decision") == "rejected")
+
+    def _below_threshold_only(self, clip_id) -> bool:
+        """Only the selection rules ever decided about this clip, and in every language they hold it, among
+        their reasons that its chat spike was below the auto-post threshold (candidates.below_threshold). Its
+        first automatic videos may exist (nothing else was ever made from it)."""
+        return self._untouched(clip_id, lambda d: d.get("decision") == "held" and isinstance(d.get("reasons"), list)
+                               and any(isinstance(r, str) and BELOW_THRESHOLD.fullmatch(r) for r in d["reasons"]),
+                               first_videos=True)
+
+    def _untouched(self, clip_id, decision_ok, first_videos: bool = False) -> bool:
+        """A ready clip whose every language's selection decision passes decision_ok, with no finished video
+        (first_videos: only the first automatic one of each language, never edited, re-rendered or overridden),
+        no review or layout choice of a person, no edit under way or left unfinished, and no trace of posting
+        anywhere (no delivery, no publishing record, no bus-recorded delivery, no outside sender's claim,
+        settled or not, no sender receipt). Not on the no-repost list, nothing holding it. A table that is
+        missing counts as no record; any other database error counts as a record (the clip stays)."""
+        if not str(clip_id).isdigit() or self._protected(clip_id) or self._deliveries(clip_id):
+            return False
+        from .store import Store
+        c = Store(self.ctx.db).clip(int(clip_id)) or {}
+        trig, files = c.get("trigger") or {}, c.get("files") or {}
+        sel = trig.get("selection")
+        decided = (isinstance(sel, dict) and bool(sel)
+                   and all(isinstance(d, dict) and decision_ok(d) for d in sel.values()))
+        finals, versions = files.get("final") or {}, files.get("final_version") or {}
+        ov = c.get("overrides") or {}
+        window = ov.get("window") if isinstance(ov, dict) else None
+        captured = (ov == {} or (set(ov) == {"window"} and isinstance(window, dict)   # what every capture saves
+                                 and set(window) <= {"pre_roll_s", "post_roll_s"}
+                                 and all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                                         for v in window.values())))
+        # never touched by a person, with or without a video: no edit, no override beyond the capture window
+        if files.get("edit_count") or not captured or trig.get("override"):
+            return False
+        first = (isinstance(finals, dict) and isinstance(versions, dict) and bool(finals)
+                 and set(versions) <= set(finals) and all(versions.get(lg) == 1 for lg in finals))
+        made = bool(finals) or bool(versions)              # a version left behind counts as a video made
+        if (c.get("status") != "ready" or not decided or trig.get("review") or (made and not (first_videos and first))
+                or files.get("layout_chosen") or files.get("editing") or files.get("edit_incomplete")):
+            return False
+        for sql in ("SELECT 1 FROM maintenance_delivery WHERE clip_id=?", "SELECT 1 FROM publish_clips WHERE clip_id=?",
+                    "SELECT 1 FROM local_english_claims WHERE clip_id=?"):
+            try:
+                if self.ctx.db.execute(sql, (str(clip_id) if "maintenance" in sql else int(clip_id),)).fetchone():
+                    return False
+            except sqlite3.OperationalError as e:
+                if "no such table" not in str(e):      # busy, locked or anything else: keep the clip
+                    return False
+        from .publish.social import Social, clip_receipts
+        if clip_receipts(Social(self.ctx).read()[1], int(clip_id)):
+            return False                                # the sender wrote something about it
+        return not self._in_flight(clip_id)
+
     def _protected(self, clip_id) -> bool:
         """On the owner's no-repost list (publish.no_repost_clips): its media is kept as evidence and never removed
         by any cleanup. A damaged list (not a list of ids) keeps every clip until it is fixed."""
@@ -444,7 +514,7 @@ class Maintenance:
         without end."""
         rows = self._outside_claims(clip_id)
         if rows is None:
-            return ""
+            return REVIEW_REASON if self._review_grace(clip_id) else ""
         now, keep = self.clock(), self.config()["retention_days"] * 86400
         if any(r[1] and float(r[3] or 0) > now - keep for r in rows):
             return "an outside sender has claimed this clip and has not confirmed the post"
@@ -459,7 +529,139 @@ class Maintenance:
                                                                     UNPOSTED_KEEP_H * 3600)
             if since > now - span:
                 return "an outside sender may still post this clip to Instagram or TikTok"
-        return ""
+        if self._retry_kept(clip_id):                  # last: these never hide another hold
+            return RETRY_REASON
+        return REVIEW_REASON if self._review_grace(clip_id) else ""
+
+    def _review_grace(self, clip_id) -> bool:
+        """A talking clip that was rendered again (a version 2 or later) and whose new finished video waits for a
+        person's check (talk_review.pending) keeps its files for REVIEW_KEEP_H after that video was made, while
+        a destination meant for it has not got it, inside what is left of the reserve after quota retries
+        (oldest first out). Then the usual rules apply again. Not for no-repost or removed/rejected clips."""
+        if not str(clip_id).isdigit():
+            return False
+        until = self._review_until(int(clip_id))
+        if until is None:
+            return False
+        c, now = self._review_cache, self.clock()
+        if c is None or now - c[0] > RETRY_CACHE_S or int(clip_id) not in c[1]:
+            c = self._review_reserve(now)
+        return int(clip_id) in c[2]
+
+    def _review_until(self, cid: int) -> float | None:
+        """When the grace of this clip ends, or None when it has none now (see _review_grace)."""
+        from . import talk_review
+        from .store import Store
+        from .subtitle_review import gone
+
+        c = Store(self.ctx.db).clip(cid) or {}
+        if not c or gone(c) or self._protected(cid) or not self._missing_destination(cid):
+            return None
+        files = c.get("files") or {}
+        folder = self.media_dir / "clips" / str(cid)
+        made = [(folder / str(n)).stat().st_mtime for lg, n in (files.get("final") or {}).items()
+                if lg in talk_review.pending(c) and int((files.get("final_version") or {}).get(lg) or 0) >= 2
+                and n and (folder / str(n)).is_file()]
+        until = max(made) + REVIEW_KEEP_H * 3600 if made else None
+        return until if until is not None and until > self.clock() else None
+
+    def _missing_destination(self, cid: int) -> bool:
+        """A destination meant for this clip has not got it: an enabled real destination of the app, or a
+        network the outside sender owns, without a post of it."""
+        from .publish.social import NETWORKS, Social, confirmed
+
+        hb = Social(self.ctx).read()[1]
+        try:
+            rows = self.ctx.db.execute("SELECT provider FROM publish_destinations WHERE enabled=1").fetchall()
+        except sqlite3.OperationalError as e:
+            if "no such table" not in str(e):
+                return True                             # cannot tell: keep it
+            rows = []
+        owned = Social._named(hb)
+        meant = {r[0] for r in rows if r[0] not in (TEST_DEST, "test", "sandbox", "")} | owned
+        posted = {r["provider"] for r in self._deliveries(cid) if r["status"] in SENT}
+        posted |= {n for n in confirmed(hb, cid) if n in NETWORKS}
+        return bool(meant - posted)
+
+    def _review_reserve(self, now: float) -> tuple:
+        """(now, clips with a grace now, clips kept inside the reserve) from one pass over recent clips."""
+        candidates = []
+        for (cid,) in self.ctx.db.execute(
+                "SELECT id FROM monitor_clips WHERE status='ready' AND updated_at > ?", (now - REVIEW_KEEP_H * 3600,)):
+            until = self._review_until(int(cid))
+            if until is not None:
+                candidates.append((until, int(cid)))
+        left = self.retry_budget() - self.retry_reserved()
+        kept = set()
+        for _until, cid in sorted(candidates, reverse=True):
+            size = self._final_bytes(cid)
+            if size and size <= left:
+                kept.add(cid)
+                left -= size
+        self._review_cache = (now, {c for _u, c in candidates}, kept)
+        return self._review_cache
+
+    def _retry_kept(self, clip_id) -> bool:
+        """The sender's receipt says a platform refused this clip for a time-limited quota and it will be tried once
+        more (publish.social.retry_of, read now for this clip): its files stay until RETRY_KEEP_H after that cooldown
+        ends, inside a reserve of storage.retry_reserve_gb for the finished videos of all such clips (the latest
+        cooldowns first; a clip without its finished video counts nothing and is not kept). The reserve is worked
+        out from one read of the receipts folder at most every RETRY_CACHE_S. Spent, cancelled or posted keeps
+        nothing."""
+        from .publish.social import Social, retry_of
+
+        now = self.clock()
+        hb = Social(self.ctx).read()[1]
+        until = retry_of(hb, int(clip_id), now) if str(clip_id).isdigit() else None
+        c = self._retry_cache
+        if until is None or until + RETRY_KEEP_H * 3600 <= now:
+            if c is not None and int(clip_id) in c[2]:
+                self._retry_cache = None               # released: its room goes back to the others at once
+            return False
+        # Kept by a fresh index whose entry for this clip is still the same: no read. Anything else (no index, an
+        # old one, a new or changed receipt, or a clip the index left over the reserve) is decided on a new read
+        # of the folder; only retry clips ever get here, so that is a few reads per pass, not one per clip.
+        if c is not None and now - c[0] <= RETRY_CACHE_S and c[1].get(int(clip_id)) == until and int(clip_id) in c[2]:
+            return True
+        return int(clip_id) in self._reserve(hb, now)[2]
+
+    def _reserve(self, hb, now: float) -> tuple:
+        """(now, {clip: cooldown end}, clips kept, bytes kept) from one read of the receipts folder, remembered."""
+        from .publish.social import retries
+
+        index = retries(hb, now)
+        budget = self.retry_budget()
+        kept, used = set(), 0
+        for _end, cid in sorted(((u, c) for c, u in index.items() if u + RETRY_KEEP_H * 3600 > now), reverse=True):
+            size = self._final_bytes(cid)
+            if size and used + size <= budget:
+                kept.add(cid)
+                used += size
+        self._retry_cache = (now, index, kept, used)
+        return self._retry_cache
+
+    def retry_budget(self) -> int:
+        return int(float(self.ctx.settings.get("storage.retry_reserve_gb", RETRY_RESERVE_GB)) * GB)
+
+    def retry_reserved(self) -> int:
+        """Bytes of finished videos kept for quota retries now (read again when the last look is old)."""
+        from .publish.social import Social
+
+        c, now = self._retry_cache, self.clock()
+        if c is None or now - c[0] > RETRY_CACHE_S:
+            c = self._reserve(Social(self.ctx).read()[1], now)
+        return c[3]
+
+    def _final_bytes(self, clip_id: int) -> int:
+        """Bytes of the clip's finished videos (final_*.mp4 in its recorded folder, or its recorded file); 0 when
+        there is none."""
+        row = self.ctx.db.execute("SELECT unit_path FROM maintenance_clip WHERE clip_id=? AND state='kept'",
+                                  (str(clip_id),)).fetchone()
+        unit = Path(row[0]) if row else None
+        if unit is None or not unit.exists():
+            return 0
+        files = unit.glob("final_*.mp4") if unit.is_dir() else [unit]
+        return sum(_size(f) for f in files if f.is_file())
 
     def _unposted_done(self, clip_id) -> bool:
         """A clip that was never posted and that nothing waits for: no delivery open or waiting, no hold."""
@@ -615,7 +817,11 @@ class Maintenance:
         if not c or self.ctx.db.execute("SELECT 1 FROM maintenance_clip WHERE clip_id=? AND state='kept'",
                                         (cid,)).fetchone():
             return                                     # another folder of this clip is still kept: it has its files
-        if not (c.get("trigger") or {}).get("media_removed"):
+        note = (c.get("trigger") or {}).get("media_removed")
+        # A removal this app performed replaces a "not found" note: a scan that ran while the folder was being
+        # deleted (release_clip, between the removal and its record) saw it gone and noted it as missing.
+        if not note or (known and not missing and isinstance(note, dict) and note.get("missing")):
+            clips.merge_json("clips", int(cid), "trigger", {"media_removed": None})
             clips.merge_json("clips", int(cid), "trigger", {"media_removed": {
                 "at" if known else "found_at": self.clock(), "why": why, "bytes": freed,
                 **({"missing": True, "was": c["status"]} if missing else {})}})
@@ -872,6 +1078,11 @@ class Maintenance:
         gone = set()                                   # folders an age rule already deletes in this pass
         if "expire_posted" in cfg["rules"]:
             for u in posted:
+                if (u["posted_at"] + cfg["retention_days"] * 86400 <= now and hold(u) in FINAL_ONLY
+                        and u["original"]):              # kept for a retry or a check: only its finished video
+                    acts.append(Action("delete_original", str(u["original"][0]), u["clip_id"], u["original"][1],
+                                       f"posted more than {cfg['retention_days']:g} days ago; kept for a retry"))
+                    freed += u["original"][1]
                 if (u["posted_at"] + cfg["retention_days"] * 86400 <= now and not hold(u)
                         and not alien(u["clip_id"], u["path"])):
                     why = f"posted more than {cfg['retention_days']:g} days ago"
@@ -888,6 +1099,27 @@ class Maintenance:
                     acts.append(Action("delete_clip", str(u["path"]), u["clip_id"], u["bytes"],
                                        f"{UNPOSTED_REASON} {UNPOSTED_KEEP_H} hours"))
                     gone.add(u["path"])
+        # Before the disk cap (only with the disk-cap rule), some never-posted clips nobody decided about go
+        # first, oldest first, until usage is ROOM_BEFORE_CAP (at most a tenth of the cap) under the cap, so
+        # live work keeps its room: those the selection rules rejected, then, where the owner ticked it
+        # (shed_below_threshold), those held only because their chat spike was below the auto-post threshold.
+        # The cap steps below (trash, originals, posted clips) still start at the cap itself.
+        if "clean_when_full" in cfg["rules"]:
+            room = cfg["cap_bytes"] - min(ROOM_BEFORE_CAP, cfg["cap_bytes"] // 10)
+            over = sc["total"] - freed - sum(a.bytes for a in acts if a.action == "delete_clip") - room
+            tiers = [(self._auto_rejected, AUTO_REJECTED_REASON)]
+            if "shed_below_threshold" in cfg["rules"]:
+                tiers.append((self._below_threshold_only, BELOW_THRESHOLD_REASON))
+            for eligible, why in tiers:
+                for u in sorted(sc["units"], key=lambda u: u["made"]):
+                    if over <= 0:
+                        break
+                    if (u["posted_at"] is None and u["path"] not in gone and not u.get("shared", True)
+                            and not u.get("busy", True) and eligible(u["clip_id"])
+                            and not alien(u["clip_id"], u["path"])):
+                        acts.append(Action("delete_clip", str(u["path"]), u["clip_id"], u["bytes"], why))
+                        gone.add(u["path"])
+                        over -= u["bytes"]
         posted = [u for u in posted if u["path"] not in gone]
         freed += sum(a.bytes for a in acts if a.action == "delete_clip")
         need = max(sc["total"] - freed - cfg["cap_bytes"], cfg["crit"] - sc["free"])
@@ -905,7 +1137,10 @@ class Maintenance:
                 remaining = {u["path"]: u["bytes"] for u in posted}
                 if cfg["clean_first"] == "originals":
                     for u in posted:
-                        if short() and u["original"] and not hold(u):
+                        # a quota retry needs only the finished video: its original may go when space is short
+                        if (short() and u["original"] and hold(u) in ("", *FINAL_ONLY)
+                                and not any(x.action == "delete_original" and x.path == str(u["original"][0])
+                                            for x in acts)):
                             acts.append(Action("delete_original", str(u["original"][0]), u["clip_id"],
                                                u["original"][1], "disk cap reached"))
                             freed_extra[0] += u["original"][1]
@@ -1016,6 +1251,12 @@ class Maintenance:
         if a.action == "delete_clip" and a.reason.startswith(UNPOSTED_REASON):
             if not self._unposted_done(a.clip_id):
                 return "it was posted since, or a delivery or a sender still needs it"
+        elif a.action == "delete_clip" and a.reason == AUTO_REJECTED_REASON:
+            if not self._auto_rejected(a.clip_id):
+                return "it is no longer a clip only the selection rules rejected"
+        elif a.action == "delete_clip" and a.reason == BELOW_THRESHOLD_REASON:
+            if "shed_below_threshold" not in self.config()["rules"] or not self._below_threshold_only(a.clip_id):
+                return "it is no longer a clip held only below the auto-post threshold"
         elif self.posted_at(a.clip_id) is None and not (asked and self._removable(a.clip_id)):
             return "it is not (or no longer) fully posted or rejected"
         p = Path(a.path)                               # an original is judged by the folder that holds it
@@ -1025,8 +1266,8 @@ class Maintenance:
             return "it is being rendered now"
         if self.publisher_holds(a.clip_id):
             return "an upload of this clip may still need its files"
-        if why := self._external_hold(a.clip_id):
-            return why
+        if (why := self._external_hold(a.clip_id)) and not (a.action == "delete_original" and why in FINAL_ONLY):
+            return why                                 # a retry or a check needs only the finished video
         if a.reason.startswith("posted more than") and (      # a cross-post since the plan restarts the keep time
                 self.posted_at(a.clip_id) or 0) + self.config()["retention_days"] * 86400 > self.clock():
             return "it was posted again since this cleanup was planned"
@@ -1324,6 +1565,8 @@ class Maintenance:
                           "other": other},
             "protected_bytes": sc["protected_bytes"],
             "kept_posted_bytes": max(0, sc["kept_bytes"] - sc["protected_bytes"]), "automatic": self._automatic(sc),
+            "retry_reserved_bytes": self.retry_reserved(),   # finished videos kept for a sender's quota retry
+            "retry_reserve_bytes": self.retry_budget(), "retry_keep_hours": RETRY_KEEP_H,
             "retention_days": cfg["retention_days"], "clean_first": cfg["clean_first"],
             "rules": sorted(cfg["rules"]), "health": self.health(sc),
             "next_cleanup": [a.public(cfg["dir"]) for a in self.plan(sc)][:20],

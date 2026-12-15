@@ -50,6 +50,10 @@ AROUND = "people on more than one side of the board: the whole picture, for a pe
 CROWD = "more than two people on camera: all shown, for a person"
 MIXED = "another picture shows during this part: for a person"
 INVALID = "its layout values are missing or invalid"
+# warnings a person may clear by looking at the video (talk_review), and the kinds a part with one of them may
+# have; a missing or invalid layout or an incomplete analysis is never cleared that way
+CHECKABLE = (RIGHTS, OVERLAY_SHOWN, HOST_FLAG, NOBODY, AROUND, CROWD, MIXED)
+CHECKABLE_KINDS = (*POSTABLE, "reaction", "wide")
 SCENE = 15.0  # mean grey change (0-255) of the whole picture, frame to frame, that may be a change of scene
 
 
@@ -692,10 +696,10 @@ def _num(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
-def verified(snap: dict | None) -> str | None:
+def verified(snap: dict | None, flags_ok: bool = False) -> str | None:
     """None when the per-render record of a finished video proves a verified talk layout covering the whole
     rendered cut (parts back to back from 0 to its length, each a postable kind with an empty warning list),
-    else why not."""
+    else why not. flags_ok: warnings a person has checked (talk_review) do not count; nothing else changes."""
     if not isinstance(snap, dict) or snap.get("mode") != "talk":
         return "its video was not made with a talk layout"
     if snap.get("talk_version") != VERSION:
@@ -711,9 +715,10 @@ def verified(snap: dict | None) -> str | None:
             return f"the parts leave a gap or overlap at {at:.2f} s"
         if not isinstance(p.get("flags"), list):
             return "a part has no record of its warnings"
-        if p["flags"]:
+        checkable = flags_ok and p.get("kind") in CHECKABLE_KINDS and all(f in CHECKABLE for f in p["flags"])
+        if p["flags"] and not checkable:
             return f"a part ({p.get('kind')}) needs a person: " + "; ".join(map(str, p["flags"][:2]))
-        if p.get("kind") not in POSTABLE:
+        if p.get("kind") not in POSTABLE and not (checkable and p["flags"]):
             return f"a part ({p.get('kind')}) is not a verified layout"
         at = float(p["end"])
     if abs(at - dur) > 0.05:

@@ -444,6 +444,8 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
                 "over_cap": False, "breakdown": {"clips": 30 * 1024**3 - freed, "trash": 1024**3,
                                                  "temporary": 2 * 1024**3, "other": 5 * 1024**3},
                 "protected_bytes": 4 * 1024**3, "kept_posted_bytes": 26 * 1024**3 - freed,
+                "retry_reserved_bytes": store.get("retry_reserved", 0), "retry_reserve_bytes": 2 * 1024**3,
+                "retry_keep_hours": 24,
                 "automatic": {"every_s": 60, "checked_at": NOW, "last_removed_at": NOW - 3600 if freed else None,
                               "next_due_at": NOW + 7200, "waiting": 3},
                 "retention_days": a["storage.retention_days"],
@@ -820,12 +822,24 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
         save()
         return {**out, "avatar": AV.view(c, ch)}
 
+    @app.post("/api/clips/{cid}/talk-review/checked")
+    def talk_review_checked(cid: int, body: dict = Body(default={})):
+        """A person checked the talking-layout video they saw: the token must name the video shown."""
+        r = store.get("talk_review", {}).get(str(cid), {}).get(body.get("lang") or "")
+        if not r or r["token"] != body.get("token"):
+            raise HTTPException(409, "This video changed since you opened the page (a new render or an edit). "
+                                     "Look at it again, then mark it as checked.")
+        r["pending"] = False
+        save()
+        return {"checked": True}
+
     @app.get("/api/clips/{cid}")
     def get_clip(cid: int):
         c = clip(cid)
         base = presets.get(c["preset_id"]) or P.shipped()
         return {**c, "srt": {lg: SRT for lg, x in c["captions"].items() if x.get("srt")},
                 "values": P.merge(base, c.get("overrides")), "avatar": AV.view(c, avatar_channel(c)),
+                "talk_review": store.get("talk_review", {}).get(str(cid), {}),
                 "subtitle_review": {"pending": SR.pending(c), "token": SR.token(c), "findings": SR.shown(c),
                                     "has_video": bool(c["files"].get("final"))}, "posting": posting(c)}
 
