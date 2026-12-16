@@ -88,8 +88,16 @@ def test_eligibility_guards(e):
     assert S.why_not(e.settings, e.clip(Q, duration=None), "en", "x", cfg) == "unknown length"
 
 
+def fixed_seed(e, seed="fixed-test-seed"):
+    """The real arm function with a known seed, so a test never depends on the run's own random seed."""
+    from live_clipper.db import KV
+    KV(e.db, "settings_kv").set(S.KEY, {**S.config(e.db), "seed": seed})
+
+
 def test_arms_are_frozen_per_moment_and_renders_are_recorded_by_digest(e, tmp_path):
     S.switch(e.db, True, "ig-main")
+    fixed_seed(e)
+    assert {S.arm("fixed-test-seed", f"m{i}") for i in range(1, 13)} == {"variant", "control"}
     with pytest.raises(ValueError):
         S.switch(e.db, True, "ig-other")                      # profile cannot change once started
     seen = {}
@@ -109,11 +117,16 @@ def test_arms_are_frozen_per_moment_and_renders_are_recorded_by_digest(e, tmp_pa
     assert len(row["sha256"]) == 64 and "?" not in row["headline"] and row["version"] == 1
 
 
-def study_world(e, tmp_path, n, arms_hold, monkeypatch, cap=3):
-    """n eligible clips rendered and posted 1 h apart on one profile; arms_hold(arm) gives the 72 h hold."""
+def study_world(e, tmp_path, n, arms_hold, monkeypatch, cap=3, arms=None):
+    """n eligible clips rendered and posted 1 h apart on one profile; arms_hold(arm) gives the 72 h hold.
+    Arms alternate by moment (or follow `arms`), and every post falls in one band, so pairing does not depend
+    on the run's random seed or the machine's time zone."""
     monkeypatch.setattr(S, "CAP", cap)
     monkeypatch.setattr(S, "SIGN_FLIPS", 999)
     monkeypatch.setattr(S, "BOOTSTRAP", 499)
+    monkeypatch.setattr(S, "BAND_H", 10 ** 6)
+    order = arms or (lambda i: ("variant", "control")[i % 2])
+    monkeypatch.setattr(S, "arm", lambda seed, moment: order(int(moment.lstrip("m"))))
     S.switch(e.db, True, "ig-main")
     receipts, readings = [], []
     for i in range(n):
@@ -145,6 +158,13 @@ def test_pairs_are_blind_stored_and_the_cap_closes_the_study(e, tmp_path, monkey
     stored = e.store.q("SELECT * FROM learn_study_pairs")
     assert S.report(e.store)["pairs_formed"] == len(stored)          # never re-formed
     assert S.before(e, e.clip(Q), "en", "what a play") == (None, None)   # closed: no variants
+
+
+def test_same_arm_pairs_are_concordant_and_never_analysed(e, tmp_path, monkeypatch):
+    study_world(e, tmp_path, 8, lambda arm: 0.5, monkeypatch, cap=3, arms=lambda i: "control")
+    rep = S.report(e.store)
+    assert rep["discordant_pairs"] == 0 and rep["concordant_pairs"] == 4 and rep["state"] == "awaiting"
+    assert not rep["closed"]
 
 
 def test_success_needs_the_goal_and_the_guards(e, tmp_path, monkeypatch):
