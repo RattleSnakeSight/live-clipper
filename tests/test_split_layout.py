@@ -268,7 +268,12 @@ def test_the_decision_is_stored_once_and_every_render_records_what_it_used(fx, t
     rec = c["files"]["final_layout"]["en"]["1"]
     assert rec["mode"] == "split" and rec["requested"] == "auto" and rec["layout_version"] == render.LAYOUT_VERSION
     assert rec["facecam_frac"] == render.SPLIT_FRAC and rec["fallback"] is None and rec["confidence"] >= 0.6
-    assert set(rec) == {"layout_version", "requested", "mode", "facecam", "facecam_frac", "fallback", "confidence"}
+    assert set(rec) == {"layout_version", "requested", "mode", "facecam", "facecam_frac", "fallback", "confidence",
+                        "facts"}
+    from live_clipper import winners  # the only addition: numeric facts for learning, no words
+
+    assert set(rec["facts"]) == set(winners.FACTS)
+    assert all(v is None or type(v) in (bool, int, float) for v in rec["facts"].values())
     st_ = probe_all(d / "final_en.mp4")
     assert (st_["video"]["width"], st_["video"]["height"]) == (1080, 1920)
     monkeypatch.setattr(facecam, "detect", lambda *a, **k: (_ for _ in ()).throw(AssertionError("re-detected")))

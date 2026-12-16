@@ -239,6 +239,20 @@ def features(settings, clip: dict) -> tuple[dict, list, list]:
     return f, labels, missing
 
 
+FACTS = ("duration_s", "opening_question", "opening_reaction", "spoken_question", "spoken_reaction",
+         "words_per_s", "chat_spike_ratio", "chatters", "payoff_at_s")
+
+
+def facts(settings, clip: dict) -> dict | None:
+    """The numeric and yes/no part of features(): no words, subtitles or chat. Kept with each finished render
+    so learning still has it after the clip's files are cleaned up. None when it cannot be read."""
+    try:
+        f = features(settings, clip)[0]
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    return {k: f.get(k) for k in FACTS}
+
+
 def _render_layouts(files: dict) -> dict:
     """Keep small render facts by final language and media version. Old or unknown snapshot schemas stay
     unknown."""

@@ -422,6 +422,80 @@ def cmd_agent(args) -> int:
         return 0
 
 
+def _learning():
+    """The app's own database (migrated, safe while the app runs) and its clip settings."""
+    from .config import Settings
+    from .db import KV, Database
+    from .store import Store
+
+    paths = get_paths()
+    db = Database(paths.db_file)
+    db.migrate()
+    return Store(db), Settings.from_kv(KV(db, "settings_kv"), paths.media)
+
+
+def cmd_metrics(args) -> int:
+    from . import post_metrics
+
+    store, _ = _learning()
+    try:
+        out = post_metrics.import_file(store.db, Path(args.file), dry_run=args.dry_run)
+    except (OSError, ValueError) as exc:
+        print(f"Could not read {args.file}: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(out, indent=2))
+    return 0
+
+
+def _study(store, args) -> int:
+    from . import openings_study, post_metrics
+
+    changes = [x for x in ("on", "off", "receipts") if getattr(args, x)]
+    if len(changes) > 1 or (args.dry_run and not args.receipts) or (args.dry_run and len(changes) > 1):
+        print("use one of --on, --off or --receipts at a time; --dry-run goes only with --receipts",
+              file=sys.stderr)
+        return 2
+    try:
+        if args.on or args.off:
+            openings_study.switch(store.db, bool(args.on), args.profile or "", args.language)
+        if args.receipts:
+            out = post_metrics.import_file(store.db, Path(args.receipts), dry_run=args.dry_run, receipt=True)
+            print(json.dumps(out, indent=2))
+    except (OSError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    print(json.dumps(openings_study.report(store, form=not args.dry_run), indent=2))
+    return 0
+
+
+def cmd_learn(args) -> int:
+    from . import learning_loops
+
+    if args.action == "loops":
+        for lp in learning_loops.LOOPS:
+            print(f"{lp.id:22} {lp.primary:10} {'described only ' if lp.exploratory else ''}{lp.question}")
+        return 0
+    store, settings = _learning()
+    if args.action == "study":
+        return _study(store, args)
+    if args.action == "change":
+        if not args.loop or not args.what:
+            print("learn change needs --loop and --what", file=sys.stderr)
+            return 2
+        from .post_metrics import _time
+        try:
+            since = _time(args.since) if args.since else None
+            cid = learning_loops.record_change(store, args.loop, args.what, since)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(f"Recorded change #{cid}; later snapshots judge it (nothing in the app was changed).")
+        return 0
+    report = learning_loops.snapshot(store, settings, save=not args.no_save)
+    print(json.dumps(report, indent=2, default=str) if args.json else learning_loops.render(report))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="live-clipper", description="Local live-stream clipper.")
     p.add_argument("--home", help="data folder to use (same as setting LIVE_CLIPPER_HOME)")
@@ -470,6 +544,31 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--max-wait", type=float, default=0,
                    help="serve: stop after this many seconds without a request")
     s.set_defaults(func=cmd_agent)
+    s = sub.add_parser("metrics", help="import post performance readings from a local CSV or JSON-lines file",
+                       description="import: read a local file of post readings (see the guide page Learning "
+                                   "from your posts). Nothing is fetched; rows are added, never overwritten.")
+    s.add_argument("action", choices=["import"])
+    s.add_argument("file", help="CSV with a header row, or JSON lines")
+    s.add_argument("--dry-run", action="store_true", help="check and count, write nothing")
+    s.set_defaults(func=cmd_metrics)
+    s = sub.add_parser("learn", help="learning loops: what goes with better posts on your accounts",
+                       description="report: run every loop and save a snapshot. change: record a change you "
+                                   "made so later snapshots judge it. loops: list the loops. study: the "
+                                   "opt-in openings study (on, off, receipts, status). Only study --on "
+                                   "changes what the app renders.")
+    s.add_argument("action", choices=["report", "change", "loops", "study"])
+    s.add_argument("--json", action="store_true", help="report: the whole snapshot as JSON")
+    s.add_argument("--no-save", action="store_true", help="report: do not store this snapshot")
+    s.add_argument("--loop", help="change: the loop it belongs to (see learn loops)")
+    s.add_argument("--what", help="change: what you changed, in your words")
+    s.add_argument("--since", help="change: when it took effect (ISO-8601 with a time zone; default now)")
+    s.add_argument("--on", action="store_true", help="study: start the openings study (needs --profile)")
+    s.add_argument("--off", action="store_true", help="study: stop assigning at once")
+    s.add_argument("--profile", help="study: the Instagram profile label used in receipts")
+    s.add_argument("--language", default="en", help="study: the clips' and profile's language (en)")
+    s.add_argument("--receipts", help="study: import confirmed post receipts (CSV or JSON lines)")
+    s.add_argument("--dry-run", action="store_true", help="study --receipts: check and count, write nothing")
+    s.set_defaults(func=cmd_learn)
     sub.add_parser("version").set_defaults(func=lambda a: print(__version__) or 0)
     args = p.parse_args(argv)
     if args.home:
