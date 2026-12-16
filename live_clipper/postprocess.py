@@ -154,6 +154,44 @@ def _get_captioner(engine):
     return engine.captioner
 
 
+
+def _study_before(engine, clip: dict, lang: str, usual):
+    """The openings study's headline for this render, if any (it never blocks or fails a render)."""
+    from . import openings_study
+    try:
+        return openings_study.before(engine, clip, lang, usual)
+    except Exception as e:                      # noqa: BLE001  the study is optional; the render is not
+        log.warning("openings study skipped for clip %s: %s", clip.get("id"), e)
+        return None, None
+
+
+async def _study_after(engine, note, path, version) -> None:
+    from . import openings_study
+    if not note:
+        return
+    try:                                        # hashing the file happens off the event loop
+        await asyncio.to_thread(openings_study.after, engine.store, note, path, int(version))
+    except Exception as e:                      # noqa: BLE001
+        log.warning("openings study render not recorded: %s", e)
+
+
+def _render_record(engine, clip: dict, layout) -> dict:
+    """What THIS render used, immutable per media version, plus small numeric facts about the clip (no words
+    or media) for learning from posts after the files are cleaned up. The facts never block a render."""
+    from .openings_study import folder
+    from .render import snapshot
+    from .winners import facts
+    snap = snapshot(layout)
+    try:
+        found = facts(folder(engine, clip), clip)
+    except Exception as e:                      # noqa: BLE001  facts are optional; the render is not
+        log.warning("render facts skipped for clip %s: %s", clip.get("id"), e)
+        found = None
+    if found:
+        snap["facts"] = found
+    return snap
+
+
 async def run_ffmpeg(args: list[str], cwd: str | None = None, *, boost: bool = False) -> tuple[int, str]:
     from .proc import LOW_PRIO, niced
     args = thread_limited_args(args, boost=boost)
@@ -352,6 +390,8 @@ async def _render_final(engine, clip_id: int, lang: str, notify: bool = True) ->
     out = engine.clip_dir(clip_id) / f"final_{lang}.mp4"
     t0 = time.time()
     title = (clip["captions"].get(lang) or {}).get("title") or clip["title"] or None
+    swap, study = _study_before(engine, clip, lang, title)
+    title = swap or title
     try:
         rc, err = await render_video(engine, clip, out, height=engine.settings.final_height, lang=lang, title=title)
     except asyncio.CancelledError:
@@ -375,8 +415,8 @@ async def _render_final(engine, clip_id: int, lang: str, notify: bool = True) ->
         files.setdefault("final", {})[lang] = out.name
         fv = files.setdefault("final_version", {})
         fv[lang] = int(fv.get(lang, 0)) + 1         # media version: lets publishing tell edited clips apart
-        from .render import snapshot  # what THIS render used, immutable per media version
-        files.setdefault("final_layout", {}).setdefault(lang, {})[str(fv[lang])] = snapshot(clip["layout"])
+        files.setdefault("final_layout", {}).setdefault(lang, {})[str(fv[lang])] = _render_record(
+            engine, clip, clip["layout"])
         caps = c["captions"]
         caps.setdefault(lang, {})["final_status"] = "ready"
         caps[lang].pop("final_error", None)
@@ -387,6 +427,7 @@ async def _render_final(engine, clip_id: int, lang: str, notify: bool = True) ->
         else:
             caps[lang]["fit"] = fitted
         store.update("clips", clip_id, files=files, captions=caps)
+    await _study_after(engine, study, out, fv[lang])
     engine.emit("clip", {"id": clip_id})
     if notify:
         _notify(engine, clip_id, [lang])
@@ -1132,8 +1173,8 @@ async def apply_edit(engine, clip_id: int, *, layout: dict | None = None, trim: 
             if f"final_{lang}.mp4" in outs:
                 files.setdefault("final", {})[lang] = f"final_{lang}.mp4"
                 fv[lang] = int(fv.get(lang, 0)) + 1
-                from .render import snapshot
-                files.setdefault("final_layout", {}).setdefault(lang, {})[str(fv[lang])] = snapshot(new["layout"])
+                files.setdefault("final_layout", {}).setdefault(lang, {})[str(fv[lang])] = _render_record(
+                    engine, new, new["layout"])
         files["edit_count"] = int(files.get("edit_count", 0)) + 1
         if layout is not None:                    # a person's layout: never replaced automatically (layout_repair)
             files["layout_chosen"] = True

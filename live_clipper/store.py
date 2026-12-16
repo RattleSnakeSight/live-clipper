@@ -24,6 +24,7 @@ import time
 from typing import Any
 
 from . import formats as _formats  # noqa: F401  (select_* tables the selection resolver reads)
+from . import post_metrics as _post_metrics  # noqa: F401  (learn_* tables of imported post readings)
 from . import presets as _presets  # noqa: F401  (edit_presets)
 from .db import Database, register_migrations
 from .publish import store as _publish_store  # noqa: F401  (publish_* tables behind the delivery views)

@@ -490,3 +490,53 @@ A post on the test destination also says published. It is marked as a test and i
 - Connecting, reconnecting or checking an account never retries a delivery that is waiting on "Check the
   account", and never clears what the app remembers about earlier posts.
 - With notifications on, you are told when a clip is published.
+
+## Learning from your posts
+
+The app can compare your own posts to find what goes with better results on each account: posting hour, clip
+length, chat spike, layout, camera, how quickly a moment was posted and more. It only reads numbers you give
+it, and it changes nothing in the app.
+
+Export your posts' numbers (views, likes, comments, shares, retention and so on) to a CSV file with a header
+row, one row per post per reading time. Each row needs the platform, the time the numbers were read (with its
+time zone), and the post's ID, link or clip number. A blank number means unknown, never zero. Then import the
+file and ask for a report:
+
+```text
+live-clipper metrics import readings.csv --dry-run
+live-clipper metrics import readings.csv
+live-clipper learn report
+```
+
+How to read the report:
+
+- Each finding belongs to one account. It is an association, not a cause, and it says what it could not
+  control. A finding is shown only when enough different moments from at least two streamers on at least two
+  days support it, after a correction for testing many questions at once.
+- The report counts what it could not use, such as posts without numbers or without a publication time, and
+  lists what to do next.
+- Importing the same file again adds nothing. A corrected number is kept as a new reading, never written over
+  the old one.
+
+When you change something because of a finding, record it, and later reports tell you whether the posts after
+it did better or worse on that account. The suggestion (keep it, undo it, keep collecting) is for you to act
+on:
+
+```text
+live-clipper learn change --loop post_hour --what "post in the evening"
+```
+
+`live-clipper learn loops` lists every question the report asks.
+
+The openings study is an opt-in test of one idea: does a question someone actually says in the clip, used word
+for word as the headline, keep more Instagram viewers past the first three seconds than the usual headline? It
+is off unless you turn it on. While it runs, eligible clips get either headline by a fixed coin flip; nothing
+else in the video, the selection or the posting changes. It stops by itself after 30 comparable pairs of posts,
+or when you turn it off, and the report shows the result with its uncertainty:
+
+```text
+live-clipper learn study --on --profile "my instagram"
+live-clipper learn study --receipts confirmed-posts.csv
+live-clipper learn study
+live-clipper learn study --off
+```
