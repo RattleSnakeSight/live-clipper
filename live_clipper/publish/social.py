@@ -17,6 +17,9 @@ says and what it has confirmed:
   one of its networks is not cooling down, the app starts that clip's own first automatic English YouTube upload in
   the same whole UTC minute, counted from when the delivery was created (Publisher._together_at), so both go out
   together. Without the field, or with any other value, nothing waits.
+- pages (optional; publish/pages.py): `brands` ([{id, name, main, accounts {network: account}}], what the service
+  shows) and `pages` ({page id: {issue, networks, published}}, what the sender does with each page now). Both are
+  believed only while the sender runs. A page can post to YouTube; for the main accounts the app does that itself.
 Ownership is kept apart from liveness. The networks the sender's file names (`owns`, else `networks`; a list), verified
 or not, are recorded in app_state `social.owned` the first time they are seen, and from then on the app does not send
 them (Publisher.block_reason) whatever the file says later: stale, broken, wrong types or gone. Verification and
@@ -40,7 +43,9 @@ from urllib.parse import urlsplit
 
 log = logging.getLogger(__name__)
 
-NETWORKS = ("instagram", "tiktok")
+NETWORKS = ("instagram", "tiktok")                      # what the sender posts for the main accounts
+RECEIPT_NETWORKS = (*NETWORKS, "youtube")              # what it can post for a page (publish/pages.py)
+BRANDS_MAX = 100
 ROUTES = ("metricool", "direct")
 SENDER = "metricool"
 # The sender writes its heartbeat once per pass: about every 20 s, every 300 s while it is halted. 3 x 300 s, so a
@@ -60,11 +65,13 @@ NEEDS = [
     "permission.",
     "None of this is needed to use the app: skip it and connect Instagram and TikTok directly, or post to YouTube only.",
 ]
-HOSTS = {"instagram": ("instagram.com", "www.instagram.com"), "tiktok": ("tiktok.com", "www.tiktok.com")}
+HOSTS = {"instagram": ("instagram.com", "www.instagram.com"), "tiktok": ("tiktok.com", "www.tiktok.com"),
+         "youtube": ("youtube.com", "www.youtube.com")}
 # one post, not a homepage or a profile: /p/<code>/, /reel/<code>/ (either after /<username>/), /reels/<code>/;
-# /@<user>/video/<digits>, /@<user>/photo/<digits>
+# /@<user>/video/<digits>, /@<user>/photo/<digits>; /shorts/<code>
 POST_PATH = {"instagram": re.compile(r"/(?:(?:[A-Za-z0-9._]+/)?(?:p|reel)|reels)/[A-Za-z0-9_-]+/?"),
-             "tiktok": re.compile(r"/@[A-Za-z0-9._]+/(?:video|photo)/[0-9]+/?")}
+             "tiktok": re.compile(r"/@[A-Za-z0-9._]+/(?:video|photo)/[0-9]+/?"),
+             "youtube": re.compile(r"/shorts/[A-Za-z0-9_-]{11}/?")}
 
 
 def _epoch(v) -> float | None:
@@ -72,6 +79,14 @@ def _epoch(v) -> float | None:
         return datetime.fromisoformat(v).timestamp()
     except (TypeError, ValueError, OverflowError, OSError):
         return None
+
+
+def _text(v) -> bool:
+    return isinstance(v, str) and 0 < len(v) <= 200
+
+
+def _list(v) -> list:
+    return v if isinstance(v, list) else []
 
 
 def public_link(network: str, url) -> str | None:
@@ -138,7 +153,7 @@ def clip_receipts(hb: dict | None, cid: int) -> list[dict]:
     if not isinstance(folder, str) or not Path(folder).is_absolute():
         return []
     out = []
-    for net in NETWORKS:
+    for net in RECEIPT_NETWORKS:
         try:
             r = json.loads((Path(folder) / f"clip-{int(cid)}.{net}.json").read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -180,7 +195,7 @@ def retry_of(hb: dict | None, cid: int, now: float) -> float | None:
     if not isinstance(folder, str) or not Path(folder).is_absolute():
         return None
     found = []
-    for net in NETWORKS:
+    for net in RECEIPT_NETWORKS:
         try:
             r = json.loads((Path(folder) / f"clip-{int(cid)}.{net}.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -202,7 +217,7 @@ def retries(hb: dict | None, now: float) -> dict[int, float]:
         return {}
     for f in files:
         parts = f.name.split(".")
-        if len(parts) != 3 or not parts[0].startswith("clip-") or not parts[0][5:].isdigit() or parts[1] not in NETWORKS:
+        if len(parts) != 3 or not parts[0].startswith("clip-") or not parts[0][5:].isdigit() or parts[1] not in RECEIPT_NETWORKS:
             continue
         try:
             until = _retry_until(json.loads(f.read_text(encoding="utf-8")), int(parts[0][5:]), parts[1], now)
@@ -238,13 +253,18 @@ class Social:
         return ("ok", d) if d.get("name") == SENDER else ("other", None)
 
     @staticmethod
-    def _alive(hb: dict | None) -> bool:
-        """Verified, and written within the last FRESH_S seconds; a timestamp in the future never passes."""
+    def _fresh(hb: dict | None) -> bool:
+        """Written within the last FRESH_S seconds; a timestamp in the future never passes."""
         try:
             age = time.time() - float(hb.get("at"))
         except (AttributeError, TypeError, ValueError, OverflowError):
             return False
-        return bool(hb and hb.get("verified") is True and -SKEW_S <= age <= FRESH_S)
+        return -SKEW_S <= age <= FRESH_S
+
+    @classmethod
+    def _alive(cls, hb: dict | None) -> bool:
+        """Fresh, and the main accounts are verified."""
+        return cls._fresh(hb) and hb.get("verified") is True
 
     @staticmethod
     def _named(hb: dict | None) -> set[str]:
@@ -333,14 +353,46 @@ class Social:
                      if n in NETWORKS and isinstance(c, int) and not isinstance(c, bool) and c > 0}
         open_: dict = {}
         try:
-            rows = self.ctx.db.execute("SELECT network, pending FROM local_english_claims WHERE owner LIKE ? "
-                                       "AND occupies=1", (f"{SENDER}:%",)).fetchall()
+            rows = self.ctx.db.execute(                # a page's clips are not the main accounts'
+                "SELECT network, pending FROM local_english_claims c WHERE owner LIKE ? AND occupies=1 AND NOT EXISTS("
+                "SELECT 1 FROM publish_clips p WHERE p.clip_id=c.clip_id AND p.language='en' "
+                "AND json_extract(p.payload,'$.page') IS NOT NULL)", (f"{SENDER}:%",)).fetchall()
         except sqlite3.OperationalError:               # no shared claims table: nothing is waiting
             return confirmed, {}
         for net, pending in rows:
-            if pending:
+            if pending and net in NETWORKS:
                 open_[net] = open_.get(net, 0) + 1
         return confirmed, open_
+
+    def _live(self, key: str):
+        """An optional heartbeat field, only while this route is chosen and the sender runs; else None. A problem of
+        the main accounts (not verified) does not matter here: brands and pages carry their own."""
+        hb = self.read()[1]
+        return hb.get(key) if self.preference() == "metricool" and self._fresh(hb) else None
+
+    def running(self) -> bool:
+        return self._fresh(self.read()[1])
+
+    def brands(self) -> list[dict]:
+        """[{id, name, main, accounts {network: account}}]: the Metricool brands the running sender can post to."""
+        out = []
+        for b in _list(self._live("brands"))[:BRANDS_MAX]:
+            if isinstance(b, dict) and _text(b.get("id")) and _text(b.get("name")):
+                acc = b.get("accounts") if isinstance(b.get("accounts"), dict) else {}
+                out.append({"id": b["id"], "name": b["name"], "main": b.get("main") is True,
+                            "accounts": {n: acc[n] for n in RECEIPT_NETWORKS if _text(acc.get(n))}})
+        return out
+
+    def page_states(self) -> dict[str, dict]:
+        """{page id: {issue, networks}} as the running sender reports its pages (publish/pages.py)."""
+        raw = self._live("pages")
+        out = {}
+        for pid, p in list(raw.items() if isinstance(raw, dict) else ())[:BRANDS_MAX]:
+            if isinstance(p, dict):
+                nets = _list(p.get("networks"))
+                out[pid] = {"issue": p["issue"] if _text(p.get("issue")) else None,
+                            "networks": [n for n in RECEIPT_NETWORKS if n in nets]}
+        return out
 
     def state(self) -> dict:
         with self._lock:

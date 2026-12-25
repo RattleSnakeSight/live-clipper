@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
 from ..logging_setup import register_secret
-from . import quota
+from . import pages, quota
 from .cadence import Cadence
 from .requirements import requirements_for
 from .social import ROUTES, Social
@@ -75,6 +75,29 @@ class Enabled(BaseModel):
 
 class ModeBody(BaseModel):
     mode: str
+
+
+class PageMatch(BaseModel):
+    creators: list[int] = []
+    formats: list[str] = []
+
+
+class PageBody(PageMatch):
+    name: str
+
+
+class NewPage(PageBody):
+    brand: str
+
+
+class PagePreview(PageMatch):
+    id: str = ""
+
+
+class PageEnabled(BaseModel):
+    enabled: bool
+    accounts: dict[str, str] = {}
+    acknowledged: bool = False
 
 
 class SocialRouteBody(BaseModel):
@@ -254,6 +277,32 @@ class PublishService:
     def _guard(self):
         if not self.pub:
             raise HTTPException(503, "publishing service is not running")
+
+    # ---- pages -----------------------------------------------------------
+    def _page_view(self, p: dict) -> dict:
+        mode = "test" if self.ctx.settings.get("publish.test_mode") else self.pub.mode     # the sender posts in neither
+        return {**p, **pages.status(p, mode, self.social)}
+
+    def _page(self, page_id: str) -> tuple[list[dict], dict]:
+        """(every page, this one), read under the store lock the caller holds."""
+        every = pages.load(self.ctx.settings)
+        found = next((p for p in every if p["id"] == page_id), None)
+        if found is None:
+            raise HTTPException(404, "page not found")
+        return every, found
+
+    def _check_page(self, every: list[dict], page: dict) -> None:
+        if not 0 < len(page["name"]) <= 60:
+            raise HTTPException(400, "Give the page a name of up to 60 characters.")
+        if not page["creators"] and not page["formats"]:
+            raise HTTPException(400, "Choose at least one creator or content type.")
+        db = self.ctx.db
+        if set(page["creators"]) - {r[0] for r in db.execute("SELECT id FROM monitor_channels WHERE retired_at IS NULL")}:
+            raise HTTPException(400, "One of the creators is no longer on your Channels page.")
+        if set(page["formats"]) - {r[0] for r in db.execute("SELECT id FROM select_formats")}:
+            raise HTTPException(400, "One of the content types no longer exists.")
+        if why := pages.conflict(every, page):
+            raise HTTPException(409, why)
 
     def _act(self, fn, *a):
         self._guard()
@@ -528,6 +577,76 @@ class PublishService:
                 m[channel_id] = body.platforms
             self.ctx.settings.set("publish.channel_platforms", m)
             return {"channel_id": channel_id, "platforms": body.platforms}
+
+        @r.get("/publish/pages")
+        def get_pages():
+            self._guard()
+            every = pages.load(self.ctx.settings)
+            used = {p["brand"]: p["name"] for p in every}
+            brands = [{**b, "used_by": used.get(b["id"])} for b in self.social.brands()]
+            return {"ready": bool(brands), "brands": brands, "mode": self.pub.mode,
+                    "pages": [self._page_view(p) for p in every]}
+
+        @r.post("/publish/pages", status_code=201)
+        def add_page(body: NewPage):
+            self._guard()
+            with self.store._lock, self.store.atomic():
+                every = pages.load(self.ctx.settings)
+                brand = next((b for b in self.social.brands() if b["id"] == body.brand), None)
+                if brand is None or not brand["accounts"]:
+                    raise HTTPException(400, "Metricool shows no connected accounts for that brand.")
+                if brand["main"]:
+                    raise HTTPException(409, "Those are your main accounts. They already get everything else.")
+                if taken := next((p["name"] for p in every if p["brand"] == body.brand), None):
+                    raise HTTPException(409, f"{taken} already uses those accounts.")
+                page = {"id": "p" + _rnd.token_hex(8), "name": body.name.strip(), "brand": brand["id"],
+                        "accounts": brand["accounts"], "creators": body.creators, "formats": body.formats,
+                        "enabled": False, "rights_ack_at": None, "created_at": time.time()}
+                self._check_page(every, page)
+                self.ctx.settings.set(pages.KEY, [*every, page])
+            return self._page_view(page)
+
+        @r.post("/publish/pages/preview")
+        def preview_page(body: PagePreview):
+            self._guard()
+            return pages.preview(self.ctx.db, pages.load(self.ctx.settings), body.model_dump())
+
+        @r.put("/publish/pages/{page_id}")
+        def edit_page(page_id: str, body: PageBody):
+            self._guard()
+            with self.store._lock, self.store.atomic():
+                every, page = self._page(page_id)
+                page.update(name=body.name.strip(), creators=body.creators, formats=body.formats)
+                self._check_page(every, page)
+                self.ctx.settings.set(pages.KEY, every)
+            return self._page_view(page)
+
+        @r.put("/publish/pages/{page_id}/enabled")
+        def enable_page(page_id: str, body: PageEnabled):
+            """Turning on needs the user's rights acknowledgement and the accounts the user was shown, which must be
+            the ones Metricool has now."""
+            self._guard()
+            with self.store._lock, self.store.atomic():
+                every, page = self._page(page_id)
+                if body.enabled:
+                    if not body.acknowledged:
+                        raise HTTPException(400, "Confirm that you may post these clips to these accounts first.")
+                    brand = next((b for b in self.social.brands() if b["id"] == page["brand"]), None)
+                    if brand is None or not brand["accounts"] or brand["accounts"] != body.accounts:
+                        raise HTTPException(409, "The accounts in Metricool are not the ones shown. Reload this page "
+                                                 "and check them again.")
+                    page.update(accounts=brand["accounts"], rights_ack_at=time.time())
+                page["enabled"] = body.enabled
+                self.ctx.settings.set(pages.KEY, every)
+            return self._page_view(page)
+
+        @r.delete("/publish/pages/{page_id}")
+        def remove_page(page_id: str):
+            self._guard()
+            with self.store._lock, self.store.atomic():
+                every, page = self._page(page_id)
+                self.ctx.settings.set(pages.KEY, [p for p in every if p is not page])
+            return {"ok": True}
 
         @r.get("/publish/deliveries")
         def list_deliveries(status: str | None = None, destination_id: int | None = None, clip_id: str | None = None,

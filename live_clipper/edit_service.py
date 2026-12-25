@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import shutil
+import sqlite3
 import subprocess
 import threading
 import time
@@ -88,6 +89,7 @@ class _Publisher:
                 "channel_id": c["channel_id"],
                 "path": str(self.e.clip_dir(clip_id) / name),
                 "language": lang,
+                "source_lang": c.get("source_lang"),
                 "title": title,
                 "description": trig.get("description") or title,
                 "hashtags": trig.get("hashtags") or [],
@@ -861,7 +863,7 @@ class EditService:
         @r.get("/api/clips/{cid}")
         def get_clip(cid: int):
             c = self._clip(cid)
-            v = self._view(c)
+            v = {**self._view(c), "page": self._page(cid)}
             d = self._e().clip_dir(cid)
             v["srt"] = {
                 lg: (d / x["srt"]).read_text(encoding="utf-8")
@@ -1275,6 +1277,22 @@ class EditService:
                   "has_video": bool(f.get("final"))}
         return {**c, "media": media, "rendering": self._e().busy(c["id"]), "subtitle_review": review,
                 "posting": self._posting(c)}
+
+    def _page(self, cid: int) -> dict | None:
+        """{name, by}: the page this clip was given to (publish/pages.py); no name: the main accounts, said
+        only while there are pages. None: nothing to say, or not handed to publishing yet."""
+        from .publish import pages
+
+        try:
+            rows = self._e().store.q("SELECT json_extract(payload, '$.page') AS page FROM publish_clips "
+                                     "WHERE clip_id=? AND language='en'", cid)
+        except sqlite3.OperationalError:                # publishing not set up
+            return None
+        page = json.loads(rows[0]["page"]) if rows and rows[0]["page"] else None
+        if page:
+            return {"name": page["name"], "by": page["by"]}
+        some = rows and self.ctx is not None and pages.load(self.ctx.settings)
+        return {"name": "", "by": []} if some else None
 
     def _posting(self, c: dict) -> dict:
         """Where this clip stands on each platform it is meant for, from recorded evidence only."""

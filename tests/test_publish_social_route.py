@@ -16,7 +16,7 @@ from test_publish_cadence import LEGACY_SCHEMA
 
 from live_clipper.publish.sandbox_server import shutdown_sandbox
 from live_clipper.publish.service import PublishService
-from live_clipper.publish.social import Social
+from live_clipper.publish.social import Social, confirmed
 from live_clipper.server import create_app
 
 BASE = "http://127.0.0.1:8765"
@@ -475,3 +475,72 @@ def test_what_the_sender_posts_now_is_its_networks_list_and_what_it_owns_is_only
     r = route(c)
     assert r["state"] == "held" and r["networks"] == []
     assert "Metricool" in svc.pub.block_reason(ig)                      # the hold on the direct route is unchanged
+
+
+def page_receipt(ctx, cid, url, net="youtube", status="PUBLISHED"):
+    folder = ctx.paths.state / "receipts"
+    folder.mkdir(exist_ok=True)
+    (folder / f"clip-{cid}.{net}.json").write_text(json.dumps(
+        {"state": "accepted", "clipId": str(cid), "network": net, "plannerStatus": status, "publicUrl": url}),
+        encoding="utf-8")
+    return {"receipts": str(folder)}
+
+
+@pytest.mark.parametrize("url,ok", [("https://www.youtube.com/shorts/AbCdEfGhI_1", True),
+                                    ("https://youtube.com/shorts/AbCdEfGhI_1/", True),
+                                    ("https://www.youtube.com/@example_clips", False),
+                                    ("https://www.youtube.com/watch?v=AbCdEfGhI_1", False),
+                                    ("http://www.youtube.com/shorts/AbCdEfGhI_1", False),
+                                    ("https://youtube.example.com/shorts/AbCdEfGhI_1", False)])
+def test_a_page_short_is_confirmed_only_by_a_link_to_the_short_itself(app, url, ok):
+    ctx, _, _ = app
+    assert ("youtube" in confirmed(page_receipt(ctx, 7, url), 7)) is ok
+
+
+def test_the_sender_never_owns_youtube_for_the_main_accounts(app):
+    ctx, svc, c = app
+    heartbeat(ctx, owns=["instagram", "tiktok", "youtube"], networks=["instagram", "tiktok", "youtube"])
+    assert route(c)["owned"] == route(c)["networks"] == ["instagram", "tiktok"]
+
+
+BRAND = {"id": "b1", "name": "Example Clips", "main": False,
+         "accounts": {"instagram": "example_clips", "youtube": "UCexample", "facebook": "x", "tiktok": ""}}
+
+
+def test_brands_and_page_states_come_from_a_live_sender_only(app):
+    ctx, svc, c = app
+    states = {"p1": {"issue": "tiktok_handle_mismatch", "networks": ["instagram", "youtube", "fax"]}}
+    heartbeat(ctx, brands=[BRAND], pages=states)
+    assert svc.social.brands() == [{"id": "b1", "name": "Example Clips", "main": False,
+                                    "accounts": {"instagram": "example_clips", "youtube": "UCexample"}}]
+    assert svc.social.page_states() == {"p1": {"issue": "tiktok_handle_mismatch",
+                                               "networks": ["instagram", "youtube"]}}
+    heartbeat(ctx, brands=[BRAND], pages=states, at=time.time() - 3600)
+    assert svc.social.brands() == [] and svc.social.page_states() == {}
+    heartbeat(ctx, brands=[BRAND], pages=states)
+    svc.social.set_route("direct")
+    assert svc.social.brands() == [] and svc.social.page_states() == {}
+
+
+@pytest.mark.parametrize("junk", ["text", None, 5, {"a": 1}, [None, "x", 4, {}, {"id": 5, "name": "n"}],
+                                  [{"id": "b", "name": "n", "accounts": "x"}] * 10_000])
+def test_junk_brands_and_pages_never_raise_and_stay_small(app, junk):
+    ctx, svc, _ = app
+    heartbeat(ctx, brands=junk, pages=junk)
+    assert len(svc.social.brands()) <= 100 and svc.social.page_states() == {}
+    heartbeat(ctx, pages={"p1": junk, "p2": {"issue": junk, "networks": junk}})
+    assert svc.social.page_states()["p2"] == {"issue": junk if junk == "text" else None, "networks": []}
+
+
+def test_the_main_accounts_counts_leave_page_networks_out(app):
+    ctx, svc, _ = app
+    for stmt in LEGACY_SCHEMA:
+        ctx.db.execute(stmt)
+    ctx.db.execute("INSERT INTO local_english_claims(owner, network, creator, moment, clip_id, digest, post_time, "
+                   "occupies, pending) VALUES('metricool:7:youtube','youtube','c','m',7,'d',1,1,1)")
+    for cid, page in ((8, {"id": "p1"}), (9, None)):
+        ctx.db.execute("INSERT INTO local_english_claims(owner, network, creator, moment, clip_id, digest, post_time, "
+                       "occupies, pending) VALUES(?,'tiktok','c','m',?,'d',1,1,1)", (f"metricool:{cid}:tiktok", cid))
+        svc.store.save_clip({"clip_id": cid, "language": "en", "channel_id": 1, "page": page})
+    heartbeat(ctx, published={"youtube": 3, "tiktok": 1})
+    assert svc.social.receipts() == ({"tiktok": 1}, {"tiktok": 1})

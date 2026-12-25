@@ -784,3 +784,41 @@ def test_a_temp_named_file_is_swept_only_in_the_folder_of_a_clip_that_still_has_
     assert [a.path for a in r.m.plan() if a.action == "delete_temp"] == [str(mine)]
     r.m.cycle()
     assert reused.exists() and nobody.exists() and not mine.exists() and r.folder(live).exists()
+
+
+def page_clip(r, networks=("instagram", "youtube")) -> int:
+    """A clip that belongs to a page with these accounts; the main accounts have YouTube enabled in the app."""
+    from live_clipper.publish import pages
+
+    cid = r.clip()
+    r.w.ctx.settings.set(pages.KEY, [{"id": "p1", "name": "Page p1", "brand": "b1", "creators": ["c"], "formats": [],
+                                      "enabled": True, "accounts": {n: "example_clips" for n in networks}}])
+    r.w.store.save_clip({"clip_id": cid, "language": "en", "path": "x", "destinations": [],
+                         "page": {"id": "p1", "name": "Page p1", "by": ["creator"], "only": None}})
+    return cid
+
+
+def test_a_short_the_sender_posted_for_a_page_makes_the_clip_a_posted_one(sb, tmp_path):
+    r = rig(sb, tmp_path, "expire_unposted")
+    with_outside_sender(r)
+    cid = page_clip(r)
+    outside_claim(r, cid, "youtube", pending=0, published=False)
+    receipt(r, cid, "youtube", publicUrl="https://www.youtube.com/shorts/AbCdEfGhI_1")
+    assert r.m.posted_at(str(cid)) is not None
+    at(r, UNPOSTED_KEEP_H * 3600 + 60)
+    assert r.m.cycle()["done"] == 0 and r.folder(cid).exists()
+    at(r, KEEP_DAYS * DAY + 60)
+    assert r.m.cycle()["done"] == 1
+
+
+def test_a_page_clip_is_missing_only_on_its_page_accounts(sb, tmp_path):
+    r = rig(sb, tmp_path)
+    with_outside_sender(r)
+    cid = page_clip(r)
+    receipt(r, cid, "instagram")
+    assert r.m._missing_destination(cid)
+    receipt(r, cid, "youtube", publicUrl="https://www.youtube.com/shorts/AbCdEfGhI_1")
+    assert not r.m._missing_destination(cid)                    # TikTok is not an account of this page
+    other = page_clip(r)
+    r.w.ctx.settings.set("publish.pages", [])
+    assert not r.m._missing_destination(other)                  # the page is gone: nothing will send it

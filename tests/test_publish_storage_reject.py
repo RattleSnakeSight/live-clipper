@@ -266,7 +266,7 @@ POST_LINK = {"instagram": "https://www.instagram.com/reel/{}/",
 def receipt(r, cid, network, **kw):
     """The sender's receipt for one clip and network, in its shape; by default PUBLISHED with a link to the post."""
     body = {"state": "accepted", "clipId": str(cid), "network": network, "plannerStatus": "PUBLISHED",
-            "publicUrl": POST_LINK[network].format(cid), **kw}
+            "publicUrl": POST_LINK.get(network, "").format(cid), **kw}
     (r.receipts / f"clip-{cid}.{network}.json").write_text(json.dumps(body), encoding="utf-8")
 
 

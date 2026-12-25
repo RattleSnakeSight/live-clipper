@@ -491,11 +491,11 @@ def test_launches_gate_and_resume(home, upstream):
         assert hits == 1, "a fresh start checks once: the worker's start check, reused by the CLI"
 
         # a release appears while it runs; the next open finds it, and the running worker restarts gated
+        pid = api(port, "GET", "/api/health").json()["pid"]
         upstream.version = NEWER
         r = cli("start", "--no-browser")
         assert "already running" in r.stdout.lower() and f"Update pending: Live Clipper {NEWER}" in r.stdout
         assert "live-clipper update" in r.stdout
-        pid = api(port, "GET", "/api/health").json()["pid"]
         assert wait_for(lambda: api(port, "GET", "/api/health").json()["pid"] != pid)  # a fresh, gated worker
         assert api(port, "GET", "/api/setup/state").status_code == 423
         status = api(port, "GET", "/api/status").json()
