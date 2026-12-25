@@ -13,7 +13,8 @@ const LAYERS = {
 };
 const TRIGGERS = { chat_spike: 'Chat spike', audio_spike: 'Loud audio', manual: 'You pressed clip' };
 const EVIDENCE = { chat: 'Chat', topic: 'Stream topic', speech: 'Speech', gameplay: 'Gameplay', statement: 'A statement', reaction: 'A reaction' };
-const DECISIONS = { skip: 'Do not post', hold: 'Hold for review', force_qualify: 'Always post' };
+const DECISIONS = { skip: 'Do not post', hold: 'Hold for review', force_qualify: 'Always post',
+  on_screen: 'Post when the game is verified on screen (League of Legends only; other games hold)' };
 // settings the preview always lists; everything else shows when a format, rule or clip changed it
 const KEY_SETTINGS = ['window.pre', 'window.post', 'scoring.min_score', 'detector.sensitivity', 'output.preset_id',
   'output.decision', 'output.title_template', 'output.destinations'];

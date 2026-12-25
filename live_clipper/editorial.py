@@ -458,6 +458,7 @@ def assess(clip: dict, clip_dir: Path, transcript: dict | None = None, now: floa
                     fl = None
             vis = visual_evidence(F, times, fl, fmt=fmt)
             vis["reads"] = rd
+            vis["signature"] = _signature(_fmt(fmt).id, src, info, F, times, w)
     tr = _transcript(clip_dir, transcript)
     if tr and tr.get("speech_status") == "no_speech":
         tr = {"segments": []}
@@ -468,6 +469,21 @@ def assess(clip: dict, clip_dir: Path, transcript: dict | None = None, now: floa
         topic = (clip.get("trigger") or {}).get("topic") or {}
         scene = talk_scene(F, [t - w["trim_in"] for t in times], fl, tr, topic.get("category"))
     return decide(clip, vis, sp, ch, window=w, now=now, fmt=fmt, scene=scene)
+
+
+def _signature(format_id: str, src: Path, info: dict, F, times: list, w: dict) -> dict | None:
+    """The game's on-screen signature over the window (game_signature), reading the very end exactly when the
+    sampled frames stop early and the rest already passes."""
+    from . import facecam, game_signature
+    if format_id not in game_signature.SIGNATURES:
+        return None
+    start, dur = float(w["trim_in"]), float(w["duration"] or 1.0)
+    sig = game_signature.check(format_id, F, times, start, dur)
+    if sig and sig["why"] == game_signature.UNREAD_END and sig["hits"] >= game_signature.MIN_SHARE * len(F):
+        tail = facecam.read_at(src, start + dur - 0.45, info["w"], info["h"], aw=320,
+                               offset=float(info.get("start") or 0))
+        sig = game_signature.check(format_id, F, times, start, dur, tail=tail)
+    return sig
 
 
 def talk_scene(F, times: list, faces_per_frame: list, transcript: dict | None, category: str | None) -> dict:

@@ -145,6 +145,44 @@ def test_effective_values_feed_the_engine_window_preset_and_detector(tmp_path):
     assert eng.edit.for_clip(cid).settings.final_height == 960
 
 
+def test_a_clip_only_queued_for_a_render_slot_holds_no_place_up_to_a_ceiling(tmp_path):
+    s, store, _, _ = setup(tmp_path, max_active_clips=3)
+    eng = Engine(s, store, None)
+    seen = []
+    eng.maintenance.ops = types.SimpleNamespace(captures_paused=False,
+                                                admit_clip=lambda n, extra=0: (seen.append(n) or True, None))
+
+    async def go():
+        release = asyncio.Event()
+
+        async def render():
+            async with eng.edit.media_slot():
+                await release.wait()
+
+        async def add(n):
+            for _ in range(n):
+                eng.clip_tasks[len(eng.clip_tasks)] = asyncio.create_task(render())
+            await asyncio.sleep(0)
+
+        await add(5)                                                  # two render, three wait for a slot
+        assert len(eng.edit.queued_for_media()) == 3
+        assert eng.maintenance.admit_clip() == "" and seen == [2]     # storage hears the same count
+        await add(1)
+        assert "6 clips in progress or queued (limit 6)" in eng.maintenance.admit_clip()
+        for i in (4, 5):                                              # a cancelled wait is no longer queued
+            eng.clip_tasks.pop(i).cancel()
+        await asyncio.sleep(0)
+        assert len(eng.edit.queued_for_media()) == 2 and eng.maintenance.admit_clip() == ""
+        cut = asyncio.create_task(release.wait())                     # a clip being cut does hold one
+        eng.clip_tasks[9] = cut
+        assert "3 clips already in progress (limit 3)" in eng.maintenance.admit_clip()
+        release.set()
+        await asyncio.gather(*eng.clip_tasks.values())
+        assert not eng.edit.queued_for_media()
+
+    asyncio.run(go())
+
+
 def test_ops_maintenance_gates_clips_and_pauses_captures(tmp_path):
     s, store, _, _ = setup(tmp_path)
     eng = Engine(s, store, None)

@@ -389,14 +389,16 @@ class Posting(_M):
         [], description="Hashtags added to every post unless the description already has them, one per line.")
 
 
-Decision = Literal["skip", "hold", "force_qualify"]
+Decision = Literal["skip", "hold", "force_qualify", "on_screen"]
 
 
 class Output(_M):
     decision: Decision | None = Field(
         None,
             description=(
-                "Post, hold for review or skip clips whatever the score says. Empty decides by score."))
+                "Post, hold for review or skip clips whatever the score says. Empty decides by score. "
+                "'on_screen' posts automatically only when the game's own interface is verified on screen "
+                "across the clip; only League of Legends has that check, every other game holds."))
     preset_id: str | None = Field(None,
         description="Preset (look) used for the clips. Empty uses the default preset.")
     title_template: str | None = Field(
@@ -484,7 +486,9 @@ class RuleStreamers(_M):
 
 class RuleActions(_M):
     decision: Decision | None = Field(
-        None, description="Post, hold for review or skip matching clips whatever the score says.")
+        None, description="Post, hold for review or skip matching clips whatever the score says. "
+                          "'on_screen': post only when the game is verified on screen (League of Legends "
+                          "only; other games hold).")
     threshold: float | None = Field(
         None, ge=0, description="Least score a matching clip needs. Empty keeps the format's value.")
     window_pre: float | None = Field(
@@ -1090,13 +1094,45 @@ def effective_format(result: dict) -> SelectionFormat:
     return SelectionFormat.model_validate(result["effective"])
 
 
-def apply_decision(evidence: dict, effective: dict | SelectionFormat) -> dict:
-    """A rule's skip/hold/force_qualify applied on top of gameplay.evidence(): skip rejects, hold keeps it for
-    review, force_qualify approves. No decision: the evidence is returned unchanged."""
+ON_SCREEN = ("gameplay", "reaction")   # editorial kinds that need moving game frames and the game's context
+
+
+def _signature_passed(sig: dict, game: str) -> bool:
+    """A stored signature record that really says pass: right game, whole numbers that add up, enough frames,
+    enough hits, the ending seen. Anything malformed or nonsensical is a fail."""
+    from .game_signature import MIN_FRAMES, MIN_SHARE
+    n, hits = sig.get("frames"), sig.get("hits")
+    return (sig.get("ok") is True and sig.get("last") is True and sig.get("game") == game
+            and type(n) is int and type(hits) is int and MIN_FRAMES <= n and MIN_SHARE * n <= hits <= n)
+
+
+def apply_decision(evidence: dict, effective: dict | SelectionFormat, clip: dict | None = None) -> dict:
+    """A rule's skip/hold/force_qualify/on_screen applied on top of gameplay.evidence(): skip rejects, hold
+    keeps it for review, force_qualify approves, on_screen keeps an automatic approval only when the editorial
+    verdict saw gameplay and the game's own on-screen signature passed across the clip (game_signature), else
+    holds it. No decision: the evidence is returned unchanged."""
     fmt = effective if isinstance(effective, SelectionFormat) else effective_format(effective)
     dec = fmt.output.decision
     if dec is None or evidence.get("source") == "operator" and evidence.get("state") == "rejected":
         return evidence
+    if dec == "on_screen":
+        if evidence.get("state") != "approved" or evidence.get("source") == "operator":
+            return evidence                     # held/rejected stay so; a person's approval stands
+        from . import game_signature
+        ed = ((clip or {}).get("trigger") or {}).get("editorial") or {}
+        sig = ((ed.get("signals") or {}).get("visual") or {}).get("signature") or {}
+        if fmt.id not in game_signature.SIGNATURES:
+            why = "this game has no on-screen signature"
+        elif ed.get("kind") not in ON_SCREEN:
+            why = f"this clip qualified as '{ed.get('kind') or 'unknown'}', not gameplay on screen"
+        elif not _signature_passed(sig, fmt.id):
+            why = (f"the game's own interface was not seen across the clip ({sig.get('hits', 0)} of "
+                   f"{sig.get('frames', 0)} frames, last frame {'yes' if sig.get('last') else 'no'})")
+        else:
+            return evidence
+        return {"state": "unknown", "source": "rule",
+                "detail": (f"rule decision 'on_screen': posts automatically only with the game verified on "
+                           f"screen; {why} (was approved: {evidence.get('detail', '')})")[:400]}
     detail = f"rule decision '{dec}' (was {evidence.get('state')}: {evidence.get('detail', '')})"[:400]
     state = {"skip": "rejected", "hold": "unknown", "force_qualify": "approved"}[dec]
     return {"state": state, "source": "rule", "detail": detail}

@@ -441,6 +441,7 @@ class Maintenance:
         self.last_refusal_log: dict[int, float] = {}
         self._free: tuple[float, int] | None = None    # (when, bytes): the last disk measurement
 
+    QUEUE_FACTOR = 2                                   # clips in progress and queued, against max_active_clips
     FREE_FRESH_S = 1.0                                 # housekeeping re-measures every 0.5 s off the event loop
 
     def thresholds(self) -> tuple[int, int]:
@@ -474,9 +475,14 @@ class Maintenance:
         if self.paused:
             return (f"captures are paused for disk space (capture ring volume: {self.ring_free_bytes() // MB} MB "
                     f"free, restart at {lo // MB} MB)")
-        active = 0 if grow is not None else len(self.e.clip_tasks)
-        if grow is None and active >= max(1, self.s.max_active_clips):
-            return f"{active} clips already in progress (limit {self.s.max_active_clips})"
+        active, limit = 0, max(1, self.s.max_active_clips)
+        if grow is None:                               # a clip only queued for a media slot holds no place, up to
+            tasks = list(self.e.clip_tasks.values())   # QUEUE_FACTOR times the limit in all
+            active = len(tasks) - len(self.e.edit.queued_for_media().intersection(tasks))
+            if active >= limit:
+                return f"{active} clips already in progress (limit {limit})"
+            if len(tasks) >= limit * self.QUEUE_FACTOR:
+                return f"{len(tasks)} clips in progress or queued (limit {limit * self.QUEUE_FACTOR})"
         if self.ops is not None:                       # the storage service: disk cap, its pause, active clips
             ok, why = self.ops.admit_clip(active, extra)
             if not ok:

@@ -116,6 +116,22 @@ class _ClipEngine:
         setattr(self._base, k, v)
 
 
+class _MediaSlots(asyncio.Semaphore):
+    """The bounded media jobs (final encodes, editorial checks); knows which tasks are only queued for one."""
+
+    def __init__(self, n: int):
+        super().__init__(n)
+        self.queued: set = set()
+
+    async def acquire(self) -> bool:
+        task = asyncio.current_task()
+        self.queued.add(task)
+        try:
+            return await super().acquire()
+        finally:
+            self.queued.discard(task)
+
+
 class _NoKV:
     def get(self, key, default=None):
         return default
@@ -136,7 +152,7 @@ class EditEngine:
         self.early_asr: dict = {}
         self.asr_pool = ThreadPoolExecutor(1, thread_name_prefix="live-clipper-asr")
         self.cold = None
-        self._slots = asyncio.Semaphore(max_media_jobs)  # bounded concurrent final encodes
+        self._slots = _MediaSlots(max_media_jobs)  # bounded concurrent final encodes
         self.maintenance = self
         self.review_lock = threading.RLock()  # serialize a completed final's handoff with an operator review
         self.publisher = _Publisher(self)
@@ -154,6 +170,10 @@ class EditEngine:
     # ---- duck type used by the media code ---------------------------------------------------------------
     def media_slot(self):
         return self._slots
+
+    def queued_for_media(self) -> set:
+        """Tasks waiting for a media slot: their footage is saved and they use no processor time meanwhile."""
+        return self._slots.queued
 
     def clip_dir(self, clip_id: int) -> Path:
         return self.clips_dir / str(clip_id)
