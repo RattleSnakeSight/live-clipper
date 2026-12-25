@@ -629,7 +629,7 @@ class Engine:
 
     def _reconcile_orphan_renders(self) -> int:
         n = 0
-        for c in self.store.q("SELECT id, captions, files FROM clips WHERE status='ready'"):
+        for c in self.store.q("SELECT id, trigger, captions, files FROM clips WHERE status='ready'"):
             caps, files, d = c["captions"] or {}, c["files"] or {}, self.clip_dir(c["id"])
             for lang in ("en", "es"):
                 if (caps.get(lang) or {}).get("final_status") != "rendering":
@@ -637,6 +637,10 @@ class Engine:
                 f = (files.get("final") or {}).get(lang)
                 if f and (d / f).exists():
                     patch = {"final_status": "ready"}
+                elif (lang == (caps.get("policy") or {}).get("render_default")
+                      and (((c["trigger"] or {}).get("review") or {}).get("gameplay") or {}).get(
+                          "state") == "approved" and self.edit.make_approved(c["id"])):
+                    continue                          # a person approved it: its video is made now
                 else:
                     patch = {"final_status": "failed", "final_error": "render interrupted by a restart",
                              "final_failed_at": time.time()}

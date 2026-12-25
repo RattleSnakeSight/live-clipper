@@ -388,8 +388,15 @@ class Maintenance:
         return (((c.get("trigger") or {}).get("review") or {}).get("gameplay") or {}).get("state") == "rejected"
 
     def _auto_rejected(self, clip_id) -> bool:
-        """Only the selection rules ever decided about this clip, and they rejected it in every language."""
-        return self._untouched(clip_id, lambda d: d.get("decision") == "rejected")
+        """Only the selection rules ever decided about this clip, and they rejected it in every language. Not one
+        whose finished video waits for a person to ask (postprocess._worth_rendering): it can still be approved."""
+        if not self._untouched(clip_id, lambda d: d.get("decision") == "rejected"):
+            return False
+        from .store import Store
+        c = Store(self.ctx.db).clip(int(clip_id)) or {}
+        caps = c.get("captions") or {}
+        return not any((caps.get(lg) or {}).get("final_status") == "on_request"
+                       for lg in (c.get("trigger") or {}).get("selection") or {})
 
     def _below_threshold_only(self, clip_id) -> bool:
         """Only the selection rules ever decided about this clip, and in every language they hold it, among
@@ -877,6 +884,8 @@ class Maintenance:
         # a record that says missing or deleted while the clip's own media is in its folder is put right first
         for cid, unit in db.execute("SELECT clip_id, unit_path FROM maintenance_clip WHERE state IN "
                                     "('missing','deleted')").fetchall():
+            if not os.path.isdir(unit):                # nearly all of them: resolving thousands of paths is slow
+                continue
             p = Path(unit)
             if self._inside(p, root) and self._returned(cid, p):
                 db.execute("UPDATE maintenance_clip SET state='kept' WHERE clip_id=? AND unit_path=?", (cid, unit))
@@ -1544,11 +1553,16 @@ class Maintenance:
 
     def enforce_producers(self) -> bool | None:
         """Pause below critical free space, resume at the low mark. Returns the new paused flag on change."""
-        sc = self.scan()
-        if not self.captures_paused and sc["free"] < sc["cfg"]["crit"]:
+        cfg = self.config()
+        cfg["dir"].mkdir(parents=True, exist_ok=True)
+        try:
+            free = self._free(cfg["dir"])
+        except OSError:
+            free = 0
+        if not self.captures_paused and free < cfg["crit"]:
             self.captures_paused = True
             return True
-        if self.captures_paused and sc["free"] >= sc["cfg"]["lo"]:
+        if self.captures_paused and free >= cfg["lo"]:
             self.captures_paused = False
             return False
         return None
@@ -1614,7 +1628,11 @@ class MaintenanceService:
     def tick(self) -> dict:
         """One housekeeping pass: producers, cleanup, then tell the user when the state worsens."""
         self.m.enforce_producers()
-        result = self.m.cycle()
+        try:
+            result = self.m.cycle()
+        except Exception:
+            self.m.scan()          # new clips are admitted on the last measurement: a failing cleanup keeps it fresh
+            raise
         state = self.m.health()
         if state["state"] != self._last_state:
             if state["state"] != "healthy":

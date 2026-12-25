@@ -130,6 +130,17 @@ def test_an_edit_holds_every_language_while_it_runs_and_a_failure_restores_them(
 
 
 @needs_ffmpeg
+def test_a_new_title_leaves_the_decision_of_a_clip_without_a_finished_video(edit_clip):  # noqa: F811
+    eng, cid = edit_clip
+    sel = {"en": {"decision": "held", "reasons": ["below the threshold"]}}
+    eng.store.merge_json("clips", cid, "trigger", {"selection": sel})
+    view = eng.for_clip(cid)
+    asyncio.run(apply_edit(view, cid, **validate_edit(view, eng.store.clip(cid), {"title": {"en": "New"}})))
+    c = eng.store.clip(cid)
+    assert c["captions"]["en"]["title"] == "New" and c["trigger"]["selection"] == sel
+
+
+@needs_ffmpeg
 def test_a_trim_without_captions_re_renders_the_finished_video_and_names_no_caption_files(edit_clip):  # noqa: F811
     eng, cid = edit_clip
     d = eng.clip_dir(cid)

@@ -161,7 +161,9 @@ class Selection:
         return " ".join(out.split())[:TITLE_MAX]
 
     # ---- the decision when a final is ready ---------------------------------------------------------------
-    def gate(self, clip_id: int, lang: str) -> dict:
+    def gate(self, clip_id: int, lang: str, final: bool = True) -> dict:
+        """final=False: asked before the finished video exists. The checks of that video wait for it, and only a
+        decision against the clip is recorded (the others are recorded once the video is there)."""
         from . import candidates, gameplay, language_policy, moments
 
         c = self.store.clip(clip_id)
@@ -183,9 +185,9 @@ class Selection:
         if why := language_policy.auto_ineligible(asr, pref, lang, fmt):
             reasons.append(why)
         from . import framing_review, routing, subtitle_review
-        if subtitle_review.pending(c):
+        if final and subtitle_review.pending(c):
             reasons.append(subtitle_review.HOLD)
-        if why := framing_review.reason(c, lang):
+        if final and (why := framing_review.reason(c, lang)):
             reasons.append(why)
         known = {r[0] for r in self.db.execute("SELECT id FROM select_formats").fetchall()}
         if routed_hold := routing.hold_reason(c, known):  # never judged by the default format instead
@@ -193,7 +195,8 @@ class Selection:
             decision = "held"
         else:
             decision = "rejected" if ev["state"] == "rejected" else "held" if reasons else "qualified"
-        self.record(c, decision, reasons, res, lang, moments.moment_id(self.store, clip_id))
+        if final or decision != "qualified":
+            self.record(c, decision, reasons, res, lang, moments.moment_id(self.store, clip_id))
         return {"decision": decision, "reasons": reasons, "result": res, "evidence": ev}
 
     def rejected(self, clip_id: int, verdict: dict) -> None:

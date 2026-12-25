@@ -250,6 +250,16 @@ def test_a_payoff_tail_whose_bytes_would_cross_the_cap_is_refused(tmp_path):
     assert e.m.admit_clip(0, extra=2 * MB) == (False, "low free disk space")
 
 
+def test_a_failing_cleanup_pass_still_measures_so_new_clips_are_admitted(tmp_path, monkeypatch):
+    e = Env(tmp_path)
+    svc = MaintenanceService()
+    svc.m = e.m
+    monkeypatch.setattr(e.m, "cycle", lambda: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        svc.tick()
+    assert e.m.admit_clip(0) == (True, None)
+
+
 def test_health_states_and_producer_pause(tmp_path):
     e = Env(tmp_path, **{"storage.cap_gb": 50})
     assert e.m.health()["state"] == "healthy"

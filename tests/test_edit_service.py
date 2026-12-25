@@ -184,6 +184,57 @@ def test_render_requests_are_validated_before_scheduling(api):
 
 
 @needs_ffmpeg
+def test_an_approval_makes_the_finished_video_that_was_held_back(api):
+    c, eng, topics = api
+    eng.selection = None                                   # nothing else holds the clip once it is approved
+    cid, d = source_clip(eng, seconds=3)
+    eng.store.merge_json("clips", cid, "captions", {
+        "policy": {"render_default": "en"}, "en": {"status": "no_speech", "final_status": "on_request"}})
+    out = c.post(f"/api/clips/{cid}/review", json={"approved": True}).json()
+    assert out["making"] == "en" and out["published"] == []
+    v = wait_idle(c, cid)
+    assert v["captions"]["en"]["final_status"] == "ready" and (d / "final_en.mp4").exists()
+    assert [p["clip_id"] for t, p in topics if t == "edit.clip_ready"] == [cid]
+    again = c.post(f"/api/clips/{cid}/review", json={"approved": True}).json()
+    assert again["making"] is None and again["published"] == ["en"]      # it is there: handed over as before
+
+
+def test_an_approved_video_cut_short_by_a_restart_or_update_is_made_at_the_next_start(tmp_path, monkeypatch):
+    import asyncio
+
+    from live_clipper import drain
+    from live_clipper.config import Settings
+    from live_clipper.engine import Engine
+    from tests.edit_util import make_engine
+
+    edit, made = make_engine(), []
+    ids = [make_clip(edit) for _ in range(3)]
+    for cid in ids:
+        edit.store.merge_json("clips", cid, "captions", {
+            "policy": {"render_default": "en"}, "en": {"status": "ready", "final_status": "on_request"}})
+    edit.store.merge_json("clips", ids[0], "captions", {"es": {"final_status": "rendering"}})   # by hand
+
+    async def rerender(cid, *a):
+        made.append((cid, a[-1]))
+
+    async def start():
+        monkeypatch.setattr(drain, "active", lambda: True)
+        for cid in ids[:2]:
+            assert edit.make_approved(cid) == "en"
+        assert not edit.clip_tasks                          # closing for an update: only marked
+        monkeypatch.setattr(drain, "active", lambda: False)
+        edit.store.merge_json("clips", ids[0], "trigger", {"review": {"gameplay": {"state": "approved"}}})
+        Engine(Settings(tmp_path), edit.store, edit=edit)._reconcile_orphan_renders()
+        await asyncio.gather(*edit.clip_tasks.values())
+
+    monkeypatch.setattr(edit, "rerender", rerender)
+    asyncio.run(start())
+    assert made == [(ids[0], "en")]
+    assert [edit.store.clip(i)["captions"]["en"]["final_status"] for i in ids[1:]] == ["failed", "on_request"]
+    assert edit.store.clip(ids[0])["captions"]["es"]["final_status"] == "failed"
+
+
+@needs_ffmpeg
 def test_window_override_recuts_from_the_source_or_is_refused(api):
     import json
     import subprocess

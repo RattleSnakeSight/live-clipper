@@ -269,8 +269,8 @@ function subtitleCheck(clip) {
   if (!r.has_video) {
     return h('section', { class: 'panel', id: 'subtitle-check', 'aria-labelledby': 'sc-title' },
       h('h2', { id: 'sc-title' }, 'Subtitles to check before posting'), h('ul', {}, items),
-      h('p', {}, 'There is no finished video yet, so there is nothing to check. It is made when the clip is ready; '
-        + 'check it then. This clip is not posted until you do.'));
+      h('p', {}, 'There is no finished video yet, so there is nothing to check. Approve the clip or make its '
+        + 'finished video under Decision, then check it here. This clip is not posted until you do.'));
   }
   const button = h('button', { type: 'button', class: 'btn' }, 'Mark subtitles as checked');
   button.addEventListener('click', async () => {
@@ -427,9 +427,9 @@ async function renderClip(main, id) {
   }));
 
   // review: the gameplay check and selection can hold a clip; the user decides
-  const reviewOut = h('p', { class: 'small', role: 'status', 'aria-live': 'polite' });
+  const reviewOut = h('p', { class: 'small', role: 'status', 'aria-live': 'polite', tabindex: '-1' });
   const review = (approved) => actionButton(approved ? 'Approve' : 'Reject',
-    approved ? 'Approve this clip. If it is finished it goes to posting.' : 'Mark this clip as not suitable. It is not posted, and its video files are deleted from this computer (unless an upload still needs them or they are shared). That cannot be undone.',
+    approved ? 'Approve this clip. Its finished video is made if there is none yet, and it goes to posting if no rule still holds it.' : 'Mark this clip as not suitable. It is not posted, and its video files are deleted from this computer (unless an upload still needs them or they are shared). That cannot be undone.',
     `review-${approved}`, async () => {
       if (!approved && !await confirmDialog({ title: 'Reject this clip?', body: 'It will not be posted, and its video '
         + 'files are deleted from this computer unless an upload still needs them. This cannot be undone.',
@@ -441,11 +441,28 @@ async function renderClip(main, id) {
         clip.trigger.media_removed = { why: 'rejected' };
         showMedia();
       }
+      making = Boolean(r.making);                  // the app makes the missing video, then asks the rules again
+      if (making) clip.rendering = true;
       updateDecision();
-      reviewOut.textContent = approved ? (r.published && r.published.length ? 'Approved and sent to posting.' : 'Approved.')
+      reviewOut.textContent = r.making ? 'Approved. The finished video is being made; it goes to posting if no rule still holds it.'
+        : approved ? (r.published && r.published.length ? 'Approved and sent to posting.' : 'Approved.')
         : 'Rejected.' + (r.media ? (r.media.removed ? ` Its files were deleted (${(r.media.freed_bytes / 1048576).toFixed(1)} MB freed).` : ` Its files stay: ${r.media.kept_because}.`) : '');
       await loadHistory();
     });
+  // a held clip has no finished video until someone wants it: making one is the app's heaviest work
+  let making = false;                            // this page asked for it and has not said how it went
+  const finalLang = () => clip.captions?.policy?.render_default || langOf(clip);
+  const canMake = () => clip.status === 'ready' && !clip.rendering && !Object.keys(clip.media?.final || {}).length
+    && ['ready', 'no_speech', 'no_audio'].includes(clip.captions?.[finalLang()]?.status);
+  const makeVideo = actionButton('Make the finished video', 'Make the full-size video of this clip without approving it. This takes a minute or two; then you can post it. If no rule holds the clip any more, it goes to posting.', 'make-final', async () => {
+    turn += 1;                                   // an older answer must not undo "Rendering"
+    await post(`/clips/${enc}/render`, { lang: finalLang() });
+    turn += 1;
+    clip.rendering = making = true;
+    updateDecision();
+    reviewOut.textContent = 'Making the finished video. This takes a minute or two.';
+    reviewOut.focus();                           // the button just pressed is gone
+  });
   const postAnyway = actionButton('Post anyway', 'Send the finished clip to posting whatever the format or rules decided.', 'publish', async () => {
     const deliveries = async () => list(await get(`/publish/deliveries?clip_id=${enc}`), 'deliveries').filter((d) => !d.test);
     const before = new Set((await deliveries()).map((d) => d.id));
@@ -458,7 +475,7 @@ async function renderClip(main, id) {
   const rejected = () => clip.trigger?.review?.gameplay?.state === 'rejected';
   // a cleanup removed the files: nothing here can be played, changed or posted any more, the history stays
   const removed = () => clip.status === 'expired' || Boolean(clip.trigger?.media_removed);
-  const reviewActions = h('div', { class: 'row', style: 'margin-top: 8px' }, review(true), review(false), postAnyway);
+  const reviewActions = h('div', { class: 'row', style: 'margin-top: 8px' }, review(true), review(false), makeVideo, postAnyway);
   function updateDecision() {
     const reasons = Object.entries(clip.trigger?.selection || {}).map(([lang, item]) =>
       `${LANG_NAMES[lang] || lang}: ${item.decision}${item.reasons?.length ? ` (${item.reasons.join('; ')})` : ''}`);
@@ -473,6 +490,7 @@ async function renderClip(main, id) {
         : h('p', { class: 'small muted' }, 'No posting decision yet.'));
     statusSlot.replaceChildren(pill(CLIP_STATES, clipStatus(clip)));
     reviewActions.hidden = clip.status !== 'ready' || removed();
+    makeVideo.hidden = rejected() || !canMake();
     postAnyway.hidden = rejected() || !Object.keys(clip.media?.final || {}).length;
     editor.hidden = removed();
     if (removed()) {
@@ -494,6 +512,14 @@ async function renderClip(main, id) {
       Object.assign(clip, fresh);
       showMedia(finished);
       updateDecision();
+      if (finished) {
+        drawChecks();                            // a new video can bring checks of its own
+        const made = clip.captions?.[finalLang()] || {};
+        if (making) reviewOut.textContent = Object.keys(clip.media?.final || {}).length ? 'The finished video is ready.'
+          : made.final_status === 'failed' ? `The finished video could not be made: ${made.final_error || 'unknown error'}`
+            : 'The finished video is not made yet.';
+        making = false;
+      }
     }
     framing.refresh().catch(() => {});           // the framing panel follows the same look (removal, edits, auto previews)
     avatar.refresh();
@@ -522,6 +548,9 @@ async function renderClip(main, id) {
   const statusSlot = h('span', {}, pill(CLIP_STATES, status));
   const framing = framingPanel(clip, enc, removed);
   const avatar = avatarPanel(clip, enc, chName, removed, () => loadHistory());
+  const checks = h('div', { style: 'display: contents' });
+  const drawChecks = () => checks.replaceChildren(...[subtitleCheck(clip), talkCheck(clip)].filter(Boolean));
+  drawChecks();
   updateDecision();
   main.append(
     titleRow(clipName(clip, chName), h('p', {}, `${clipTitle(clip)} · ${fmtTime(clip.created_at)} · ${fmtDuration(len)} · `, statusSlot),
@@ -529,8 +558,7 @@ async function renderClip(main, id) {
     h('div', { id: 'clip-editor', class: 'grid-main wide-side' },
       h('div', { class: 'stack' }, h('div', { class: 'stage' }, video, noVideo),
         clip.error ? h('p', { class: 'note bad' }, clip.error) : null,
-        subtitleCheck(clip),
-        talkCheck(clip),
+        checks,
         h('section', { class: 'panel', 'aria-labelledby': 'rv-title' }, h('h2', { id: 'rv-title' }, 'Decision'),
           decision,
           reviewActions, reviewOut),

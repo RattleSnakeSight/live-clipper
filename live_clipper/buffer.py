@@ -36,7 +36,10 @@ def _plain(path: Path, *, directory: bool = False, allow_mount: bool = False) ->
         if getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             return False
         if directory:
-            return stat.S_ISDIR(st.st_mode) and (allow_mount or not os.path.ismount(path))
+            # Windows: a volume mounted on a folder is a reparse point (refused above), so only a drive or share
+            # root is left; os.path.ismount costs ~8 ms there, dozens of times in every sweep
+            return stat.S_ISDIR(st.st_mode) and (allow_mount or not (
+                path == path.parent if os.name == "nt" else os.path.ismount(path)))
         return stat.S_ISREG(st.st_mode)
     except OSError:
         return False
