@@ -958,7 +958,7 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
         for s in c["trigger"]["selection"].values():
             s["decision"] = "qualified" if body["approved"] else "rejected"
         return {"evidence": {"state": "approved" if body["approved"] else "rejected"},
-                "published": list(c["files"].get("final", {})) if body["approved"] else [],
+                "published": list(c["files"].get("final", {})) if body["approved"] else [], "making": None,
                 "selection": c["trigger"]["selection"]}
 
     @app.post("/api/clips/{cid}/publish")

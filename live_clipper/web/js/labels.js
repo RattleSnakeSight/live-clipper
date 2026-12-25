@@ -18,7 +18,7 @@ export const CLIP_STATES = {
   cutting: ['Cutting', 'accent', 'The moment is being cut from the recording.'],
   rendering: ['Rendering', 'accent', 'Captions and the finished video are being made.'],
   ready: ['Ready', 'pos', 'Finished and handed to posting.'],
-  held: ['Held for review', 'warn', 'A rule or the gameplay check held it. Approve it or post it anyway.'],
+  held: ['Held for review', 'warn', 'A rule or the gameplay check held it. Approve it, or make its finished video and post it anyway.'],
   rejected: ['Not selected', 'neutral', 'The format or a rule decided not to post it. You can still post it.'],
   failed: ['Failed', 'neg', 'Something went wrong. Open the clip to see why.'],
   discarded: ['Discarded', 'neutral', 'Removed before it was finished.'],

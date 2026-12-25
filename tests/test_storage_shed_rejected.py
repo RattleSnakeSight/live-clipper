@@ -71,6 +71,18 @@ def test_any_decision_of_a_person_or_any_trace_of_posting_keeps_a_rejected_clip(
     assert not gone & set(ids)                                 # every one of them stays
 
 
+def test_a_rejected_clip_whose_video_waits_to_be_asked_for_stays(sb, tmp_path):  # noqa: F811
+    r = rig(sb, tmp_path)
+    ids = new(r, 12)
+    for cid in ids:
+        decided(r, cid, en="rejected")
+        r.clips.merge_json("clips", cid, "captions", {"es": {"final_status": "on_request"}})   # not judged
+    for cid in ids[:3]:
+        r.clips.merge_json("clips", cid, "captions", {"en": {"final_status": "on_request"}})   # not rendered
+    gone = {int(c) for c, _ in plan(r)}
+    assert gone and not gone & set(ids[:3])
+
+
 def test_nothing_goes_early_without_the_disk_cap_rule(sb, tmp_path):  # noqa: F811
     r = rig(sb, tmp_path, rules=("expire_posted",))
     for cid in new(r, 12):

@@ -411,6 +411,29 @@ class EditEngine:
             self.store.merge_json("clips", clip_id, "files", {"editing": False})
             self.emit("clip", {"id": clip_id})
 
+    def make_approved(self, clip_id: int) -> str | None:
+        """Approved, but its finished video was never made (selection held it): make it now in the clip's own
+        language; the selection gate then hands it to publishing. Marked first, so a restart carries on
+        (Engine._reconcile_orphan_renders). Returns the language, None when there is nothing to make."""
+        c = self.store.clip(clip_id) or {}
+        caps = c.get("captions") or {}
+        lang = (caps.get("policy") or {}).get("render_default")
+        if (not lang or c["status"] != "ready" or (c["files"] or {}).get("final")
+                or (caps.get(lang) or {}).get("status") not in ("ready", "no_speech", "no_audio")):
+            return None
+        self.store.merge_json("clips", clip_id, "captions", {lang: {"final_status": "rendering"}})
+        if not drain.active():                     # closing for an update: the next start makes it
+            self.spawn(clip_id, self._make_final(clip_id, lang, self.clip_tasks.get(clip_id)))
+        return lang
+
+    async def _make_final(self, clip_id: int, lang: str, running: asyncio.Task | None) -> None:
+        if running is not None:
+            await asyncio.wait([running])
+        c = self.store.clip(clip_id) or {}
+        review = ((c.get("trigger") or {}).get("review") or {}).get("gameplay") or {}
+        if review.get("state") != "rejected" and not ((c.get("files") or {}).get("final") or {}).get(lang):
+            await self.rerender(clip_id, None, None, None, lang)
+
     def recover(self) -> None:
         """Startup: finish or roll back edits interrupted by a crash (postprocess.recover_edit)."""
         from .postprocess import recover_edit
@@ -1146,9 +1169,16 @@ class EditService:
             return {"ok": True, "status": "rendering"}
 
         @r.post("/api/clips/{cid}/review")
-        def review_clip(cid: int, body: dict = Body(...)):
+        async def review_clip(cid: int, body: dict = Body(...)):
             """The user's gameplay review (approved true/false, note). Ready finals go through selection
-            again, so an approval can still hand the clip to publishing."""
+            again, so an approval can still hand the clip to publishing; a missing final is made first
+            ("making": its language)."""
+            out = await asyncio.to_thread(review, cid, body)
+            if body["approved"]:
+                out["making"] = self._e().make_approved(cid)
+            return out
+
+        def review(cid: int, body: dict) -> dict:
             from . import gameplay
 
             e = self._e()

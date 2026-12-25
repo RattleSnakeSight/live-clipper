@@ -96,12 +96,18 @@ media_slot, selection`):
   values (editorial gate, language decision), `scoring.min_score`, `output.decision`, `posting.caption_template`
   + `posting.hashtags` (description and hashtags), `output.destinations`.
 - Rules are evaluated with the facts known at each step: window/preset/detector at the trigger (context and
-  trigger type), title when the first captions are ready, the gate when a final is ready (everything).
+  trigger type), title when the first captions are ready, the gate twice: before the final is made and
+  when it is ready (everything).
 - `gate(clip_id, lang)`: `candidates.below_threshold(clip, scoring.min_score)`, `formats.apply_decision(
   gameplay.evidence(clip, fmt), result)`, `language_policy.auto_ineligible(asr, channel_pref, lang, fmt)`.
   `rejected` if the evidence is rejected, `held` if any reason remains, else `qualified`. An editorial rejection
   before the final is also published as `rejected`. Only `qualified` finals become `edit.clip_ready`; the user can
   approve (`POST /clips/{id}/review`) or publish anyway (`POST /clips/{id}/publish`).
+- A live chat or audio spike the gate already holds or rejects (`gate(..., final=False)`: everything but the checks of
+  the finished video) gets no final: its caption record says `final_status: "on_request"`. An approval
+  (`POST /clips/{id}/review`, answer `making`: the language or null) makes it in the clip's own language, also
+  after a restart in the middle; `POST /clips/{id}/render` with `lang` makes it without one. It then goes through
+  the gate like any other.
 - The detector and topic matching of an armed channel use the format in effect when it was armed (re-arm to apply
   a changed format); windows, presets, titles and decisions are resolved per moment.
 

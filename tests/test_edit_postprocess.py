@@ -91,6 +91,45 @@ def test_unrecoverable_swap_is_surfaced():
     assert "missing" in c["files"]["edit_incomplete"] and not c["files"]["editing"]
 
 
+@pytest.mark.parametrize("decision, renders", [("held", []), ("rejected", []), ("qualified", ["en"])])
+def test_after_the_cut_only_a_clip_selection_would_post_gets_its_finished_video(monkeypatch, decision, renders):
+    from types import SimpleNamespace
+
+    from live_clipper import editorial, language_policy
+    from live_clipper.captions import pipeline as captions
+
+    eng = make_engine()
+    cid = make_clip(eng, status="cut")
+    eng.store.update("clips", cid, files={"audio": "audio.wav", "source": "source.ts", "duration": 10.0})
+    eng.store.merge_json("clips", cid, "trigger", {"kind": "chat_spike"})
+    eng.captioner = (SimpleNamespace(transcribe=lambda wav: {"language": "en", "speech_status": "no_speech",
+                                                             "segments": []}), None)
+    made = []
+
+    def caption_clip(wav, d, tr, tl, *, on_ready, before_translate, **_):
+        t = tr.transcribe(wav)
+        on_ready("en", {}, 0.1)
+        before_translate(t)
+        return {"transcript": t, "files": {"en": {}}, "timings": {}}
+
+    async def gate(*a):
+        return True
+
+    async def render_final(engine, clip_id, lang, notify=True):
+        made.append(lang)
+
+    monkeypatch.setattr(captions, "caption_clip", caption_clip)
+    monkeypatch.setattr(language_policy, "decide", lambda *a: {"status": "ok", "lang": "en", "reason": ""})
+    monkeypatch.setattr(editorial, "current", lambda c: {"state": "qualified"})
+    monkeypatch.setattr(postprocess, "editorial_gate", gate)
+    monkeypatch.setattr(postprocess, "render_final", render_final)
+    monkeypatch.setattr(eng.selection, "gate", lambda cid, lang, final=True: {"decision": decision})
+    asyncio.run(postprocess.post_cut(eng.for_clip(cid), cid))
+    c = eng.store.clip(cid)
+    assert made == renders and c["status"] == "ready"
+    assert (c["captions"]["en"].get("final_status") == "on_request") is (not renders)
+
+
 # ---------------------------------------------------------------- validation / transactional edits
 @pytest.fixture
 def edit_clip():

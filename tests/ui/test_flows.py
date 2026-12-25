@@ -103,6 +103,44 @@ def test_reject_refreshes_the_decision_and_post_controls(seeded_server, make_pag
     assert not page.js_errors
 
 
+@pytest.mark.parametrize("button, final, said", [
+    ("Approve", {"en": "/api/clips/1/media/final?lang=en"}, "The finished video is ready."),
+    ("Make the finished video", {}, "The finished video could not be made: encoder failed")])
+def test_a_held_clip_gets_its_finished_video_when_someone_asks(seeded_server, make_page, button, final, said):
+    page = make_page()
+    asked = []
+
+    def look(route):                                           # held by a rule: no finished video was made
+        r = route.fetch()
+        clip = r.json()
+        clip["media"]["final"] = final if asked else {}
+        clip["captions"]["en"].update(final_status="failed" if asked and not final else "on_request",
+                                      final_error="encoder failed")
+        clip.update(status="ready", rendering=False)
+        route.fulfill(response=r, json=clip)
+
+    def ask(route):
+        asked.append((route.request.url.rsplit("/", 1)[1], route.request.post_data_json))
+        r = route.fetch()
+        route.fulfill(response=r, json={**r.json(), "making": "en"})
+
+    page.route("**/api/clips/1", look)
+    page.route("**/api/clips/1/review", ask)
+    page.route("**/api/clips/1/render", ask)
+    page.goto(seeded_server.url + "/#/clips/1")
+    decision = page.locator("section").filter(has=page.get_by_role("heading", name="Decision", exact=True))
+    make = decision.get_by_role("button", name="Make the finished video")
+    anyway = decision.get_by_role("button", name="Post anyway")
+    expect(make).to_be_visible()
+    expect(anyway).to_be_hidden()
+    decision.get_by_role("button", name=button, exact=True).click()
+    expect(decision).to_contain_text(said, timeout=20_000)     # the page looks again every 8 seconds
+    expect(anyway if final else make).to_be_visible()
+    expect(make if final else anyway).to_be_hidden()
+    assert asked == [("review", {"approved": True}) if final else ("render", {"lang": "en"})]
+    assert not page.js_errors
+
+
 def test_an_older_answer_that_arrives_after_reject_does_not_undo_it(seeded_server, make_page):
     page = make_page()
     gets, held = [], []

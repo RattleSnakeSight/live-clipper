@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from ops_common import client, make_ctx
 
-from live_clipper.buffer import RING_MARKER, BufferManager
+from live_clipper.buffer import RING_MARKER, BufferManager, _plain
 from live_clipper.maintenance import APP_MARKER
 from live_clipper.monitor_service import MonitorService
 from live_clipper.setup_service import _check_dir
@@ -79,6 +79,12 @@ def test_custom_restart_preserves_unmarked_runs_and_existing_clips(tmp_path, mar
         buffers.sweep()
         assert not owned.exists()
     assert all(p.read_bytes() == b"retained" for p in retained)
+
+
+def test_a_drive_root_is_never_taken_for_a_plain_folder(tmp_path):
+    root = Path(tmp_path.anchor)
+    assert _plain(tmp_path, directory=True) and not _plain(root, directory=True)
+    assert _plain(root, directory=True, allow_mount=True)
 
 
 def test_startup_and_pressure_only_clean_identified_runs(tmp_path):

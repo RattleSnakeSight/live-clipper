@@ -79,6 +79,46 @@ def test_gate_qualifies_holds_and_rejects_like_the_original_rules(tmp_path):
     assert {"moment_id", "channel_id", "decision", "score", "reasons"} <= set(moments[0])
 
 
+def test_the_gate_before_the_final_records_only_what_is_against_the_clip(tmp_path, monkeypatch):
+    from live_clipper import framing_review, subtitle_review
+    _, store, sel, seen = setup(tmp_path)
+    ch = store.add_channel("custom", "rtmp://x/a", "rtmp://x/a", display_name="streamer_alpha")
+    monkeypatch.setattr(subtitle_review, "pending", lambda c: True)      # both check the finished video
+    monkeypatch.setattr(framing_review, "reason", lambda c, lang: "framing")
+    good = clip(store, ch)
+    assert sel.gate(good, "en", final=False)["decision"] == "qualified"
+    assert not seen and "selection" not in store.clip(good)["trigger"]
+    assert len(sel.gate(good, "en")["reasons"]) == 2                     # they hold it once the video is there
+    low = clip(store, ch, score=2.2)
+    assert sel.gate(low, "en", final=False)["decision"] == "held"
+    assert store.clip(low)["trigger"]["selection"]["en"]["decision"] == "held"
+
+
+def test_a_final_is_made_up_front_only_for_a_clip_selection_would_post(tmp_path, monkeypatch):
+    from live_clipper import editorial, postprocess
+    _, store, sel, _ = setup(tmp_path)
+    ch = store.add_channel("custom", "rtmp://x/a", "rtmp://x/a", display_name="streamer_alpha")
+    monkeypatch.setattr(editorial, "current", lambda c: c["trigger"]["editorial"])
+    engine = types.SimpleNamespace(store=store, selection=sel)
+
+    def worth(lang="en", **kw):
+        cid = clip(store, ch, **kw)
+        made = postprocess._worth_rendering(engine, cid, "en", lang)
+        assert (store.clip(cid)["captions"].get(lang, {}).get("final_status") == "on_request") is not made
+        return made
+
+    assert worth() and worth(lang="es")                                  # a translation follows its original
+    assert not worth(score=2.2) and not worth(score=2.2, kind="audio_spike") and not worth(lang="es", score=2.2)
+    # in doubt, or a person's own clip: made as before
+    assert worth(score=2.2, kind="manual") and worth(score=2.2, input="vod_import") and worth(editorial=None)
+    assert worth(score=2.2, review={"gameplay": {"state": "approved"}})
+    assert worth(score=2.2, topic={"kind": "lookup_failed"})
+    monkeypatch.setattr(sel, "gate", lambda *a, **k: 1 / 0)
+    assert worth(score=2.2)
+    engine.selection = None
+    assert worth(score=2.2)
+
+
 def test_rules_and_overrides_feed_the_gate_title_and_destinations(tmp_path):
     s, store, sel, _ = setup(tmp_path)
     db = store.db

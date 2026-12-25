@@ -161,7 +161,9 @@ picked.
 In manual posting mode every finished clip waits in the review queue ("Waiting for your approval" on the
 Clips page). In automatic mode only clips held by a rule or by the gameplay check wait there. For each clip:
 
-1. Watch the preview.
+1. Watch the preview. A held clip may have no finished video yet, which saves your computer a lot of work: Approve
+   makes it, in the clip's own language, and the clip is posted if no rule still holds it. "Make the finished
+   video" makes it without approving, and "Post anyway" appears once it is done.
 2. Edit it if you want, and render again.
 3. Click "Post to" and the destination, or Reject the clip (or Cancel its delivery) if you do not want it.
    Reject also deletes the clip's video files from this computer and frees that space; it cannot be undone.

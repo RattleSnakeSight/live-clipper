@@ -665,7 +665,8 @@ async def post_cut(engine, clip_id: int, buffers=None, room=None, reuse: Optiona
             if checked and lang and lang in ready and lang not in rendered:
                 # the editorial check runs on the actual clip (frames + speech + chat) BEFORE the expensive final; a
                 # rejected moment is not rendered (an operator can still review it and render on request)
-                if await editorial_gate(engine, clip_id, holder.get("transcript"), lang):
+                if (await editorial_gate(engine, clip_id, holder.get("transcript"), lang)
+                        and _worth_rendering(engine, clip_id, target, lang)):
                     await render_final(engine, clip_id, lang, notify=False)   # dispatch waits until analysis is saved
                 rendered.append(lang)
 
@@ -764,6 +765,28 @@ async def editorial_gate(engine, clip_id: int, transcript: Optional[dict], lang:
             sel.rejected(clip_id, v)
         return False
     return True
+
+
+def _worth_rendering(engine, clip_id: int, target: str, lang: str) -> bool:
+    """False: selection already holds or rejects this clip, so its full-size video (the most expensive step) is made
+    only when a person asks for it on the clip page. Judged by the original language `target`: a translation never
+    posts by itself, yet the preset asked for it. Never raises: when in doubt the video is made, as before."""
+    from . import editorial
+    sel, clip = getattr(engine, "selection", None), engine.store.clip(clip_id) or {}
+    trig = clip.get("trigger") or {}
+    if (sel is None or trig.get("kind") not in ("chat_spike", "audio_spike") or trig.get("input") == "vod_import"
+            or (trig.get("review") or {}).get("gameplay") or editorial.current(clip) is None
+            or (trig.get("topic") or {}).get("kind") in ("no_lookup_yet", "lookup_failed")):  # may still be answered
+        return True
+    try:
+        if sel.gate(clip_id, target, final=False)["decision"] == "qualified":
+            return True
+    except Exception as e:                        # noqa: BLE001 - the gate runs again after the render
+        engine.store.log(f"clip {clip_id}: selection before the render failed: {type(e).__name__}: {e}", "warn",
+                         clip_id=clip_id)
+        return True
+    engine.store.merge_json("clips", clip_id, "captions", {lang: {"final_status": "on_request"}})
+    return False
 
 
 def _notify(engine, clip_id: int, langs) -> None:
@@ -1086,12 +1109,14 @@ async def apply_edit(engine, clip_id: int, *, layout: dict | None = None, trim: 
         (stage / "captions").mkdir(parents=True)
         # No sender may use the old qualification while this edit runs or after it changes the files: every
         # language is held until the selection gate checks the new video (on_language_ready below). A failed
-        # edit leaves the files as they were and restores the decisions.
+        # edit leaves the files as they were and restores the decisions. A decision against a language without
+        # a video stands: there is nothing to send, and maybe no new video that would be checked.
         before_sel = (clip.get("trigger") or {}).get("selection") or {}
         if before_sel:
             store.merge_json("clips", clip_id, "trigger", {"selection": {
                 lg: {**v, "decision": "held", "reasons": ["the clip is being edited; it is checked again after"]}
-                for lg, v in before_sel.items() if isinstance(v, dict)}})
+                for lg, v in before_sel.items() if isinstance(v, dict)
+                and (v.get("decision") == "qualified" or lg in (clip["files"].get("final") or {}))}})
         new = json.loads(json.dumps(clip))           # in-memory candidate row
         new["_staged"] = True                        # renders stage an auto decision with the rest of the edit
         caps = new["captions"]
