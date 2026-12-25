@@ -117,6 +117,27 @@ def _read_frame(path, t: float, aw: int, ah: int, exact: bool, timeout: float, o
     return p.stdout, at
 
 
+def read_at(path, t: float, w: int, h: int, aw: int = ANALYSIS_W, offset: float = 0.0, timeout: float = 8.0):
+    """One frame decoded exactly at source time t (clip-relative, like the samples), or None. Seeks a few
+    seconds early and trims to t, which also works near the end of a transport stream, where an exact seek
+    alone returns nothing. One thread, low priority."""
+    import numpy as np
+
+    from .proc import LOW_PRIO, niced
+    ah = max(2, int(round(aw * h / w / 2)) * 2)
+    cmd = ["ffmpeg", "-hide_banner", "-nostats", "-loglevel", "error", "-threads", PROBE_THREADS,
+           "-filter_threads", PROBE_THREADS, "-ss", f"{max(0.0, t - 5):.3f}", "-copyts", "-i", str(path),
+           "-map", "0:v:0", "-vf", f"trim=start={t + offset:.3f},scale={aw}:{ah}:flags=area", "-frames:v", "1",
+           "-threads", PROBE_THREADS, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
+    try:
+        p = subprocess.run(niced(cmd, 8), capture_output=True, timeout=max(0.5, timeout), **LOW_PRIO)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    if p.returncode != 0 or len(p.stdout) != aw * ah * 3:     # a failed decode is never a frame
+        return None
+    return np.frombuffer(p.stdout, "uint8").reshape(ah, aw, 3)
+
+
 def frames_timed(samples: list, w: int, h: int, aw: int = ANALYSIS_W, deadline_s: Optional[float] = None,
                  window: Optional[tuple] = None, offset: float = 0.0):
     """samples: [(path, seconds)] -> (frames (n, ah, aw, 3) uint8 sorted by time, their source times, info).

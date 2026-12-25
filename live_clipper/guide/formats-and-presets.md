@@ -4,8 +4,9 @@ A format decides which moments become clips and how they are titled. A preset de
 layout, captions and length.
 
 Live Clipper comes with GTA VI and the Default vertical clip preset. You can also choose Just Chatting,
-Fortnite, Marvel Rivals, Rainbow Six Siege and League of Legends. League of Legends is review only. Its
-clips always wait for you, because a stream's category can still say League after the streamer switched games.
+Fortnite, Marvel Rivals, Rainbow Six Siege and League of Legends. League of Legends holds its clips for you
+by default, because a stream's category can still say League after the streamer switched games. You can let it
+post on its own only when the League screen is verified (see the decision under Output below).
 Category routing uses each of them unless you untick it on the Channels page, and a game that a later
 version adds is used too until you untick it; each has its own game name, matching, title wording, hashtags
 and words for speech recognition.
@@ -57,7 +58,7 @@ Each part of a format, in plain words:
 | Language | Which languages are allowed (automatic, English, Spanish) and how sure the app must be about a stretch of speech. |
 | Titles | How titles are written: at most 70 characters, a list of actions (explode, crash, heist, snipe, jump and so on) with word patterns and priorities, places and vehicles it can name, chat reactions it can mention, and sentence templates in English and Spanish. |
 | Posting | The caption template (title, creator, platform, hashtags) and the hashtags. |
-| Output | Rules can set a decision, a preset, a title template and the destinations. Defaults are empty. |
+| Output | Rules can set a decision, a preset, a title template and the destinations. Defaults are empty. The decision "Post when the game is verified on screen" works for League of Legends only: a clip posts unattended when the League screen (minimap, ability bar and score strip) shows in most sampled frames and at the end of the clip; otherwise, and for every other game, it waits for a person. The built-in League format still holds every clip for review until you choose this. |
 
 Pattern values are regular expressions. If you do not write them, you do not need to understand them: leave
 them alone and change the numbers.

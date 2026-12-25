@@ -170,7 +170,7 @@ class Selection:
         reasons = []
         if below := candidates.below_threshold(c, v["scoring.min_score"]):
             reasons.append(below)
-        ev = formats.apply_decision(gameplay.evidence(c, fmt), res)
+        ev = formats.apply_decision(gameplay.evidence(c, fmt), res, c)
         if ev["state"] == "rejected":
             reasons.append(f"not a {fmt.labels.game_short} gameplay moment: {ev['detail']}")
         elif ev["state"] != "approved":

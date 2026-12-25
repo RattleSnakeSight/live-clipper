@@ -12,6 +12,9 @@ Each section is owned by one branch. Format: what changed, why, evidence.
   20 GB (the original `clips_ceiling_mb` 20480), trash keep 168 h clamped to 24-720 h, trash name pattern
   `<id>-<epoch>`, temp patterns `*.part.mp4`, `hook_*.txt`, `audio_pre.wav`, `audio_tail.wav`.
 - **Admission order kept**: low free space, captures paused, over the clips ceiling, too many active clips.
+- **Queued clips hold no place**: the active clip limit counts clips being worked on. A clip whose footage is saved
+  and that only waits for a render slot is not counted, up to twice the limit in all, so a queue of finished cuts
+  no longer costs a live moment. The original counted every unfinished clip.
 - **Cap now triggers cleanup of posted clips.** The original never deleted ready clips by size ("nothing is
   deleted automatically"). Here the wizard's cleanup rules (`expire_posted`, `clean_when_full`) allow it, but
   only for clips whose deliveries are all finished with at least one `published`. Clips with no delivery,
@@ -118,7 +121,7 @@ with synthetic ones.
 ### New behavior (only when configured)
 
 | Where | What |
-| `formats.apply_decision` | A rule action `decision` (skip / hold / force_qualify) overrides `gameplay.evidence` for that moment. With no rule decision (the default) evidence is returned unchanged, so original decisions stand. |
+| `formats.apply_decision` | A rule action `decision` (skip / hold / force_qualify / on_screen) overrides `gameplay.evidence` for that moment; on_screen keeps an automatic approval only when the editorial verdict saw the game on screen (gameplay or reaction). With no rule decision (the default) evidence is returned unchanged, so original decisions stand. |
 
 ### Preserved original quirks (deliberately not fixed)
 
