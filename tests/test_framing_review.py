@@ -7,7 +7,7 @@ from test_pipeline import clip as gate_clip
 from test_pipeline import setup
 from test_publish_storage_reject import Rig, qualify
 
-from live_clipper import editorial, render, talk_layout
+from live_clipper import editorial, framing, render, talk_layout
 from live_clipper import framing_review as FR
 from live_clipper.publish.worker import FRAMING
 from tests.edit_util import make_engine
@@ -61,6 +61,32 @@ def test_the_rule_reads_the_finished_video():
     malformed["files"]["final_layout"] = {"en": "not a record"}
     assert FR.MISSING in FR.reason(malformed)
     assert FR.reason({"layout": AUTO}) is None and FR.reason(None) is None  # no video yet: nothing to send
+
+
+def test_confirmed_gameplay_posts_the_whole_picture_when_the_stream_cuts_its_camera_off():
+    """No camera split can show a face the stream itself cuts off, so there is nothing to wait for."""
+    cut = {**FIT, "framing_skipped": f"framing not used (no usable camera box ({framing.CUT_OFF} (only 1.14x "
+                                     "as tall as wide); a person can choose the layout), so ...)"}
+
+    def held(snap=cut, layout=AUTO, **verdict):
+        ed = {"version": editorial.VERSION, "state": "qualified", "kind": "gameplay", **verdict}
+        return FR.reason(clip(snap, layout, {"editorial": ed}))
+
+    assert held() is None and held(kind="reaction") is None
+    assert held(layout={"mode": "auto"}) is None                    # gaming without the flag: the same
+    assert held(FIT) is not None                                    # every other layout doubt still waits
+    before = "the face looks cut off by the edge of the stream's camera (only 1.14x as tall as wide)"
+    assert held({**FIT, "framing_skipped": before}) is not None     # 0.5.9 said it with fewer checks
+    assert held({**cut, "mode": "split", "facecam": [0.5, 0.6, 0.1, 0.2]}) is not None  # a guessed camera
+    assert held(state="unknown", kind="") is not None               # the game was not confirmed on screen
+    assert held(kind="opinion") is not None
+    assert held(state="rejected") is not None
+    assert held(version=-1) is not None                             # a verdict of an older check
+    assert FR.reason(clip(cut)) is not None                         # no verdict at all
+    played = {"version": editorial.VERSION, "state": "qualified", "kind": "gameplay"}
+    asked = clip(cut, trigger={"editorial": played})
+    asked["files"]["avatar"] = {"version": 1, "box": [0.1, 0.6, 0.2, 0.3]}  # "is this the streamer?" is open
+    assert FR.reason(asked) is not None and FR.repairable(asked, "en")
 
 
 def test_a_camera_the_detector_cannot_find_is_pinned_in_a_preset():

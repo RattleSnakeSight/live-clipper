@@ -42,6 +42,38 @@ def test_a_face_cut_by_the_cameras_edge_is_not_framed():
     assert "cut off by the edge of the stream's camera" in d["fallbacks"][0]
 
 
+def test_a_cut_off_face_that_is_often_missed_is_still_named_as_cut_off():
+    def why(k, fh, spread=2):
+        found, turn = faces(fh=fh), iter(range(16))
+        there = [i % spread == 0 and i < k * spread for i in range(16)]
+        d = framing.analyze(frames(), 1920, 1080, detect=lambda f: found(f) if there[next(turn)] else [])
+        assert d["status"] == "review" and d["layout"] == {"mode": "fit"}
+        return d["fallbacks"][0]
+
+    assert framing.CUT_OFF in why(7, 0.16)          # in 44 % of the frames, and cut where it is seen
+    assert "no steady streamer face" in why(7, 0.2)  # whole, but not steady
+    assert "no steady streamer face" in why(3, 0.16)  # a stray find proves nothing
+    assert "no steady streamer face" in why(7, 0.16, spread=1)  # gone for half of the clip
+
+
+def test_only_a_camera_at_the_side_all_through_the_clip_is_named_as_cut_off():
+    """This name lets a gameplay clip post by itself (framing_review), so every other doubt keeps its own."""
+    def why(detect):
+        return framing.analyze(frames(), 1920, 1080, detect=detect)["fallbacks"][0]
+
+    assert framing.CUT_OFF in why(faces(fh=0.16))
+    assert framing.CUT_OFF not in why(faces(cx=0.5, fh=0.16))    # a face in the middle, e.g. a game character
+    assert framing.CUT_OFF not in why(faces(cx=0.06, fw=0.03, fh=0.06))  # a portrait in the game
+    assert framing.CUT_OFF not in why(faces(cx=0.35, fw=0.17, fh=0.3))   # large, but nearer the middle
+    left, right = faces(fh=0.16), faces(cx=0.89, fh=0.16)
+    turn = iter(range(16))
+    assert framing.CUT_OFF not in why(lambda f: left(f) if next(turn) < 9 else [])  # one stray find later
+    turn = iter(range(16))
+    assert framing.CUT_OFF in why(lambda f: left(f) if next(turn) not in range(2, 8) else [])  # leaning out
+    turn = iter(range(16))
+    assert framing.CUT_OFF not in why(lambda f: (left if next(turn) < 8 else right)(f))  # it changes sides
+
+
 def test_a_menu_or_paused_game_beside_the_camera_is_not_framed():
     d = framing.analyze(frames(still_game=True), 1920, 1080, detect=faces())
     assert d["status"] == "review" and "does not move" in d["fallbacks"][0]
