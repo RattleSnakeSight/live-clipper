@@ -15,7 +15,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from live_clipper import editorial, gameplay
+from live_clipper import editorial, formats, gameplay
 
 NOW = 1_900_000_000.0
 
@@ -142,6 +142,25 @@ def test_game_character_faces_do_not_count_as_the_streamer_camera():
     moving = [[{"x": 0.1 + 0.1 * i, "y": 0.2, "w": 0.15, "h": 0.33, "score": 0.9}] for i in range(len(F))]
     vis = editorial.visual_evidence(F, times, moving)
     assert vis["face_dominant_ratio"] == 0 and vis["gameplay_ratio"] >= 0.5
+
+
+def test_a_leaning_streamer_in_a_corner_camera_does_not_hide_the_game():
+    """The face in a small corner camera can be as tall as one in a full-screen camera (0.31-0.38 and
+    0.35-0.40 of the picture, measured on real clips): its place decides, up to a corner camera's height."""
+    F, times, _ = _rng_frames()
+
+    def seen(x, fmt=None, h=0.37):
+        faces = [[{"x": x, "y": 0.45, "w": 0.16, "h": h, "score": 0.9}] for _ in range(len(F))]
+        return editorial.visual_evidence(F, times, faces, fmt=fmt)
+
+    for x in (0.10, 0.74):                             # either side
+        vis = seen(x)
+        assert vis["face_dominant_ratio"] == 0 and vis["gameplay_ratio"] >= 0.5 and not vis["ends_on_camera"]
+    middle = seen(0.42)
+    assert middle["face_dominant_ratio"] == 1.0 and middle["gameplay_pairs"] == 0 and middle["ends_on_camera"]
+    assert seen(0.10, h=0.45)["gameplay_pairs"] == 0  # too tall for a corner camera: full screen
+    talk = formats.validate_format(formats.builtin_doc("just-chatting"))
+    assert seen(0.10, talk)["face_dominant_ratio"] == 1.0  # a talking clip: someone is on camera, anywhere
 
 
 def test_verdict_is_current_only_for_its_cut_and_version():

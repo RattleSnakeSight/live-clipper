@@ -7,6 +7,8 @@ and claim).
 What is checked is the finished video itself: files.final_layout[lang][final_version] (render.snapshot,
 written by every render), so a layout chosen afterwards counts only once a matching video has been rendered;
 a missing, malformed or other-version record proves nothing and holds a gaming clip.
+One whole frame needs no person: the gameplay check confirmed the game on screen and the stream itself cuts
+the streamer's face off (framing.CUT_OFF), so no split could show it.
 A clip is gaming when its preset asked for the camera split (layout.framing_posting) or the gameplay check
 found the game on screen. A person's deliberate choice of the whole frame (requested "fit") is respected;
 talk-format clips and individual videos rendered with a talk layout require a verified talk record even
@@ -155,6 +157,17 @@ def repairable(clip: dict | None, lang: str) -> bool:
     return bool(why) and why.startswith((HOLD.split("{")[0], STALE_HOLD.split("{")[0]))
 
 
+def _cut_off_gameplay(clip: dict, snap: dict) -> bool:
+    """Confirmed gameplay finished with the whole frame because the stream cuts its own camera off, and no
+    drawn avatar was suggested for it (live_clipper.avatar_find): that question keeps the clip waiting."""
+    from . import editorial, framing
+
+    ed = editorial.current(clip) or {}
+    return (snap.get("mode") == "fit" and framing.CUT_OFF in str(snap.get("framing_skipped") or "")
+            and ed.get("state") == "qualified" and ed.get("kind") in GAMING_KINDS
+            and not (clip.get("files") or {}).get("avatar"))
+
+
 def _reason(clip: dict, langs: list) -> str | None:
     for lg in langs:                               # a pinned split whose presence check failed or did not run
         p = (_rendered(clip, lg) or {}).get("presence")
@@ -188,7 +201,8 @@ def _reason(clip: dict, langs: list) -> str | None:
         # sits against an edge); a person's own choice (requested fit/split) is respected
         fallback_split = (snap and snap.get("requested") == "auto" and snap.get("framing_skipped")
                           and not _at_edge(snap.get("facecam")))
-        if snap and snap.get("requested") != "fit" and (snap.get("mode") == "fit" or fallback_split):
+        if (snap and snap.get("requested") != "fit" and (snap.get("mode") == "fit" or fallback_split)
+                and not _cut_off_gameplay(clip, snap)):
             why = snap.get("framing_skipped") or snap.get("fallback") or "no camera split was found"
             return HOLD.format(why=str(why).rstrip("."))
     return None

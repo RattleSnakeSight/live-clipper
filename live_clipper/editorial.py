@@ -128,6 +128,14 @@ def chat_evidence(trigger: dict | None, fmt: formats.SelectionFormat | None = No
 
 
 # ---------------------------------------------------------------- visual evidence
+# A face is as tall in a corner camera someone leans into (0.31-0.38 of the height) as in a full-screen one
+# (0.35-0.40), but a corner one is centred near a side (about 0.18 of the width) and gets no taller than this.
+# shortcut: a full-screen camera with the streamer far to one side and something moving beside them reads as
+# the game; tell them apart by the camera's border if such clips turn up
+MIDDLE = (0.25, 0.75)
+CORNER_FACE_H = 0.42
+
+
 def _camera_mask(h: int, w: int, faces: list):
     import numpy as np
     m = np.zeros((h, w), bool)
@@ -182,15 +190,17 @@ def visual_evidence(F, times: list, faces: list | None = None, cols: int | None 
     faces = camera_faces(faces) if faces is not None else [[] for _ in range(n)]
     L = F.astype("float32") @ np.array([0.299, 0.587, 0.114], "float32")
     _, h, w = L.shape
-    for i, fl in enumerate(faces):
-        big = max((f.get("h", 0) for f in fl or []), default=0)
-        if big >= face_h:
+    talk = fmt.editorial.content == "talk"           # someone on camera counts there wherever they sit
+    big_face = [any(f.get("h", 0) >= face_h and (talk or f["h"] > CORNER_FACE_H
+                                                 or MIDDLE[0] <= f["x"] + f["w"] / 2 <= MIDDLE[1])
+                    for f in fl or []) for fl in faces]
+    for i, big in enumerate(big_face):
+        if big:
             out["face_dominant_frames"] += 1
             if out["camera_view_t"] is None:
                 out["camera_view_t"] = round(float(times[i]), 2) if i < len(times) else None
     ch, cw = h // rows, w // cols
-    big_face = [max((f.get("h", 0) for f in fl or []), default=0) >= face_h for fl in faces]
-    out["ends_on_camera"] = bool(big_face and big_face[-1])  # the last sampled frame is the streamer's camera
+    out["ends_on_camera"] = big_face[-1]  # the last sampled frame is the streamer's camera
     for i in range(n - 1):
         if big_face[i] or big_face[i + 1]:
             out["pairs"] += 1                         # a camera view fills the frame: never gameplay

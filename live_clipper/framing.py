@@ -48,6 +48,11 @@ PREFS = {
     "motion_ratio": 1.5,  # beyond a real border the game changes at least this much more than the camera side
     "margin": 0.005,
     "min_face_share": 0.5,
+    # a cut-off face is often missed (real clips: down to 0.23 of the frames of one half), a stray find is
+    # rarer: seen this often in each half of the clip, it is a camera
+    # shortcut: a camera taken away after about 60 % of the clip passes too, and one stray find in each half
+    # of a clip under 7 s; compare where the finds sit in the clip if such clips turn up
+    "cut_off_share": 0.2,
     "min_halves": 0.8,
     # border-less (cut-out) cameras, analyze -> _cutout
     "cutout_face_share": 0.8,
@@ -58,6 +63,8 @@ PREFS = {
     "cutout_game_motion": 4.0,  # mean grey standard deviation (0-255) of the game beside the camera
     "cutout_panel_w": 3.5,  # the camera panel may reach this many face widths from the face's centre
 }
+# framing_review reads this in the record of a video. Not the words of 0.5.9, which said it with fewer checks
+CUT_OFF = "the face at the side looks cut off by the edge of the stream's camera"
 _jobs: dict = {}  # clip id -> running task
 _sizes: dict = {}  # clip id -> the size that task makes
 _gate: asyncio.Semaphore | None = None
@@ -149,6 +156,30 @@ def _inset(L, face: list) -> tuple[list, dict, list]:
     return box, sides, outer
 
 
+def _sides(face: list) -> tuple[bool, bool]:
+    """Whether a camera around this face would reach the left / the right edge of the picture."""
+    return face[0] - 2 * face[2] <= 0.02, face[0] + 2 * face[2] >= 0.98
+
+
+def _cut_off(track: list, face: list, src_w: int, src_h: int) -> str | None:
+    """Why the face looks cut by the camera's own edge, or None. Only for a face of a camera's size at the
+    side of the picture, seen often enough in both halves of the clip: such a clip may post by itself
+    (framing_review), any other doubt may not."""
+    from .editorial import MIDDLE
+
+    h = len(track) // 2
+    seen = min(sum(map(bool, part)) / len(part) for part in (track[:h], track[h:]))
+    if (seen < PREFS["cut_off_share"] or face[3] < PREFS["cutout_face_h"][0]
+            or MIDDLE[0] <= face[0] <= MIDDLE[1] or not any(_sides(face))):
+        return None
+    # shortcut: a face cut at the top of the stream's camera comes out short for its width (whole faces
+    # measured ~1.31, faces cut at the forehead or eyes 1.18-1.21); upgrade to eye landmarks if this misjudges
+    aspect = face[3] * src_h / max(1e-6, face[2] * src_w)
+    if aspect < PREFS["cutout_face_aspect"]:
+        return f"{CUT_OFF} (only {aspect:.2f}x as tall as wide); a person can choose the layout"
+    return None
+
+
 def _cutout(track: list, share: float, face: list, per_frame: list, L, src_w: int, src_h: int) -> list | str:
     """A border-less camera (the streamer keyed onto the game at one side): the box [x, y, w, h] around the
     face, or why not. Every condition must hold, otherwise the clip keeps the whole frame (fail closed): the
@@ -158,12 +189,8 @@ def _cutout(track: list, share: float, face: list, per_frame: list, L, src_w: in
     import numpy as np
 
     cx, cy, fw, fh = face
-    # shortcut: a face cut at the top of the stream's camera comes out short for its width (whole faces
-    # measured ~1.31, faces cut at the forehead or eyes 1.18-1.21); upgrade to eye landmarks if this misjudges
-    aspect = fh * src_h / max(1e-6, fw * src_w)
-    if aspect < PREFS["cutout_face_aspect"]:
-        return (f"the face looks cut off by the edge of the stream's camera (only {aspect:.2f}x as tall as "
-                "wide); a person can choose the layout")
+    if why := _cut_off(track, face, src_w, src_h):
+        return why
     if share < PREFS["cutout_face_share"]:
         return f"the face was in only {round(share * 100)} % of the frames"
     h = len(track) // 2
@@ -176,7 +203,7 @@ def _cutout(track: list, share: float, face: list, per_frame: list, L, src_w: in
         return "the face moved or changed size between the two halves of the clip"
     if not PREFS["cutout_face_h"][0] <= fh <= PREFS["cutout_face_h"][1]:
         return "the face size is not that of a camera cut-out"
-    left, right = cx - 2 * fw <= 0.02, cx + 2 * fw >= 0.98
+    left, right = _sides(face)
     if not (left or right):
         return "the face is not against the left or right edge"
     x0, x1 = (0.0 if left else cx - 2 * fw), (1.0 if right else cx + 2 * fw)
@@ -263,11 +290,11 @@ def analyze(
         return _finish(res, None)
     per_frame = [detect(f) for f in F]
     track, share = _streamer_face(per_frame)
-    if not track or share < PREFS["min_face_share"]:
-        res["fallbacks"].append("no steady streamer face found: the whole frame is kept")
+    med = [float(v) for v in np.median(np.array([t for t in track if t]), axis=0)] if track else []
+    if share < PREFS["min_face_share"]:
+        why = _cut_off(track, med, src_w, src_h) if track else None
+        res["fallbacks"].append(f"{why or 'no steady streamer face found'}: the whole frame is kept")
         return _finish(res, None)
-    known = np.array([t for t in track if t])
-    med = [float(v) for v in np.median(known, axis=0)]
     L = F.astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
     inset, sides, outer = _inset(L, med)
     half = len(F) // 2

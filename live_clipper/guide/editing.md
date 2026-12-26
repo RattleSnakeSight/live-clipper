@@ -51,6 +51,9 @@ crop clear of the camera, and lists what it decided and anything it was unsure a
   uses.
 - When the camera cannot be found, moves during the clip or looks unusual, the preview keeps the whole frame
   and says the clip needs a person to look. Nothing is hidden on a guess.
+- When the stream itself cuts the streamer's face off at the edge of the camera, no split can show it. If the
+  gameplay check confirmed the game on screen, the clip posts by itself with the whole picture. Any other doubt
+  about the layout still waits for you.
 - A preview goes out of date when the clip changes (trim, captions, title or preset); make it again.
 - The files stay in the clip's own folder and are removed with the clip by storage cleanup.
 - A preset can make a private preview for every new clip: turn on "Make private framing previews
@@ -101,9 +104,9 @@ Undo for this channel or Suggest again: new clips are then framed as they were b
 made stay as they are. On a clip without a suggestion the same panel has Look for an avatar, and when nothing
 is found you can give the area by hand. An avatar that only swaps pictures and never moves is not found by the
 app, and when two figures look like one the app suggests neither. The app looks by itself only in clips that
-already wait for their layout, so it holds no clip that would otherwise be posted, and in at most eight clips
-of a channel: after that, use Look for an avatar on a clip. A channel that already has a layout of its own
-gets no suggestions.
+kept the whole frame or whose guessed camera floats inside the picture, and in at most eight clips of a channel:
+after that, use Look for an avatar on a clip. A gameplay clip that would post with the whole picture waits for
+you when it has such a suggestion. A channel that already has a layout of its own gets no suggestions.
 
 To frame several channels the same way, or to set it up without a clip to start from, pin the camera area in
 a preset:

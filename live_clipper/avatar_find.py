@@ -14,9 +14,11 @@ screen, or a camera picture the app did not recognise, can look the same to this
 person confirms; nothing here knows a streamer, a game or a name. A figure that only swaps pictures and never
 moves is not found: a person can give its area by hand.
 
-It is looked for by itself only where the clip waits for a person anyway (wanted), in at most AUTO_LOOKS
+It is looked for by itself only where the clip waits for a person for its layout, or would post with the
+stream's camera cut off (wanted), in at most AUTO_LOOKS
 clips of a channel, or when a person asks on the clip's page. The proposal is stored with the clip
-(files.avatar) and holds nothing. The answer belongs to
+(files.avatar) and holds nothing, except gameplay whose camera the stream cuts off: that would post with the
+whole frame (framing_review) and waits while it has a proposal. The answer belongs to
 the channel (settings.avatar = {"clip_id", "state": "confirmed" | "rejected", "at", "wrote", "before"}):
 confirmed, the area with a presence reference becomes the channel's own layout, so its new clips are checked
 for the avatar and follow it (live_clipper.avatar_follow), and the clip it was confirmed on is rendered once
@@ -58,9 +60,9 @@ ROOM = (0.65, 0.35, 0.1)     # above, beside and below the still part, in its ow
 
 
 def wanted(store, clip: dict, layout: dict) -> bool:
-    """Whether to look for an avatar after this automatic layout decision: only in a gaming clip that the
-    framing rule holds for its layout (the whole frame, or a guessed camera that floats in the picture:
-    framing_review), not in an edit, and only until someone answered for its channel or gave the channel a
+    """Whether to look for an avatar after this automatic layout decision: only in a gaming clip without a
+    camera split (the whole frame, or a guessed camera that floats in the picture: framing_review), not in an
+    edit, and only until someone answered for its channel or gave the channel a
     layout of its own."""
     from . import framing_review, render
 
