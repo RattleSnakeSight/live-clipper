@@ -8,7 +8,7 @@ What is checked is the finished video itself: files.final_layout[lang][final_ver
 written by every render), so a layout chosen afterwards counts only once a matching video has been rendered;
 a missing, malformed or other-version record proves nothing and holds a gaming clip.
 One whole frame needs no person: the gameplay check confirmed the game on screen and the stream itself cuts
-the streamer's face off (framing.CUT_OFF), so no split could show it.
+the streamer's face off (framing.CUT_OFF) and no camera part could be made of it.
 A clip is gaming when its preset asked for the camera split (layout.framing_posting) or the gameplay check
 found the game on screen. A person's deliberate choice of the whole frame (requested "fit") is respected;
 talk-format clips and individual videos rendered with a talk layout require a verified talk record even

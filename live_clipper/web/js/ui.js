@@ -257,8 +257,11 @@ function wire(el) {
 export function initHelp() {
   const tip = document.getElementById('tooltip');
   let current = null;
+  let timer = 0;
+  const later = (fn, ms) => { clearTimeout(timer); timer = setTimeout(fn, ms); };
   const show = (el) => {
-    if (!el.dataset.help || el.matches('input, select, textarea, .switch')) return;
+    clearTimeout(timer);
+    if (!el.isConnected || !el.dataset.help || el.matches('input, select, textarea, .switch')) return;
     current = el;
     tip.textContent = el.dataset.help;
     tip.hidden = false;
@@ -269,18 +272,20 @@ export function initHelp() {
     tip.style.top = `${Math.max(8, top)}px`;
     tip.style.left = `${Math.max(8, Math.min(r.left, innerWidth - tr.width - 8))}px`;
   };
-  const hide = () => { tip.hidden = true; current = null; };
+  const hide = () => { clearTimeout(timer); tip.hidden = true; current = null; };
+  // the pointer has to rest on a control first, and has a moment to cross the gap to the tip
   document.addEventListener('mouseover', (e) => {
     const el = e.target.closest('[data-help]');
-    if (el && !document.querySelector('.tour-layer')) show(el);
-    else if (!e.target.closest('#tooltip')) hide();
+    if (e.target.closest('#tooltip') || (el && el === current)) clearTimeout(timer);
+    else if (el && !document.querySelector('.tour-layer')) { hide(); later(() => show(el), 400); }
+    else later(hide, 150);
   });
   document.addEventListener('focusin', (e) => {
     const el = e.target.closest('[data-help]');
     if (el && el.matches(':focus-visible')) show(el); else hide();
   });
   document.addEventListener('focusout', hide);
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && current) hide(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hide(); });
   window.addEventListener('scroll', hide, true);
   const scan = (root) => {
     if (root.nodeType !== 1) return;
@@ -300,15 +305,22 @@ export function poll(fn, ms) {
   return () => { stopped = true; clearInterval(timer); };
 }
 
-// Replaces children while keeping keyboard focus on the element with the same data-key.
+// Replaces children while keeping keyboard focus on the element with the same data-key. A poll that brings nothing
+// new leaves the page alone: what the pointer is on, a text selection and a scroll position inside it stay. It compares markup,
+// which does not show whether a box is ticked or what a field holds: do not patch those.
+const drawn = new WeakMap(); // container -> what the last patch put in it
 export function patch(container, children) {
+  const html = h('div', {}, children).innerHTML;
+  const last = drawn.get(container);
+  if (last && last.html === html && last.first === container.firstChild) return;
   const key = document.activeElement && container.contains(document.activeElement)
     ? document.activeElement.dataset.key : null;
   clear(container, children);
   if (key) {
     const again = container.querySelector(`[data-key="${CSS.escape(key)}"]`);
-    if (again) again.focus();
+    if (again) again.focus({ preventScroll: true });
   }
+  drawn.set(container, { html, first: container.firstChild });
 }
 
 export function titleRow(title, sub, ...actions) {

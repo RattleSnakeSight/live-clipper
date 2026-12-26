@@ -304,8 +304,9 @@ export async function renderEditor(main, kind, id, backLabel) {
     clear(summary);
     let body;
     try { body = current === 'json' ? JSON.parse(json.value) : form.read(); } catch (e) {
-      if (e instanceof FieldError) form.showErrors({ [e.path]: e.message });
       clear(summary, h('p', { class: 'note bad' }, e.message));
+      summary.scrollIntoView({ block: 'center' });  // Save stays in view far below it; a field at fault takes over
+      if (e instanceof FieldError) form.showErrors({ [e.path]: e.message });
       return;
     }
     try {
@@ -315,10 +316,11 @@ export async function renderEditor(main, kind, id, backLabel) {
       toast('Saved.');
     } catch (e) {
       const errs = fieldErrors(e);
-      if (current === 'form') form.showErrors(errs);
       clear(summary, h('div', { class: 'note bad' }, h('p', {}, 'Not saved. Fix these first:'),
         h('ul', {}, (Object.keys(errs).length ? Object.entries(errs) : [['', e.message]])
           .map(([p, m]) => h('li', {}, p ? `${p}: ${m}` : m)))));
+      summary.scrollIntoView({ block: 'center' });
+      if (current === 'form') form.showErrors(errs);
     }
   }));
   const exportBtn = h('button', { type: 'button', class: 'btn', help: 'Download the saved version as a .json file.' }, 'Export');

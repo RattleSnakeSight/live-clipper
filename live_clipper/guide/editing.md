@@ -51,9 +51,9 @@ crop clear of the camera, and lists what it decided and anything it was unsure a
   uses.
 - When the camera cannot be found, moves during the clip or looks unusual, the preview keeps the whole frame
   and says the clip needs a person to look. Nothing is hidden on a guess.
-- When the stream itself cuts the streamer's face off at the edge of the camera, no split can show it. If the
-  gameplay check confirmed the game on screen, the clip posts by itself with the whole picture. Any other doubt
-  about the layout still waits for you.
+- When the stream's own camera cuts the top of the streamer's head off, the app looks for the camera's straight
+  top edge and starts the camera part there. If that does not work, but the gameplay check confirmed the game on
+  screen, the clip posts by itself with the whole picture. Any other doubt about the layout still waits for you.
 - A preview goes out of date when the clip changes (trim, captions, title or preset); make it again.
 - The files stay in the clip's own folder and are removed with the clip by storage cleanup.
 - A preset can make a private preview for every new clip: turn on "Make private framing previews

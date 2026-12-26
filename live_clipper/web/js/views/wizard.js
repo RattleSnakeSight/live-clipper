@@ -86,7 +86,7 @@ export async function render(main, params) {
     if (!hw) return null;
     const gpu = hw.gpu && hw.gpu.kind && hw.gpu.kind !== 'none' ? hw.gpu.name || hw.gpu.kind : 'None found';
     const ff = hw.ffmpeg && hw.ffmpeg.found;
-    return h('section', { class: 'panel tinted', 'aria-labelledby': 'hw-title', style: 'margin-bottom: 24px' },
+    return h('section', { class: 'panel', 'aria-labelledby': 'hw-title', style: 'margin-bottom: 24px' },
       h('h2', { id: 'hw-title' }, 'Found on this computer'),
       h('p', { class: 'help', style: 'margin-bottom: 8px' }, 'The suggested answers below are based on this.'),
       h('dl', { class: 'kv' },

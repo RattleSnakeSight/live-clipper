@@ -42,7 +42,7 @@ export async function render(main, params) {
 }
 
 function precedence() {
-  return h('aside', { id: 'precedence', class: 'panel tinted', 'aria-labelledby': 'prec-title' },
+  return h('aside', { id: 'precedence', class: 'panel', 'aria-labelledby': 'prec-title' },
     h('h2', { id: 'prec-title' }, 'Which setting wins'),
     h('p', { class: 'small', style: 'margin-bottom: 8px' }, 'Each layer replaces the values of the one before it, key by key.'),
     h('ol', { class: 'steps-list' },

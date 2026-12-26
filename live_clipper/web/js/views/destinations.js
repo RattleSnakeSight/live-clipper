@@ -255,7 +255,7 @@ function testCard(dest, test, refresh) {
     onchange: async (e) => {
       try { await put('/publish/test-mode', { enabled: e.target.checked }); await refresh(); } catch (ex) { toast(ex.message, true); }
     } });
-  return h('section', { id: 'dest-test', class: 'panel tinted', 'aria-labelledby': 'dt-title' },
+  return h('section', { id: 'dest-test', class: 'panel', 'aria-labelledby': 'dt-title' },
     h('header', {}, h('h2', { id: 'dt-title' }, 'Test destination: nothing is posted'),
       h('span', { class: `pill ${on ? 'pos' : 'neutral'}` }, on ? 'On' : 'Off')),
     h('p', { style: 'margin-bottom: 12px' }, 'Use it to try the whole flow safely. It never counts as a real post and needs no account.'), sw.el);

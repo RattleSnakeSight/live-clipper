@@ -4,7 +4,7 @@ import { h as el, toast } from './ui.js';
 const DEFAULT_HUE = 200;
 const PRESETS = [200, 160, 140, 250, 25, 55, 330]; // teal (default), mint, green, blue, coral, amber, pink
 
-// ---- colour maths: OKLCH -> sRGB -> WCAG contrast, to pick readable text on the accent ----
+// ---- colour maths: OKLCH -> sRGB -> WCAG contrast of the white text on the accent ----
 function oklchToRgb(L, C, h) {
   const a = C * Math.cos((h * Math.PI) / 180);
   const b = C * Math.sin((h * Math.PI) / 180);
@@ -38,19 +38,16 @@ function hexToHue(hex) { // sRGB hex -> OKLCH hue
   return Math.round(((Math.atan2(B, A) * 180) / Math.PI + 360) % 360);
 }
 
-function accentL() { return document.documentElement.getAttribute('data-theme') === 'light' ? 0.50 : 0.56; }
+// the lightness and chroma of --accent in app.css
+function accentLC() { return document.documentElement.getAttribute('data-theme') === 'light' ? [0.50, 0.14] : [0.54, 0.11]; }
 
 export function applyAccent(hue) {
   const h = ((Math.round(hue) % 360) + 360) % 360;
   const root = document.documentElement;
   root.style.setProperty('--h', h);
-  const acc = oklchToRgb(accentL(), accentL() === 0.5 ? 0.11 : 0.105, h);
-  const white = contrast(1, lum(acc));
-  const black = contrast(0, lum(acc));
-  // Use the higher-contrast of white and black on the rendered accent.
-  root.style.setProperty('--on-accent', white >= black ? '#ffffff' : '#000000');
+  const acc = oklchToRgb(...accentLC(), h);
   root.dataset.accent = String(h);
-  return { hue: h, hex: toHex(acc), ratio: Math.max(white, black).toFixed(1), ink: white >= black ? 'white' : 'dark' };
+  return { hue: h, hex: toHex(acc), ratio: contrast(1, lum(acc)).toFixed(1) };
 }
 
 let savedHue = DEFAULT_HUE;
@@ -92,7 +89,7 @@ export function mountWheel(panel) {
   const hex = el('input', { type: 'text', 'aria-label': 'Accent colour as a hex code', spellcheck: 'false', help: 'Choose an accent hue from a hexadecimal colour.' });
   const note = el('p', { class: 'contrast-note', role: 'status' });
   const swatches = PRESETS.map((h) => el('button', { type: 'button', class: 'swatch', help: 'Apply this accent hue.', 'aria-label': `Accent hue ${h}`,
-    style: `background: oklch(0.56 0.105 ${h})`, onclick: () => set(h, true) }));
+    style: `background: oklch(0.54 0.11 ${h})`, onclick: () => set(h, true) }));
   const onTheme = () => set(hue, false);
   panel.addEventListener('themechange', onTheme);
   panel.addEventListener('accentloaded', () => set(savedHue, false));
@@ -107,7 +104,7 @@ export function mountWheel(panel) {
     hex.value = r.hex;
     hex.removeAttribute('aria-invalid');
     swatches.forEach((s, i) => s.setAttribute('aria-pressed', String(PRESETS[i] === hue)));
-    note.textContent = `Buttons use ${r.ink} text on this colour (contrast ${r.ratio}:1). Status colours do not change.`;
+    note.textContent = `Buttons use white text on this colour (contrast ${r.ratio}:1). Status colours do not change.`;
     if (save) storeAccent(hue, set);
   }
   function fromPointer(e) {

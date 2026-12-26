@@ -127,4 +127,6 @@ def make_page(browser):
 
     yield make
     for c in contexts:
+        for p in c.pages:                            # a faked answer still under way would fail the next test
+            p.unroute_all(behavior="ignoreErrors")
         c.close()
