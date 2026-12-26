@@ -178,7 +178,9 @@ async function boot() {
     if (signedOut || gateShown()) return;
   }
   history.scrollRestoration = 'manual';
-  window.addEventListener('scrollend', () => history.replaceState({ y: scrollY }, ''));
+  window.addEventListener('scrollend', () => { // right after Back the address is already the next page's: not its place
+    if ((location.hash || '#/dashboard') === activeHash) history.replaceState({ y: scrollY }, '');
+  });
   window.addEventListener('hashchange', render);
   await render();
   if (gateShown()) return;

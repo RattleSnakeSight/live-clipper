@@ -268,6 +268,8 @@ def test_back_returns_to_where_the_page_was_left(seeded_server, make_page):
     page.get_by_role("navigation").get_by_role("link", name="Status").first.click()
     expect(page.locator("#st-health")).to_be_visible()
     assert page.evaluate("scrollY") == 0
+    # the last scroll on Status can end only now: it must not overwrite the place saved for Settings
+    page.evaluate("addEventListener('popstate', () => dispatchEvent(new Event('scrollend')), { once: true })")
     page.go_back()
     page.wait_for_function("scrollY === 600")
     assert not page.js_errors
