@@ -4,6 +4,7 @@ launches of the app against a fake upstream (tests/fake_upstream.py; no test lea
 import asyncio
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -511,6 +512,7 @@ def test_launches_gate_and_resume(home, upstream):
         upstream.mode = "drop"
         r = cli("start", "--no-browser", "--port", str(port))
         assert f"Update pending: Live Clipper {NEWER}" in r.stdout, r.stdout
+        port = int(re.search(r"127\.0\.0\.1:(\d+)/", r.stdout)[1])  # a new one if the old one is still busy
         assert api(port, "GET", "/api/setup/state").status_code == 423
 
         # main goes back to this version (no newer release any more): Check again resumes normal work

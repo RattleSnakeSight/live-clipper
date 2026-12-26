@@ -18,6 +18,8 @@ def sender(page, base, **kw):
 
 
 def look_again(page):
+    expect(page.locator("#posting-mode input")).to_have_count(2)      # it listens once all of it is drawn
+    expect(page.locator("#dest-test")).to_be_visible()
     page.evaluate("() => window.dispatchEvent(new Event('focus'))")
 
 
@@ -72,7 +74,10 @@ def test_another_brand_changes_the_suggestion_and_a_clash_is_explained(seeded_se
     box.get_by_label("streamer_alpha").first.check()
     box.get_by_role("button", name="Save, leave off").click()
     expect(box.locator(".error", has_text="already gets some of these clips")).to_be_visible()
-    look_again(page)                                               # an open form keeps what was typed
+    sender(page, base, brands=[MAIN, OTHER])                       # news arrives while the form is open
+    with page.expect_response("**/api/destinations"):
+        look_again(page)                                           # an open form keeps what was typed
+    page.wait_for_timeout(300)
     expect(page.get_by_label("Page name")).to_have_value("Example Games")
     box.get_by_label("streamer_alpha").first.uncheck()
     box.locator("fieldset", has_text="Content types").locator("input").first.check()
