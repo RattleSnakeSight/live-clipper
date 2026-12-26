@@ -94,6 +94,7 @@ async function render() {
     return;
   }
   activeHash = location.hash || '#/dashboard';
+  const top = history.state?.y || 0;            // Back returns to where the page was left; a new page starts at its top
   if (cleanup) { cleanup(); cleanup = null; }
   document.body.classList.toggle('setup-mode', route === 'setup');
   setMenu(false);
@@ -119,11 +120,11 @@ async function render() {
   }
   if (gateShown()) return; // a request was refused for the update: the gate screen has the focus
   // A page can finish loading after the user has started on it (typing in a field that was already there, moving
-  // to a link). Then the focus and the scroll position are theirs: only an untouched page goes to its top.
+  // to a link). Then the focus and the scroll position are theirs: only an untouched page is scrolled.
   const at = document.activeElement;
   const untouched = !at || at === document.body || at === focusBefore;
   if (untouched && !document.querySelector('.tour-layer')) { // the tour keeps focus in its own dialog
-    window.scrollTo(0, 0);
+    window.scrollTo(0, top);
     main.focus({ preventScroll: true });
   }
   document.dispatchEvent(new CustomEvent('view:rendered', { detail: route }));
@@ -131,17 +132,20 @@ async function render() {
 
 async function updateHealth() {
   const badge = document.getElementById('health-badge');
+  const set = (tone, text, help) => {
+    if (badge.textContent === text) return;     // a live region: writing the same words again could be read out again
+    badge.className = `pill ${tone}`;
+    badge.textContent = text;
+    badge.dataset.help = help;
+  };
   try {
     const s = await get('/status');
     if (isGated(s.update)) { showGate(s.update); return; }
     const errors = Object.entries(s.services || {}).filter(([, v]) => svcError(v));
-    badge.className = `pill ${errors.length ? 'warn' : 'pos'}`;
-    badge.textContent = errors.length ? `${errors.length} app problem${errors.length > 1 ? 's' : ''}` : 'Running';
-    badge.dataset.help = errors.length ? 'Open Status to see which part failed.' : 'All parts of the app are running.';
+    if (errors.length) set('warn', `${errors.length} app problem${errors.length > 1 ? 's' : ''}`, 'Open Status to see which part failed.');
+    else set('pos', 'Running', 'All parts of the app are running.');
   } catch {
-    badge.className = 'pill neg';
-    badge.textContent = 'Not reachable';
-    badge.dataset.help = 'Live Clipper did not answer. Checking again automatically.';
+    set('neg', 'Not reachable', 'Live Clipper did not answer. Checking again automatically.');
   }
 }
 
@@ -173,6 +177,8 @@ async function boot() {
   } catch {
     if (signedOut || gateShown()) return;
   }
+  history.scrollRestoration = 'manual';
+  window.addEventListener('scrollend', () => history.replaceState({ y: scrollY }, ''));
   window.addEventListener('hashchange', render);
   await render();
   if (gateShown()) return;

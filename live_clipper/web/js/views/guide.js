@@ -7,6 +7,7 @@ import { renderMarkdown } from '../md.js';
 import { startTour } from '../tour.js';
 
 export async function render(main, params) {
+  const back = history.state?.y;                 // Back: the router returns to where the page was left
   const focusBefore = document.activeElement;
   const pages = (await get('/guide')).pages || [];
   const slug = params[0] || (pages[0] && pages[0].slug);
@@ -17,7 +18,7 @@ export async function render(main, params) {
     if (href.startsWith('#/')) return href;
     return href.startsWith('#') ? `#/guide/${slug}` : '#/guide';
   };
-  const article = h('article', { 'aria-live': 'polite' });
+  const article = h('article');
   const replay = h('button', { type: 'button', class: 'btn', help: 'Show the guided tour of every screen again.' }, 'Replay tutorial');
   replay.addEventListener('click', () => startTour());
   main.append(titleRow('Help', 'Choose a topic or replay the tutorial. These pages work offline.', replay),
@@ -32,7 +33,7 @@ export async function render(main, params) {
     article.append(h('p', { class: 'error' }, `This page could not load: ${e.message}`));
   }
   // On phones the complete list of topics sits above the article.
-  if (params[0] && matchMedia('(max-width: 960px)').matches && main.isConnected
+  if (params[0] && !back && matchMedia('(max-width: 960px)').matches && main.isConnected
       && document.activeElement === focusBefore && !document.querySelector('.tour-layer')) {
     const start = article.querySelector('h2') || article;
     start.tabIndex = -1;

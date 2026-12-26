@@ -448,7 +448,7 @@ async function renderClip(main, id) {
         : approved ? (r.published && r.published.length ? 'Approved and sent to posting.' : 'Approved.')
         : 'Rejected.' + (r.media ? (r.media.removed ? ` Its files were deleted (${(r.media.freed_bytes / 1048576).toFixed(1)} MB freed).` : ` Its files stay: ${r.media.kept_because}.`) : '');
       await loadHistory();
-    });
+    }, approved ? undefined : 'btn small danger');
   // a held clip has no finished video until someone wants it: making one is the app's heaviest work
   let making = false;                            // this page asked for it and has not said how it went
   const finalLang = () => clip.captions?.policy?.render_default || langOf(clip);

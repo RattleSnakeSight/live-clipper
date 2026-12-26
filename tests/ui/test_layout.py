@@ -145,7 +145,7 @@ def test_theme_is_set_before_the_app_script_runs(seeded_server, make_page):
     page.reload()
     assert page.evaluate("document.documentElement.dataset.theme") == "light"
     bg = page.evaluate("getComputedStyle(document.body).backgroundColor")
-    assert bg == "oklch(0.965 0.006 200)"  # light ground before any module ran
+    assert bg == "rgb(245, 245, 247)"  # light ground before any module ran
 
 
 def test_settings_theme_choice_applies_and_is_saved(seeded_server, make_page):
@@ -238,3 +238,71 @@ def test_custom_accent_supports_keyboard_pointer_and_save_failure(seeded_server,
     panel.get_by_role("button", name="Reset to teal").click()
     expect(page.locator("#toasts")).to_contain_text("Accent could not be saved")
     expect(wheel).to_have_attribute("aria-valuenow", "0")
+
+
+def test_a_refresh_with_nothing_new_leaves_the_page_alone(seeded_server, make_page):
+    page = make_page()
+    page.goto(seeded_server.url + "/#/guide")
+    same, changed, refilled = page.evaluate("""async () => {
+      const { h, patch } = await import('/js/ui.js');
+      const box = h('div');
+      patch(box, h('p', {}, 'one'));
+      const first = box.firstChild;
+      patch(box, h('p', {}, 'one'));
+      const same = box.firstChild === first;
+      patch(box, h('p', {}, 'two'));
+      const changed = box.textContent;
+      box.replaceChildren('something else');
+      patch(box, h('p', {}, 'two'));
+      return [same, changed, box.textContent];
+    }""")
+    assert same and changed == "two" and refilled == "two"
+
+
+def test_back_returns_to_where_the_page_was_left(seeded_server, make_page):
+    page = make_page()
+    page.goto(seeded_server.url + "/#/settings")
+    expect(page.locator("#settings-help")).to_be_visible()
+    page.evaluate("scrollTo(0, 600)")
+    page.wait_for_function("history.state?.y === 600")
+    page.get_by_role("navigation").get_by_role("link", name="Status").first.click()
+    expect(page.locator("#st-health")).to_be_visible()
+    assert page.evaluate("scrollY") == 0
+    page.go_back()
+    page.wait_for_function("scrollY === 600")
+    assert not page.js_errors
+
+def test_a_tooltip_waits_for_the_pointer_to_rest(seeded_server, make_page):
+    page = make_page()
+    page.goto(seeded_server.url + "/#/channels")
+    page.locator("#channel-list").get_by_role("button", name="Stop watching").first.hover()
+    tip = page.locator("#tooltip")
+    page.wait_for_timeout(100)
+    expect(tip).to_be_hidden()
+    expect(tip).to_be_visible()
+    tip.hover()  # crossing the gap keeps it open
+    page.wait_for_timeout(300)
+    expect(tip).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(tip).to_be_hidden()
+
+
+def test_a_failed_save_shows_the_field_at_fault(seeded_server, make_page):
+    page = make_page()
+    page.goto(seeded_server.url + "/#/presets/default")
+    field = page.get_by_label("Preview crf")
+    field.fill("999")
+    page.evaluate("scrollTo(0, document.body.scrollHeight)")
+    page.locator("#doc-editor").get_by_role("button", name="Save").click()
+    expect(page.get_by_text("Not saved. Fix these first:")).to_be_visible()
+    expect(field).to_be_focused()
+    expect(field).to_be_in_viewport()
+
+
+def test_the_landscape_phone_menu_covers_the_page(seeded_server, make_page):
+    page = make_page(width=667, height=375)
+    page.goto(seeded_server.url + "/#/settings")
+    expect(page.locator("#settings-help")).to_be_visible()
+    page.evaluate("scrollTo(0, 600)")
+    page.get_by_role("button", name="Menu").click()
+    assert page.locator(".sidebar").bounding_box()["y"] <= 0

@@ -2,7 +2,7 @@
 
 import { get } from '../api.js';
 import { svcError } from '../labels.js';
-import { clear, fmtBytes, fmtDuration, fmtTime, h, poll, titleRow } from '../ui.js';
+import { fmtBytes, fmtDuration, fmtTime, h, patch, poll, titleRow } from '../ui.js';
 
 export async function render(main) {
   const box = h('div', { id: 'status-main', class: 'stack' });
@@ -11,6 +11,7 @@ export async function render(main) {
   main.append(titleRow('Status', 'Check what is running, recent restarts and the latest logs. Secrets are hidden.', refresh), error, box);
 
   let turn = 0;
+  const slots = [];                              // one per section, so only a section that changed is drawn again
   async function load() {
     const mine = ++turn;
     const d = await get('/diagnostics').catch(() => null);
@@ -24,7 +25,7 @@ export async function render(main) {
     const services = Object.entries(d.services || {});
     const bad = services.filter(([, v]) => svcError(v));
     const tool = (t) => (t && t.found ? `Found${t.version ? ` (${t.version})` : ''}` : 'Not found');
-    clear(box,
+    const sections = [
       h('section', { class: 'panel', 'aria-labelledby': 'st-health' },
         h('h2', { id: 'st-health' }, bad.length ? `${bad.length} ${bad.length === 1 ? 'part needs' : 'parts need'} attention` : 'Everything is running'),
         h('dl', { class: 'kv', style: 'margin-top: 8px' },
@@ -47,7 +48,12 @@ export async function render(main) {
       h('section', { class: 'panel', 'aria-labelledby': 'st-log' }, h('h2', { id: 'st-log' }, 'Recent log lines'),
         h('p', { class: 'small muted', style: 'margin-bottom: 8px' }, 'Tokens and passwords are replaced with [redacted] before they reach this page.'),
         (d.log_tail || []).length ? h('pre', { class: 'log', tabindex: 0, 'aria-label': 'Recent log lines' }, d.log_tail.join('\n'))
-          : h('p', { class: 'muted' }, 'The log is empty.')));
+          : h('p', { class: 'muted' }, 'The log is empty.'))];
+    if (!slots.length) {
+      slots.push(...sections.map(() => h('div')));
+      box.append(...slots);
+    }
+    sections.forEach((s, i) => patch(slots[i], s));
   }
   refresh.addEventListener('click', () => load());
   await load();
