@@ -119,7 +119,7 @@ media_slot, selection`):
 | `select.moment` | pipeline | `{moment_id, channel_id, decision, score, reasons, clip_id, language, format_id}`; `decision` ∈ `qualified, rejected, held` |
 | `select.formats_changed` | select | `{what: format\|rule\|rules\|active, id}` |
 | `edit.clip` | edit | `{id}` (a clip row changed; UI refresh) |
-| `edit.clip_ready` | edit | `{clip_id, channel_id, path, language, title, description, hashtags, duration_s, width, height, format_id, preset_id, destinations}`; `destinations` = providers allowed for this clip (`null` = every eligible one) |
+| `edit.clip_ready` | edit | `{clip_id, channel_id, path, language, source_lang, title, description, hashtags, duration_s, width, height, format_id, preset_id, destinations}`; `destinations` = providers allowed for this clip (`null` = every eligible one). The stored copy (`publish_clips.payload`) of a clip that belongs to a page (`publish/pages.py`) also has `page` `{id, name, by, only}`, with `destinations` empty and the original list in `only` |
 | `publish.delivery` | publish | `{delivery_id, destination_id, clip_id, destination, state, test, url?, error?}` on every state change |
 | `app.notify` | any | `{title, body}` |
 
@@ -173,7 +173,7 @@ but not used yet (caption styles live in the editing preset).
 - select: `select.active_format`.
 - edit: `asr.model`, `asr.device`, `asr.compute_type`, `ffmpeg_path`.
 - publish: `publish.mode` (`auto`|`manual`), `publish.test_mode`, `publish.notifications`,
-  `publish.channel_platforms` (`{channel_id: [provider]}`); vault `publish/app/<provider>`, `publish/dest/<id>`,
+  `publish.channel_platforms` (`{channel_id: [provider]}`), `publish.pages` (`publish/pages.py`); vault `publish/app/<provider>`, `publish/dest/<id>`,
   `publish/ref/<delivery>`, `publish/oauth/<state>`.
 - OAuth callbacks (`GET /api/oauth/*/callback`) skip the token check; a single-use, provider-bound `state` (plus
   PKCE where the provider supports it) protects them.
@@ -188,7 +188,7 @@ but not used yet (caption styles live in the editing preset).
 | monitor | `GET/POST /channels` (body `{url, watch_mode: ungated|topic_gated, poll_seconds?, format_id?, publish_platforms?, enabled, display_name?}`), `GET/PUT/DELETE /channels/{id}`, `POST /channels/{id}/arm`, `POST /channels/{id}/disarm`, `GET /channels/{id}/events`; `GET /sources`, `POST /sources/{platform}/connect`, `GET /oauth/source/{platform}/callback`, `DELETE /sources/{platform}` |
 | select | `GET/POST /formats`, `GET/PUT/DELETE /formats/{id}`, `GET /formats/{id}/export`, `POST /formats/import[?overwrite=true]`, `POST /formats/{id}/reset\|duplicate\|activate`, `POST /formats/preview-effective` (`{channel, context, clip, format_id?}`), `GET/POST /rules`, `GET/PUT/DELETE /rules/{id}`, `POST /rules/reorder` (`{ids}`); errors 422 `{"detail": {"message", "errors": [{"loc", "msg"}]}}`, 404, 409 |
 | edit | `/presets*`, `GET /clips`, `GET /clips/{id}`, `GET /clips/{id}/media/{preview\|final\|thumbnail}`, `POST /clips/{id}/render` (`trim, layout, srt, title, preset_id, overrides, override, lang`), `POST /clips/{id}/review` (`{approved, note?}`), `POST /clips/{id}/publish` (`{lang?}`) |
-| publish | `/destinations*`, `/oauth/{dest}/start\|callback`, `/destinations/instagram/token`, `GET/PUT /publish/mode`, `GET/PUT /publish/test-mode`, `GET /publish/channel-platforms`, `PUT /publish/channel-platforms/{channel_id}`, `GET /publish/deliveries`, `GET /publish/deliveries/{id}`, `POST /publish/deliveries/{id}/post\|cancel\|retry\|confirm-posted\|confirm-not-posted\|recheck`, `POST /publish/post` |
+| publish | `/destinations*`, `/oauth/{dest}/start\|callback`, `/destinations/instagram/token`, `GET/PUT /publish/mode`, `GET/PUT /publish/test-mode`, `GET /publish/channel-platforms`, `PUT /publish/channel-platforms/{channel_id}`, `GET/POST /publish/pages`, `PUT/DELETE /publish/pages/{id}`, `PUT /publish/pages/{id}/enabled` (`{enabled, accounts, acknowledged}`), `POST /publish/pages/preview`, `GET /publish/deliveries`, `GET /publish/deliveries/{id}`, `POST /publish/deliveries/{id}/post\|cancel\|retry\|confirm-posted\|confirm-not-posted\|recheck`, `POST /publish/post` |
 
 Channel status values shown in the UI: `offline`, `waiting`, `recording`, `reconnecting`, `needs_action`
 (plus `disabled`). `needs_action` always carries a human-readable `detail` and a fix link.

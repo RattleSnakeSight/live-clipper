@@ -26,7 +26,7 @@ from pathlib import Path
 import httpx
 
 from .. import drain
-from . import quota
+from . import pages, quota
 from .base import FINAL_STATES, DestinationAdapter, PublishJob, PublishResult, idempotency_key
 
 log = logging.getLogger(__name__)
@@ -432,6 +432,8 @@ class Publisher:
         The test destination is never restricted."""
         if not clip or dest.get("provider") == TEST:
             return None
+        if page := clip.get("page"):
+            return f"clip {clip.get('clip_id')} belongs to the page {page['name']}, which posts it through Metricool"
         allowed = (self.settings.get("publish.channel_platforms") or {}).get(str(clip.get("channel_id")))
         if allowed is not None and dest["provider"] not in allowed:
             return f"channel {clip.get('channel_id')} only allows publishing to: {', '.join(allowed) or 'none'}"
@@ -495,6 +497,7 @@ class Publisher:
     # ---- enqueue ---------------------------------------------------------
     def enqueue_clip(self, clip: dict) -> list[int]:
         """Called for every edit.clip_ready: one delivery per eligible destination. Manual mode holds them."""
+        clip = pages.assign(self.settings, self.store.clip(clip["clip_id"], clip.get("language") or "en"), clip)
         self.store.save_clip(clip)
         ids = []
         for dest in self.store.q("SELECT * FROM publish_destinations ORDER BY id"):

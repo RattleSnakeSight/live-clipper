@@ -482,7 +482,7 @@ async function renderClip(main, id) {
     // the subtitle check holds the clip whatever an earlier decision said (it may predate the check)
     const held = clip.subtitle_review?.pending
       ? h('p', { class: 'small' }, 'Held: the subtitles need a check before this clip can be posted (see below).') : null;
-    decision.replaceChildren(held || '', routedNote(clip.trigger?.routing),
+    decision.replaceChildren(held || '', routedNote(clip.trigger?.routing), pageNote(clip, chName),
       clip.posting ? h('p', { class: 'small', id: 'posting-outcome' }, `Posting: ${clip.posting.summary}.`,
         Object.entries(clip.posting.platforms || {}).filter(([, v]) => v.url).map(([p, v]) => [' ',
           h('a', { href: v.url, target: '_blank', rel: 'noopener noreferrer', help: `Open the post on ${p}.` }, `Open the ${p} post`)])) : '',
@@ -529,7 +529,7 @@ async function renderClip(main, id) {
     if (steps) patch(trail, trailView(steps));
     const used = new Set(rows.map((d) => d.destination_id));
     // posting needs the finished video in the clip's language
-    const allowed = !rejected() && !removed() && clip.status === 'ready' && finalUrl() ? dests.filter((d) => !used.has(d.id) && (d.enabled || d.test) && d.status === 'connected') : [];
+    const allowed = !rejected() && !removed() && clip.status === 'ready' && finalUrl() ? dests.filter((d) => !used.has(d.id) && (d.test || (d.enabled && !clip.page?.name)) && d.status === 'connected') : [];
     patch(history, [
       rows.length ? h('div', { class: 'table-wrap' }, h('table', {},
         // three columns fit beside the editor and on a phone: the time sits under the name, the result under the state
@@ -775,6 +775,14 @@ function postNewButton(clip, dest, refresh) {
       toast('Sent for posting.');
       await refresh();
     });
+}
+
+// Which accounts get this clip: a page and why, or the main accounts once there are pages (live_clipper/publish/pages.py).
+function pageNote(clip, creator) {
+  if (!clip.page) return '';
+  const why = { creator: creator ? `the creator is ${creator}` : 'of its creator', format: `the content type is ${clip.trigger?.format_id}` };
+  return h('p', { class: 'small', id: 'clip-page' }, clip.page.name
+    ? `Goes to ${clip.page.name}, because ${clip.page.by.map((b) => why[b]).join(' and ')}.` : 'Goes to your main accounts. No page asks for it.');
 }
 
 // How this clip's format was chosen when it was captured (live_clipper.routing); nothing for older clips.

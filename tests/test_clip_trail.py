@@ -283,7 +283,7 @@ def test_the_reader_keeps_display_fields_filters_links_and_never_writes(tmp_path
         instagram=rcpt("instagram", plannerStatus="PUBLISHED", publicVerifiedAt="2027-01-15T08:10:00+00:00",
                        publicUrl="https://www.instagram.com/reel/abc/?u=x#y"),
     )
-    (folder / "clip-7.youtube.json").write_text("{", encoding="utf-8")  # not a sender network: never read
+    (folder / "clip-7.facebook.json").write_text("{", encoding="utf-8")  # not a sender network: never read
     before = {p.name: p.stat().st_mtime_ns for p in folder.iterdir()}
     hb = {"name": "metricool", "receipts": str(folder)}
     got = {r["network"]: r for r in clip_receipts(hb, 7)}

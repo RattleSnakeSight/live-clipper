@@ -574,8 +574,10 @@ class Maintenance:
 
     def _missing_destination(self, cid: int) -> bool:
         """A destination meant for this clip has not got it: an enabled real destination of the app, or a
-        network the outside sender owns, without a post of it."""
-        from .publish.social import NETWORKS, Social, confirmed
+        network the outside sender owns, without a post of it. For a clip of a page (publish/pages.py), one of that
+        page's accounts instead; none once the page is removed."""
+        from .publish import pages
+        from .publish.social import RECEIPT_NETWORKS, Social, confirmed
 
         hb = Social(self.ctx).read()[1]
         try:
@@ -586,8 +588,18 @@ class Maintenance:
             rows = []
         owned = Social._named(hb)
         meant = {r[0] for r in rows if r[0] not in (TEST_DEST, "test", "sandbox", "")} | owned
+        try:
+            page = self.ctx.db.execute("SELECT json_extract(payload, '$.page.id') FROM publish_clips WHERE clip_id=? "
+                                       "AND json_extract(payload, '$.page.id') IS NOT NULL", (cid,)).fetchone()
+        except sqlite3.OperationalError as e:
+            if "no such table" not in str(e):
+                return True
+            page = None
+        if page:
+            meant = {n for p in pages.load(self.ctx.settings) if p["id"] == page[0]
+                     for n in p.get("accounts") or {} if n in RECEIPT_NETWORKS}
         posted = {r["provider"] for r in self._deliveries(cid) if r["status"] in SENT}
-        posted |= {n for n in confirmed(hb, cid) if n in NETWORKS}
+        posted |= set(confirmed(hb, cid))
         return bool(meant - posted)
 
     def _review_reserve(self, now: float) -> tuple:

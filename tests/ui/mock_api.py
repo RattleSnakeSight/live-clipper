@@ -36,7 +36,8 @@ from live_clipper.db import Database
 from live_clipper.monitor_service import parse_channel_url
 from live_clipper.presets import SHIPPED, PresetStore
 from live_clipper.publish.requirements import requirements_for
-from live_clipper.publish.service import SETTING_KEYS, check_settings
+from live_clipper.publish.service import SETTING_KEYS, PublishService, check_settings
+from live_clipper.publish.store import Store as PublishStore
 from live_clipper.select_service import SelectService
 from live_clipper.setup_service import build_questions
 from live_clipper.sources import OFFICIAL, PLATFORMS, STREAM_PROBE, describe
@@ -1033,6 +1034,29 @@ def create_app(state_file: Path, seed: bool = False, port: int = 8799) -> FastAP
 
     # formats and rules: the real select router
     app.include_router(select.router)
+
+    # pages: the real routes over the same database, with what the fake sender reports
+    class Settings(dict):
+        set = dict.__setitem__
+
+    def sender(key: str, kind: type):
+        live = store.get("social_route", "metricool") == "metricool" and store.get("social_sender")
+        return (live or {}).get(key) or kind()
+
+    publishing = PublishService()
+    publishing.ctx = SimpleNamespace(db=sql, settings=Settings())
+    publishing.store = PublishStore(sql)
+    publishing.pub = SimpleNamespace(mode="auto")
+    publishing.social = SimpleNamespace(
+        brands=lambda: sender("brands", list), page_states=lambda: sender("pages", dict),
+        running=lambda: bool(store.get("social_sender")), preference=lambda: store.get("social_route", "metricool"))
+    for c in db["channels"].values():
+        sql.execute("INSERT INTO monitor_channels(id,platform,name,created_at) VALUES(?,?,?,?)",
+                    (c["id"], c["platform"], c["login"], NOW))
+    for c in db["clips"].values():
+        publishing.store.save_clip({"clip_id": c["id"], "channel_id": c["channel_id"], "language": "en",
+                                    "title": c["captions"]["en"]["title"], "format_id": "gta-vi"})
+    app.router.routes.extend(r for r in publishing.router.routes if r.path.startswith("/api/publish/pages"))
 
     # publish (same shapes as live_clipper/publish/service.py)
     dests = db["destinations"]

@@ -7,6 +7,7 @@ import { ago, busy, choiceGroup, clear, confirmDialog, h, selectField, setError,
 import { agentPanel } from '../agent.js';
 import { announceChanges, copyRow, extLink, focusCard, guidedField, intentSwitch, moreDetails, nextAction, recoverList, redraw,
   refreshOnReturn, rememberRoute, rememberedRoute, savedNames, signInNote, stepList, swapIfChanged, swapPanel } from '../connect.js';
+import { pagesPanel } from './pages.js';
 
 const STATUS = {
   connected: ['Connected', 'pos'], disconnected: ['Not connected', 'neutral'], needs_reconnect: ['Sign in again', 'warn'],
@@ -95,10 +96,12 @@ function settingsForm(d, refresh) {
 export async function render(main, params) {
   const modeBox = h('section', { id: 'posting-mode', class: 'panel', 'aria-labelledby': 'pm-title' });
   const socialBox = h('section', { id: 'social-route', class: 'panel', 'aria-labelledby': 'sr-title', style: 'margin-top: var(--gap)' });
+  const pagesBox = h('section', { id: 'pages', class: 'panel', 'aria-labelledby': 'pages-title' });
+  const loadPages = pagesPanel(pagesBox);
   const list_ = h('div', { class: 'stack', style: 'margin-top: var(--gap)' });
   const intents = h('div', {});
   main.append(titleRow('Destinations', 'Post my clips: the accounts clips are posted to. Nothing is posted until a destination is connected, confirmed and turned on.'),
-    intents, modeBox, socialBox, list_);
+    intents, modeBox, socialBox, pagesBox, list_);
 
   // Instagram and TikTok through Metricool is the preferred route. It is only "connected" when the local sender
   // says so itself; skipping it never blocks anything else, and once the sender has named its networks it owns them
@@ -134,7 +137,7 @@ export async function render(main, params) {
     const done = Object.entries(s.confirmed || {}).map(([n, c]) => `${n}: ${c} confirmed`).join(', ');
     const open = Object.entries(s.unconfirmed || {}).map(([n, c]) => `${n}: ${c} not confirmed yet`).join(', ');
     clear(socialBox, h('h2', { id: 'sr-title' }, s.label),
-      h('p', {}, 'Metricool is a separate scheduling service. A small sender program on this computer hands it your clips, and Metricool posts them to Instagram and TikTok. Live Clipper never signs in to Metricool itself. YouTube is always posted directly from here. ',
+      h('p', {}, 'Metricool is a separate scheduling service. A small sender program on this computer hands it your clips, and Metricool posts them to Instagram and TikTok. Live Clipper never signs in to Metricool itself. YouTube for your main accounts is always posted directly from here. ',
         extLink({ url: 'https://metricool.com', label: 'Open metricool.com' })),
       h('p', { class: 'small', role: 'status' }, SOCIAL_STATE[s.state] || ''),
       s.state === 'connected' ? h('p', { class: 'small' }, `Connected networks: ${s.networks.join(', ')}. Connected means the sender sent a verified report in the last 15 minutes. Whether a clip is posted still depends on the posting mode, your rules and the clip.`) : null,
@@ -156,6 +159,7 @@ export async function render(main, params) {
       try {
         await put('/publish/mode', { mode: i.value });
         toast(i.value === 'auto' ? 'Clips now post automatically.' : 'Clips now wait for your approval.');
+        loadPages();
       } catch (e) { toast(e.message, true); await loadMode(); }
     }));
     clear(modeBox, h('h2', { id: 'pm-title', class: 'sr-only' }, 'Posting mode'), group.el);
@@ -212,6 +216,7 @@ export async function render(main, params) {
   async function load(force = true) {
     const look = ++turn;
     owed = owed || force;
+    loadPages();
     const [rows, test, social] = await Promise.all([
       get('/destinations').then((d) => list(d, 'destinations')),
       get('/publish/test-mode').catch(() => null),

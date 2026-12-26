@@ -412,6 +412,40 @@ What each word means on this route:
 
 Only "Published" with the post's link is a public post. Open the link to be sure.
 
+## Pages: some clips on their own accounts
+
+A page is a second (third, ...) set of accounts with its own clips: a page about one creator, about one game, or
+about one creator in one game. Pages post through Metricool only, so they need the sender described above. The
+Pages panel is on Destinations.
+
+To add one:
+
+1. In Metricool, add a brand and connect its Instagram, TikTok or YouTube account. How many brands you may have
+   depends on your Metricool plan.
+2. Open Destinations. The brand appears within about 5 minutes. Press "Add a page" and pick it. Check the
+   accounts shown: those are the ones that will be posted to. An account your sender cannot post to is not
+   listed, YouTube for example, and the page's clips do not reach that platform.
+3. Tick the creators, the content types, or both. The panel shows the clips of the last 14 days the page would
+   have got.
+4. Confirm that you may post these clips there, then press "Save and turn on".
+
+How a clip finds its page:
+
+- Each clip goes to one page only. A page for a creator *and* a content type comes first, then a page for the
+  creator, then a page for the content type. Everything else goes to your main accounts, as before. Two pages
+  that ask for the same clips in the same way cannot both be saved.
+- The page is chosen once, when the clip is first finished, and the clip page says which one and why. Editing
+  a page changes later clips only.
+- A clip of a page is not posted to your main accounts, and this app's own destinations do not take it.
+- Only English clips go to pages. Other languages are posted as before.
+- The checks stay the same: the two hours between moments of one streamer count over all pages together.
+
+When a page cannot post, the panel says why and its clips wait; they never move to other accounts. A clip that
+waited longer than 24 hours is not posted any more. If the accounts of the brand change in Metricool, the page
+stops until you turn it off and on again and so confirm the new accounts. An account you add to the brand
+later does not stop the page; it is used once you turn the page off and on again. Pages wait in Manual mode too.
+Removing a page stops its waiting clips and leaves everything already posted.
+
 ## Destination settings
 
 Each destination card has a **Settings** section. Every field explains itself, and a value the app cannot use
